@@ -863,7 +863,7 @@ function overlayVisualParam(type,d){
 		const media=v=>(Array.isArray(v)?v:[]).map(x=>({url:'media/'+encodeURIComponent(x.id),platform:x.platform||'Any'}));
 		const canvasImage=(Array.isArray(cfg.canvasImages)?cfg.canvasImages:[])[0];
 		visual.canvas.bgImage=canvasImage?'media/'+encodeURIComponent(canvasImage.id):'';
-		visual.images={layout:cfg.chatLayout||'Line',portraitRule:cfg.portraitRule||'Off',portraitShape:cfg.portraitShape||'Square',portraitSize:Number(cfg.portraitSize)||72,portraits:media(cfg.portraits),portraitPlace:cfg.portraitPlace||'Inside',boxRule:cfg.boxRule||'Off',boxFit:cfg.boxFit||'Stretch',boxes:media(cfg.boxes),frameRule:cfg.frameRule||'Off',frameEdge:Number(cfg.frameEdge)||16,frameCenter:!!cfg.frameCenter,frames:media(cfg.frames)};
+		visual.images={layout:cfg.chatLayout||'Line',portraitRule:cfg.portraitRule||'Off',portraitShape:cfg.portraitShape||'Square',portraitSize:Number(cfg.portraitSize)||72,portraits:media(cfg.portraits),portraitPlace:cfg.portraitPlace||'Inside',boxRule:cfg.boxRule||'Off',boxFit:cfg.boxFit||'Stretch',boxSlice:String(cfg.boxSlice??'32'),boxScale:Number(cfg.boxScale)||100,boxes:media(cfg.boxes),frameRule:cfg.frameRule||'Off',frameEdge:Number(cfg.frameEdge)||16,frameSlice:String(cfg.frameSlice??''),frameRepeat:cfg.frameRepeat||'Stretch',frameCenter:!!cfg.frameCenter,frames:media(cfg.frames)};
 		visual.filters={hideBots:!!rules[0],hideCommands:!!rules[1],words:list(rules[2],/[,\n]+/),muted:list(rules[3],/[ ,]+/),minLength:Number(rules[4])||0};
 	}
 	return 'gdvvisual='+encodeURIComponent(btoa(encodeURIComponent(JSON.stringify(visual))));
@@ -1360,6 +1360,7 @@ window.addEventListener('resize',()=>fitPreviewFrame($('#preview')));
 // background image group. Each set has a rule that picks one image per message.
 const IMG_PLATFORMS=['Any','Twitch','YouTube','Kick','TikTok','Facebook Live','Discord','Trovo'];
 function imgSelect(key,label,options){const v=widgetConfig()[key]??options[0][0];return `<label class="field">${label}<select name="${key}">${options.map(([val,text])=>`<option value="${esc(val)}" ${v===val?'selected':''}>${esc(text)}</option>`).join('')}</select></label>`;}
+function imgText(key,label,def){const v=widgetConfig()[key]??def;return `<label class="field">${label}<input name="${key}" type="text" value="${esc(v)}"></label>`;}
 function imgNumber(key,label,def){const v=widgetConfig()[key]??def;return `<label class="field">${label}<input name="${key}" type="number" min="0" value="${esc(v)}"></label>`;}
 function imgList(key){const list=widgetConfig()[key]||[];return `<div class="gdv-img-list">${list.map((x,i)=>`<div class="v12-image-picker"><img class="v12-bg-thumb" data-gdvimg-id="${esc(x.id)}" alt=""><span class="grow" title="${esc(x.name)}">${esc(x.name)}</span><select data-gdvimg-platform="${key}:${i}" aria-label="${esc(_t('images.platform'))}">${IMG_PLATFORMS.map(p=>`<option value="${esc(p)}" ${(x.platform||'Any')===p?'selected':''}>${esc(p==='Any'?_t('images.any_platform'):p)}</option>`).join('')}</select>${ib(_t('images.remove'),'gdvimg-remove:'+key+':'+i,'X')}</div>`).join('')}</div>${btn(_t('images.add_images'),'gdvimg-add:'+key,'Plus','ghost')}`;}
 function imgRules(off){return [...(off?[['Off',off]]:[]),['Same for all',_t('images.rule_same')],['Random per message',_t('images.rule_random')],['Fixed per viewer',_t('images.rule_viewer')],['By platform',_t('images.rule_platform')]];}
@@ -1407,13 +1408,15 @@ widgetProperties=function(w){if(w.type!=='Chat overlay'||overlaySection==='Advan
 		stInput('panelAlpha',_t('look.panel_opacity'),'range',0,100)+
 		`<p class="help">${_t('look.fill_help')}</p>`+imgList('boxes')+
 		imgSelect('boxRule',_t('look.fill_rule'),imgRules(none))+
-		imgSelect('boxFit',_t('look.fill_fit'),[['Stretch',_t('images.fit_stretch')],['Cover',_t('look.fit_cover')],['Tile',_t('look.fit_tile')]]));
+		imgSelect('boxFit',_t('look.fill_fit'),[['Stretch',_t('images.fit_stretch')],['Cover',_t('look.fit_cover')],['Tile',_t('look.fit_tile')],['Slice',_t('look.fit_slice')]])+
+		(d.boxFit==='Slice'?imgText('boxSlice',_t('look.slice_cuts'),'32')+imgNumber('boxScale',_t('look.slice_scale'),100)+`<p class="help">${_t('look.slice_help')}</p>`:''));
 	const border=section('border',_t('look.border_group'),
 		stInput('borderWidth',_t('look.border_width'),'range',0,12)+
 		stInput('borderColor',_t('look.border_color'),'color')+
 		`<p class="help">${_t('look.frame_help')}</p>`+imgList('frames')+
 		imgSelect('frameRule',_t('look.frame_rule'),imgRules(none))+
-		imgNumber('frameEdge',_t('images.box_edge'),16)+
+		imgText('frameSlice',_t('look.frame_cuts'),String(d.frameEdge??16))+`<p class="help">${_t('look.frame_cuts_help')}</p>`+
+		imgSelect('frameRepeat',_t('look.frame_repeat'),[['Stretch',_t('look.repeat_stretch')],['Repeat',_t('look.repeat_tile')]])+
 		`<label class="config-line"><span>${_t('look.frame_center')}</span><input name="frameCenter" type="checkbox" ${widgetConfig().frameCenter?'checked':''}></label>`);
 	const portraits=section('portraits',_t('images.portraits'),
 		imgSelect('portraitRule',_t('images.portrait_rule'),[['Off',_t('images.rule_off_portrait')],['Avatar',_t('images.rule_avatar')],...imgRules('')])+imgList('portraits')+
@@ -1442,6 +1445,8 @@ const renderInspectorMin=render;render=function(){renderInspectorMin();const seg
 document.addEventListener('change',e=>{const f=e.target.closest('[data-gdvimg-platform]');if(!f)return;const [key,idx]=f.dataset.gdvimgPlatform.split(':'),list=[...(widgetConfig()[key]||[])];if(!list[idx])return;list[idx]={...list[idx],platform:f.value};writeOutput(key,list);renderPreview();});
 loadOverlayBase();
 bootEngine();
+// The 9-slice fields show only for the 9-slice fit.
+document.addEventListener('change',e=>{if(e.target.name==='boxFit'&&e.target.closest('#overlay-form'))render();});
 
 render();
 })();

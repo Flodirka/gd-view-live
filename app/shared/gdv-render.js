@@ -116,6 +116,9 @@
 			'.gdv-line>.gdv-portrait{height:1.6em;width:1.6em;vertical-align:middle;margin-right:6px}',
 			'.gdv-dialog{display:flex;align-items:flex-start;gap:' + num(st.padding, 12) + 'px;width:100%}',
 			'.gdv-dialog>.gdv-portrait{width:' + num((visual.images || {}).portraitSize, 72) + 'px;height:' + num((visual.images || {}).portraitSize, 72) + 'px;margin:0}',
+			'.gdv-dialog>.gdv-portrait.gdv-slot{position:absolute;top:50%;margin-top:' + (-num((visual.images || {}).portraitSize, 72) / 2) + 'px}',
+			'.gdv-sliced{isolation:isolate}',
+			'.gdv-skin{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;box-sizing:border-box;border-style:solid;border-color:transparent;pointer-events:none}',
 			'.gdv-body{min-width:0;flex:1}',
 			'.gdv-head{margin-bottom:2px}',
 			'.gdv-line.gdv-anim{animation:gdv-appear .24s ease-out}',
@@ -167,12 +170,75 @@
 		line.style.backgroundPosition = 'center';
 	}
 
+	// Cut values in CSS shorthand order: "all", "top+bottom sides", "top sides bottom" or "top right bottom left".
+	function cuts(text, fallback) {
+		var v = String(text == null ? '' : text).replace(/^\s+|\s+$/g, '').split(/[\s,]+/).filter(Boolean).map(function (x) { return Math.max(0, num(x, 0)); });
+		if (!v.length) v = [fallback];
+		if (v.length === 1) return [v[0], v[0], v[0], v[0]];
+		if (v.length === 2) return [v[0], v[1], v[0], v[1]];
+		if (v.length === 3) return [v[0], v[1], v[2], v[1]];
+		return v.slice(0, 4);
+	}
+
+	// Removes the transparent margins of an image once per URL. Pixels with alpha 8 or less count as transparent,
+	// so a faint shadow does not keep the margins.
+	var trimmed = {};
+	function trimImage(url, done) {
+		var t = trimmed[url];
+		if (t && t.url) { done(t); return; }
+		if (t) { t.wait.push(done); return; }
+		t = trimmed[url] = { wait: [done] };
+		function finish(src) { t.url = src; var wait = t.wait; t.wait = []; wait.forEach(function (f) { f(t); }); }
+		var img = new Image();
+		img.onerror = function () { finish(url); };
+		img.onload = function () {
+			var w = img.naturalWidth, h = img.naturalHeight;
+			try {
+				var c = document.createElement('canvas');
+				c.width = w;
+				c.height = h;
+				c.getContext('2d').drawImage(img, 0, 0);
+				var d = c.getContext('2d').getImageData(0, 0, w, h).data, x0 = w, y0 = h, x1 = -1, y1 = -1;
+				for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+					if (d[(y * w + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+				}
+				if (x1 < 0 || (x0 === 0 && y0 === 0 && x1 === w - 1 && y1 === h - 1)) { finish(url); return; }
+				var out = document.createElement('canvas');
+				out.width = x1 - x0 + 1;
+				out.height = y1 - y0 + 1;
+				out.getContext('2d').drawImage(c, -x0, -y0);
+				out.toBlob(function (blob) { finish(blob ? URL.createObjectURL(blob) : url); });
+			} catch (e) { finish(url); }
+		};
+		img.src = url;
+	}
+
+	// 9-slice fill: the trimmed image is the whole panel. Corners keep their size, the edges and the
+	// center stretch, and the text sits inside the center part.
+	function sliceFill(line, images, url, pad) {
+		var cut = cuts(images.boxSlice, 32), k = Math.max(1, num(images.boxScale, 100)) / 100;
+		var width = cut.map(function (c) { return Math.round(c * k); });
+		var skin = document.createElement('div');
+		skin.className = 'gdv-skin';
+		skin.style.borderWidth = width.join('px ') + 'px';
+		line.insertBefore(skin, line.firstChild);
+		line.className += ' gdv-sliced';
+		line.style.background = 'transparent';
+		line.style.border = '0';
+		line.style.boxShadow = 'none';
+		line.style.padding = width.map(function (w) { return (w + pad) + 'px'; }).join(' ');
+		line.style.minHeight = (width[0] + width[2]) + 'px';
+		trimImage(url, function (t) { skin.style.borderImage = cssUrl(t.url) + ' ' + cut.join(' ') + ' fill stretch'; });
+		return width;
+	}
+
 	// Frame image: replaces the border, cut into nine parts so the corners keep their size.
+	// A cut of 0 leaves that side out, so a strip can be the top or the bottom edge only.
 	function frameImage(line, images, url) {
-		var edge = num(images.frameEdge, 16);
+		var cut = cuts(images.frameSlice, num(images.frameEdge, 16));
 		line.style.borderStyle = 'solid';
-		line.style.borderWidth = edge + 'px';
-		line.style.borderImage = cssUrl(url) + ' ' + edge + (images.frameCenter ? ' fill' : '') + ' stretch';
+		line.style.borderWidth = cut.join('px ') + 'px';
+		line.style.borderImage = cssUrl(url) + ' ' + cut.join(' ') + (images.frameCenter ? ' fill' : '') + ' ' + (images.frameRepeat === 'Repeat' ? 'round' : 'stretch');
 		line.style.backgroundClip = 'padding-box';
 	}
 
@@ -183,7 +249,8 @@
 		line.className = 'gdv-line' + (chat.animation && chat.animation !== 'None' ? ' gdv-anim' : '');
 		var fill = pick(images.boxes, images.boxRule, payload, seed || 0);
 		var frame = pick(images.frames, images.frameRule, payload, ((seed || 0) * 7919) % 1);
-		if (fill) fillImage(line, images, fill);
+		var sliced = fill && images.boxFit === 'Slice' ? sliceFill(line, images, fill, num((visual.style || {}).padding, 12)) : null;
+		if (fill && !sliced) fillImage(line, images, fill);
 		if (frame) frameImage(line, images, frame);
 		var portraitUrl = pick(images.portraits, images.portraitRule, payload, seed || 0), portrait = null;
 		if (portraitUrl) {
@@ -193,10 +260,17 @@
 			portrait.src = portraitUrl;
 		}
 		var target = line, outside = portrait && images.portraitPlace === 'Outside';
-		if ((visual.style || {}).shape === 'Speech bubble' && !frame) line.className += ' gdv-tail';
+		if ((visual.style || {}).shape === 'Speech bubble' && !frame && !sliced) line.className += ' gdv-tail';
 		if (images.layout === 'Dialog') {
 			line.className += ' gdv-dialog';
 			if (portrait && !outside) line.appendChild(portrait);
+			// A 9-slice panel with a left part as wide as the portrait: the portrait sits centered in that part.
+			var size = num(images.portraitSize, 72);
+			if (portrait && !outside && sliced && sliced[3] >= size) {
+				portrait.className += ' gdv-slot';
+				portrait.style.left = Math.round((sliced[3] - size) / 2) + 'px';
+				line.style.minHeight = (size + sliced[0] + sliced[2]) + 'px';
+			}
 			var body = document.createElement('div'), head = document.createElement('div');
 			body.className = 'gdv-body';
 			head.className = 'gdv-head';
