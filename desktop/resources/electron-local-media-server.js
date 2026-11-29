@@ -456,7 +456,8 @@ class LocalMediaService {
 			res.end(req.method === 'HEAD' ? undefined : body);
 			return;
 		}
-		if (segments[0] === 'media' && segments.length === 2) {
+		// media/<id> is a library item; any other media/<file> is an app file such as media/tipsjar.png.
+		if (segments[0] === 'media' && segments.length === 2 && Object.prototype.hasOwnProperty.call(this.state.assets, segments[1])) {
 			await this.serveMedia(req, res, segments[1]);
 			return;
 		}
