@@ -9,6 +9,7 @@ First public release.
 - Frame images take per-side cuts and a Stretch or Repeat edge, so a strip can be the top or the bottom edge only.
 - Hint buttons explain which images fit the message background and the border.
 - Inspector spacing uses the design-system space steps. Fields in the collapsible sections no longer touch each other.
+- No network requests the app does not need. The startup account check asks Twitch or YouTube only when a channel of that platform is added; before, every start loaded the YouTube account page. The Velora icon is local. The upstream guard also blocks VDO.Ninja servers and covers WebSocket URLs.
 
 Known limits: see [release notes](docs/releases/0.2.6.md).
 
