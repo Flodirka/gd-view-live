@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.5"><img src="assets/readme/download.svg" alt="Скачать GD View Live для Windows" height="36"></a>
+  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.6"><img src="assets/readme/download.svg" alt="Скачать GD View Live для Windows" height="36"></a>
   <a href="#начало-работы"><img src="assets/readme/documentation.svg" alt="Документация" height="36"></a>
   <a href="#поддержать-проект"><img src="assets/readme/support.svg" alt="Поддержать проект" height="36"></a>
 </p>
@@ -25,7 +25,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-x64-23074B?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/Electron-44-23074B?style=flat-square" alt="Electron 44">
-  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.5"><img src="https://img.shields.io/badge/Release-0.2.5-EE9A3A?style=flat-square" alt="Релиз 0.2.5"></a>
+  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.6"><img src="https://img.shields.io/badge/Release-0.2.6-EE9A3A?style=flat-square" alt="Релиз 0.2.6"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-EE9A3A?style=flat-square" alt="Лицензия GPL-3.0"></a>
 </p>
 
@@ -39,7 +39,7 @@
 
 _Интерфейс версии для Windows с тестовыми сообщениями. Имена и тексты — демонстрационные._
 
-**0.2.5 — первый релиз из этого репозитория.** GD View Live активно разрабатывается и ещё не дошёл до версии 1.0.
+**0.2.6 — первый публичный релиз.** GD View Live активно разрабатывается и ещё не дошёл до версии 1.0.
 
 ## Возможности
 
@@ -66,7 +66,7 @@ _Интерфейс версии для Windows с тестовыми сообщ
 
 ## Начало работы
 
-1. Скачайте `GDViewLive-setup-0.2.5.exe` со [страницы релиза](https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.5) и запустите. Портативный `GDViewLive-portable.exe` хранит данные в папке рядом с EXE.
+1. Скачайте `GDViewLive-setup-0.2.6.exe` со [страницы релиза](https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.6) и запустите. Портативный `GDViewLive-portable.exe` хранит данные в папке рядом с EXE.
 2. Откройте **Setup**, нажмите **Add platform** и добавьте канал Twitch или YouTube. Чтобы отправлять сообщения, войдите в аккаунт платформы.
 3. Нажмите **Start session**. Чат появится в разделе **Stream**.
 4. Откройте **Overlays**, выберите **Chat overlay**, настройте стиль и скопируйте адрес источника в OBS.

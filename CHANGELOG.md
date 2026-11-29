@@ -1,8 +1,20 @@
 # Changelog
 
+## 0.2.6 - 2026-11-29
+
+First public release.
+
+- Chat overlay inspector tabs: Presets, Messages, Chat panel and Advanced. Each setting is in one place: Maximum messages was in two tabs and is now only in Chat panel. The inspector is never narrower than its tab row, so the tabs stay on one line.
+- 9-slice panel images. The 9-slice fit trims the transparent margins of the panel image, then draws it with per-side cuts and a scale. The corners keep their shape, and the text sits in the center part. A dialog-box portrait sits in the left part when that part is wide enough.
+- Frame images take per-side cuts and a Stretch or Repeat edge, so a strip can be the top or the bottom edge only.
+- Hint buttons explain which images fit the message background and the border.
+- Inspector spacing uses the design-system space steps. Fields in the collapsible sections no longer touch each other.
+
+Known limits: see [release notes](docs/releases/0.2.6.md).
+
 ## 0.2.5 - 2026-11-29
 
-First release from this repository. It is the stable stream build: new features are tested one at a time on top of it.
+First build from this repository, not published. It is the base of the stable stream build: new features are tested one at a time on top of it.
 
 - One window with four sections: Stream, Setup, Overlays and Automation, plus Settings.
 - Multichat for Twitch and YouTube in Website mode: read chat in one list and reply to both chats from the app. A reply or a bot post shows once.

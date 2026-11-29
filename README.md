@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.5"><img src="assets/readme/download.svg" alt="Download GD View Live for Windows" height="36"></a>
+  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.6"><img src="assets/readme/download.svg" alt="Download GD View Live for Windows" height="36"></a>
   <a href="#get-started"><img src="assets/readme/documentation.svg" alt="Documentation" height="36"></a>
   <a href="#support-the-project"><img src="assets/readme/support.svg" alt="Support the project" height="36"></a>
 </p>
@@ -25,7 +25,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-x64-23074B?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/Electron-44-23074B?style=flat-square" alt="Electron 44">
-  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.5"><img src="https://img.shields.io/badge/Release-0.2.5-EE9A3A?style=flat-square" alt="Release 0.2.5"></a>
+  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.6"><img src="https://img.shields.io/badge/Release-0.2.6-EE9A3A?style=flat-square" alt="Release 0.2.6"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-EE9A3A?style=flat-square" alt="GPL-3.0 license"></a>
 </p>
 
@@ -39,7 +39,7 @@ Connect your channels in **Setup**, then click **Start session**. **Stream** sho
 
 _The shipped Windows interface with sample messages. Names and messages are demonstration data._
 
-**0.2.5 is the first release from this repository.** GD View Live is under active development and has not reached 1.0.
+**0.2.6 is the first public release.** GD View Live is under active development and has not reached 1.0.
 
 ## What it does
 
@@ -66,7 +66,7 @@ The chat overlay has one renderer. The editor preview and OBS load the same page
 
 ## Get started
 
-1. Download `GDViewLive-setup-0.2.5.exe` from the [release page](https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.5) and run it. The portable `GDViewLive-portable.exe` keeps its data in a folder beside the EXE.
+1. Download `GDViewLive-setup-0.2.6.exe` from the [release page](https://github.com/Flodirka/gd-view-live/releases/tag/v0.2.6) and run it. The portable `GDViewLive-portable.exe` keeps its data in a folder beside the EXE.
 2. Open **Setup**, click **Add platform** and add your Twitch or YouTube channel. Sign in on the platform to send messages.
 3. Click **Start session**. Chat appears in **Stream**.
 4. Open **Overlays**, choose **Chat overlay**, set the style, and copy the browser-source URL into OBS.
