@@ -21529,7 +21529,12 @@ async function triggerFakeRandomMessage() {
 			data.hasDonation = "";
 			data.membership = "Author";
 			data.chatname = "Nik · GD View";
-			data.chatmessage = "Enjoying GD View Live? Support the author: boosty.to/gdview_gdbrain · dalink.to/flodirka · patreon.com/15806620/join ❤️";
+			if (Math.random() > 0.5) {
+				data.chatmessage = "Enjoying GD View Live? Support the author: boosty.to/gdview_gdbrain · dalink.to/flodirka · patreon.com/15806620/join ❤️";
+			} else {
+				data.type = "telegram";
+				data.chatmessage = "Follow GD View on Telegram for devlogs and updates: t.me/gd_view 📢";
+			}
 		} else if (Math.random() > 0.8) {
 			data.hasDonation = "3 hearts";
 			data.membership = "";

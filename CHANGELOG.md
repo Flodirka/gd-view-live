@@ -11,7 +11,7 @@ First release from this repository. It is the stable stream build: new features 
 - English and Russian interface.
 - Repository layout: the runtime pages and engine are in `app/`, the Electron shell is in `desktop/`. The build packs only the files that the app loads, so the unpacked Windows build is about 970 MB instead of 1.6 GB.
 - The build now includes `desktop/flow-bridge.js` and `desktop/select-menu.js`. `desktop/index.html` loads both, and earlier builds ran without them.
-- Engine test messages (**Send to OBS**) are GD View Live samples: the app icon, neutral viewer names, local images, and a message from the author with Boosty, DonationAlerts and Patreon support links. Upstream names, links and remote avatars are gone.
+- Engine test messages (**Send to OBS**) are GD View Live samples: the app icon, neutral viewer names, local images, and two messages from the author: one with Boosty, DonationAlerts and Patreon support links, one with the GD View Telegram channel. Upstream names, links and remote avatars are gone.
 - The overlay server serves app files under `media/`, such as the Tip jar images. Before, every `media/<file>` request was read as a local media library ID and failed with 404.
 
 Known limits: see [release notes](docs/releases/0.2.5.md).
