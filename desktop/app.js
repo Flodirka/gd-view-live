@@ -1360,7 +1360,9 @@ window.addEventListener('resize',()=>fitPreviewFrame($('#preview')));
 // background image group. Each set has a rule that picks one image per message.
 const IMG_PLATFORMS=['Any','Twitch','YouTube','Kick','TikTok','Facebook Live','Discord','Trovo'];
 function imgSelect(key,label,options){const v=widgetConfig()[key]??options[0][0];return `<label class="field">${label}<select name="${key}">${options.map(([val,text])=>`<option value="${esc(val)}" ${v===val?'selected':''}>${esc(text)}</option>`).join('')}</select></label>`;}
-function imgText(key,label,def){const v=widgetConfig()[key]??def;return `<label class="field">${label}<input name="${key}" type="text" value="${esc(v)}"></label>`;}
+function imgHint(text){const t=esc(text);return `<button type="button" class="gdv-hint" aria-label="${t}" data-tip="${t}">?</button>`;}
+function helpRow(title,text){return `<div class="field"><span class="gdv-help-row">${title}${imgHint(text)}</span></div>`;}
+function imgText(key,label,def,hint){const v=widgetConfig()[key]??def;return `<label class="field">${hint?`<span class="gdv-help-row">${label}${imgHint(hint)}</span>`:label}<input name="${key}" type="text" value="${esc(v)}"></label>`;}
 function imgNumber(key,label,def){const v=widgetConfig()[key]??def;return `<label class="field">${label}<input name="${key}" type="number" min="0" value="${esc(v)}"></label>`;}
 function imgList(key){const list=widgetConfig()[key]||[];return `<div class="gdv-img-list">${list.map((x,i)=>`<div class="v12-image-picker"><img class="v12-bg-thumb" data-gdvimg-id="${esc(x.id)}" alt=""><span class="grow" title="${esc(x.name)}">${esc(x.name)}</span><select data-gdvimg-platform="${key}:${i}" aria-label="${esc(_t('images.platform'))}">${IMG_PLATFORMS.map(p=>`<option value="${esc(p)}" ${(x.platform||'Any')===p?'selected':''}>${esc(p==='Any'?_t('images.any_platform'):p)}</option>`).join('')}</select>${ib(_t('images.remove'),'gdvimg-remove:'+key+':'+i,'X')}</div>`).join('')}</div>${btn(_t('images.add_images'),'gdvimg-add:'+key,'Plus','ghost')}`;}
 function imgRules(off){return [...(off?[['Off',off]]:[]),['Same for all',_t('images.rule_same')],['Random per message',_t('images.rule_random')],['Fixed per viewer',_t('images.rule_viewer')],['By platform',_t('images.rule_platform')]];}
@@ -1371,7 +1373,7 @@ function stSelect(k,label,options){const v=styleFor(currentWidget())[k]??options
 function cfgRange(key,label,min,max,def){const v=widgetConfig()[key]??def;return `<label class="field">${label} <output data-gdv-out="${key}">${esc(v)}</output><input name="${key}" type="range" min="${min}" max="${max}" value="${esc(v)}"></label>`;}
 function cfgColor(key,label,def){return `<label class="field">${label}<input name="${key}" type="color" value="${esc(widgetConfig()[key]||def)}"></label>`;}
 // Collapsible Style sections; the open state is saved per section.
-function section(key,title,body,open){const st=(s.styleSections||{})[key];return `<details class="config-group gdv-section" data-gdv-section="${key}" ${(st??open)?'open':''}><summary><h4>${title}</h4></summary>${body}</details>`;}
+function section(key,title,body,open){const st=(s.styleSections||{})[key];return `<details class="config-group gdv-section" data-gdv-section="${key}" ${(st??open)?'open':''}><summary><h4>${title}</h4></summary><div class="gdv-section-body">${body}</div></details>`;}
 document.addEventListener('toggle',e=>{const d=e.target;if(!d.dataset||!d.dataset.gdvSection)return;s.styleSections={...(s.styleSections||{}),[d.dataset.gdvSection]:d.open};save();},true);
 const propsImages=widgetProperties;
 function inspectorTabs(w){const chat=w&&w.type==='Chat overlay',tabs=chat?['Presets','Messages','Chat panel','Advanced']:['Style','Content','Advanced'];if(!tabs.includes(overlaySection))overlaySection=tabs[chat?1:0];return tabs;}
@@ -1401,21 +1403,21 @@ widgetProperties=function(w){if(w.type!=='Chat overlay'||overlaySection==='Advan
 		stInput('spacing',_t('look.spacing'),'range',0,32)+
 		stSelect('shadow',_t('look.shadow'),[['None',_t('look.shadow_none')],['Soft',_t('look.shadow_soft')],['Glow',_t('look.shadow_glow')]])+
 		'');
-	const chatPanel=cfgRange('chatScale',_t('look.chat_scale'),50,200,100)+widgetField('limit',_t('widgets.maximum_messages'),'range',[1,20])+widgetField('showtime',_t('widgets.remove_messages_after'),'select',['Never','10 seconds','20 seconds','30 seconds','60 seconds'])+widgetField('alignment',_t('widgets.alignment'),'select',['Top','Bottom'])+imgSelect('chatOverflow',_t('look.chat_overflow'),[['Scroll',_t('look.overflow_scroll')],['Remove oldest',_t('look.overflow_remove')]])+cfgColor('canvasColor',_t('look.canvas_color'),'#000000')+`${cfgRange('bgOpacity',_t('look.canvas_opacity'),0,100,0)}${cfgRange('sidePadding',_t('refine.canvas_side_padding_px'),0,48,0)}<p class="help">${_t('look.canvas_image_help')}</p>${imgList('canvasImages')}${widgetField('bgFit',_t('styles.fit'),'select',['Cover','Contain','Stretch','Tile'])}${widgetField('bgPosition',_t('styles.position'),'select',['Center','Top','Bottom','Left','Right'])}${cfgRange('bgImageOpacity',_t('styles.image_opacity'),0,100,100)}`;
+	const chatPanel=cfgRange('chatScale',_t('look.chat_scale'),50,200,100)+widgetField('limit',_t('widgets.maximum_messages'),'range',[1,20])+widgetField('showtime',_t('widgets.remove_messages_after'),'select',['Never','10 seconds','20 seconds','30 seconds','60 seconds'])+widgetField('alignment',_t('widgets.alignment'),'select',['Top','Bottom'])+imgSelect('chatOverflow',_t('look.chat_overflow'),[['Scroll',_t('look.overflow_scroll')],['Remove oldest',_t('look.overflow_remove')]])+cfgColor('canvasColor',_t('look.canvas_color'),'#000000')+`${cfgRange('bgOpacity',_t('look.canvas_opacity'),0,100,0)}${cfgRange('sidePadding',_t('refine.canvas_side_padding_px'),0,48,0)}${helpRow(_t('panels.background_image'),_t('look.canvas_image_help'))}${imgList('canvasImages')}${widgetField('bgFit',_t('styles.fit'),'select',['Cover','Contain','Stretch','Tile'])}${widgetField('bgPosition',_t('styles.position'),'select',['Center','Top','Bottom','Left','Right'])}${cfgRange('bgImageOpacity',_t('styles.image_opacity'),0,100,100)}`;
 	const fill=section('fill',_t('look.panel_fill'),
 		imgSelect('background',_t('look.fill_type'),[['bubble',_t('look.fill_color')],['transparent',_t('look.fill_none')]])+
 		stInput('panelColor',_t('look.panel_color'),'color')+
 		stInput('panelAlpha',_t('look.panel_opacity'),'range',0,100)+
-		`<p class="help">${_t('look.fill_help')}</p>`+imgList('boxes')+
+		helpRow(_t('look.fill_images'),_t('look.fill_help')+'\n\n'+_t('look.fill_hint'))+imgList('boxes')+
 		imgSelect('boxRule',_t('look.fill_rule'),imgRules(none))+
 		imgSelect('boxFit',_t('look.fill_fit'),[['Stretch',_t('images.fit_stretch')],['Cover',_t('look.fit_cover')],['Tile',_t('look.fit_tile')],['Slice',_t('look.fit_slice')]])+
-		(d.boxFit==='Slice'?imgText('boxSlice',_t('look.slice_cuts'),'32')+imgNumber('boxScale',_t('look.slice_scale'),100)+`<p class="help">${_t('look.slice_help')}</p>`:''));
+		(d.boxFit==='Slice'?imgText('boxSlice',_t('look.slice_cuts'),'32',_t('look.slice_help'))+imgNumber('boxScale',_t('look.slice_scale'),100):''));
 	const border=section('border',_t('look.border_group'),
 		stInput('borderWidth',_t('look.border_width'),'range',0,12)+
 		stInput('borderColor',_t('look.border_color'),'color')+
-		`<p class="help">${_t('look.frame_help')}</p>`+imgList('frames')+
+		helpRow(_t('look.frame_images'),_t('look.frame_help')+'\n\n'+_t('look.frame_hint'))+imgList('frames')+
 		imgSelect('frameRule',_t('look.frame_rule'),imgRules(none))+
-		imgText('frameSlice',_t('look.frame_cuts'),String(d.frameEdge??16))+`<p class="help">${_t('look.frame_cuts_help')}</p>`+
+		imgText('frameSlice',_t('look.frame_cuts'),String(d.frameEdge??16),_t('look.frame_cuts_help'))+
 		imgSelect('frameRepeat',_t('look.frame_repeat'),[['Stretch',_t('look.repeat_stretch')],['Repeat',_t('look.repeat_tile')]])+
 		`<label class="config-line"><span>${_t('look.frame_center')}</span><input name="frameCenter" type="checkbox" ${widgetConfig().frameCenter?'checked':''}></label>`);
 	const portraits=section('portraits',_t('images.portraits'),
