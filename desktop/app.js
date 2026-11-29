@@ -1148,8 +1148,10 @@ function bootEngine(){
 async function bindTwitchAccount(){
 	const ipc=require('electron').ipcRenderer;
 	let acct=null,yt=null;
-	try{acct=await ipc.invoke('gdv:twitch-account');}catch(e){}
-	try{yt=await ipc.invoke('gdv:youtube-account');}catch(e){}
+	// Ask a platform for the signed-in account only when a channel of that platform is added.
+	const targets=(window.stateManager?.getSources()||[]).map(x=>x.target);
+	if(targets.includes('twitch'))try{acct=await ipc.invoke('gdv:twitch-account');}catch(e){}
+	if(targets.some(t=>t==='youtube'||t==='youtubeshorts'))try{yt=await ipc.invoke('gdv:youtube-account');}catch(e){}
 	const ytChannel=yt?(yt.handle||yt.channelId):'';
 	let changed=false;
 	for(const src of (window.stateManager?.getSources()||[])){

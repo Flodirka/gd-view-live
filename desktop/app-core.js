@@ -1315,7 +1315,6 @@
         }
 
         function getSourceIconUrl(target) {
-            if (target === 'velora') return 'https://velora.tv/favicon.ico';
             const iconTarget = (target === 'bilibilicom' || target === 'bilibilitv') ? 'bilibili' : (target || 'unknown');
             return `${SSAPP_APP_CORE_BASE}/sources/images/${iconTarget}.png`;
         }

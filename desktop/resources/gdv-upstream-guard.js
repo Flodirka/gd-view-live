@@ -1,17 +1,19 @@
 'use strict';
 
-// Blocks every request to Social Stream Ninja servers from an Electron session.
+// Blocks every request to Social Stream Ninja and VDO.Ninja servers from an Electron session, WebSockets included.
 // Electron keeps one onBeforeRequest listener per session, so this module owns it;
 // other features add their rules through addRule() instead of registering their own.
 
-const UPSTREAM_FILTERS = ['*://socialstream.ninja/*', '*://*.socialstream.ninja/*'];
+const UPSTREAM_DOMAINS = ['socialstream.ninja', 'vdo.ninja'];
+const UPSTREAM_FILTERS = [];
+UPSTREAM_DOMAINS.forEach((domain) => ['*', 'ws', 'wss'].forEach((scheme) => UPSTREAM_FILTERS.push(scheme + '://' + domain + '/*', scheme + '://*.' + domain + '/*')));
 const sessions = new WeakMap();
 const loggedHosts = new Set();
 
 function isUpstreamUrl(value) {
     try {
         const host = new URL(String(value || '')).hostname.toLowerCase();
-        return host === 'socialstream.ninja' || host.endsWith('.socialstream.ninja');
+        return UPSTREAM_DOMAINS.some((domain) => host === domain || host.endsWith('.' + domain));
     } catch (_) {
         return false;
     }
