@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>GD View Live chat overlay</title>
+<script src="./js/local-server-url.js"></script>
+<script src="./shared/gdv-render.js"></script>
+</head>
+<body>
+<div id="chat"></div>
+<script>
+(function () {
+	var params = new URLSearchParams(window.location.search);
+	var room = params.get('session') || params.get('s') || params.get('id') || '';
+	var chat = GDVRender.createChat(document.getElementById('chat'), GDVRender.decode(params.get('gdvvisual')) || {});
+
+	function receive(data) {
+		if (!data || typeof data !== 'object') return;
+		if (data.overlayNinja && typeof data.overlayNinja === 'object') data = data.overlayNinja;
+		chat.add(data);
+	}
+
+	// The app editor frames this page: it posts sample payloads and visual updates.
+	if (window.parent !== window) {
+		window.addEventListener('message', function (e) {
+			if (e.source !== window.parent || !e.data) return;
+			if (e.data.gdvPreview !== undefined) receive(e.data.gdvPreview);
+			if (e.data.gdvVisual) chat.setVisual(e.data.gdvVisual);
+		});
+	}
+
+	var socket = null, retry = 1;
+	function connect() {
+		if (!room) return;
+		socket = new WebSocket(SocialStreamLocalServer.getWebSocketUrl(params));
+		socket.onopen = function () { retry = 1; socket.send(JSON.stringify({ join: room, out: 3, in: 4 })); };
+		socket.onmessage = function (event) { try { receive(JSON.parse(event.data)); } catch (e) {} };
+		socket.onclose = function () { setTimeout(connect, Math.min(10000, 100 * retry++)); };
+		socket.onerror = function () { socket.close(); };
+	}
+	connect();
+})();
+</script>
+<style>#chat{height:100vh}</style>
+</body>
+</html>

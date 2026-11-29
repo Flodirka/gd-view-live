@@ -1,0 +1,8 @@
+node_modules/
+desktop/dist/
+desktop/dist-*/
+desktop/tiktok-signing/
+*.log
+.DS_Store
+Thumbs.db
+.claude/

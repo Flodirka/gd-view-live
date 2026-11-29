@@ -1,0 +1,966 @@
+<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' 'unsafe-inline' 'unsafe-eval' blob:;">
+<script>
+  try {
+    const legacySessionStorage = {};
+    for (const key of ['settings', 'streamID', 'ssninja_stream_id', 'password', 'state', 'ssninja_state']) {
+      const value = localStorage.getItem(key);
+      if (value !== null) legacySessionStorage[key] = value;
+    }
+    require('electron').ipcRenderer.sendSync('user-session:recover-legacy-settings', legacySessionStorage);
+  } catch (_) { }
+</script>
+    <script>
+        window.SSAPP_DEBUG_LOGS = Boolean(window.SSAPP_DEBUG_LOGS);
+        (function () {
+            const filterTokens = [
+                'Potential permissions policy violation',
+                'Unrecognized feature'
+            ];
+
+            function shouldSuppress(args) {
+                try {
+                    const message = args.map(part => {
+                        if (typeof part === 'string') return part;
+                        if (part instanceof Error && part.message) return part.message;
+                        return JSON.stringify(part);
+                    }).join(' ');
+                    return filterTokens.some(token => message.includes(token));
+                } catch (_) {
+                    return false;
+                }
+            }
+
+            ['warn', 'error', 'info', 'log'].forEach(method => {
+                const original = console[method]?.bind(console);
+                if (!original) return;
+                console[method] = function (...args) {
+                    if (shouldSuppress(args)) return;
+                    return original(...args);
+                };
+            });
+        })();
+    </script>
+<title>GD View Live</title><style>:root {
+  color-scheme: dark;
+  --surface-base: #110e16; --surface-raised: #19141f; --surface-overlay: #201b27; --surface-hover: #2a2432;
+  --text-body: #faf1cc; --text-muted: #c9bd9a; --text-faint: rgb(250 241 204 / .52);
+  --line-soft: rgb(250 241 204 / .08); --line-control: rgb(250 241 204 / .4);
+  --accent: #ee9a3a; --text-accent: #ee9a3a; --text-on-accent: #110e16; --focus-ring: #ee9a3a;
+  --badge-success-bg: rgb(63 163 122 / .22); --badge-success-fg: #8fd6b6;
+  --badge-active-bg: rgb(238 154 58 / .18); --badge-active-fg: #f4b66e;
+  --badge-neutral-bg: rgb(250 241 204 / .08); --badge-neutral-fg: #c9bd9a;
+  --shadow-modal: 0 0 0 1px rgb(250 241 204 / .12), 0 12px 32px rgb(250 241 204 / .09);
+  --color-data-1: #ee9a3a; --color-data-2: #ee8389; --color-data-3: #3fa37a;
+  --color-data-4: #6e8bef; --color-data-5: #faf1cc; --color-data-6: #b07bd1;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 24px; --space-6: 32px; --space-7: 48px;
+  --radius-sm: 4px; --radius-md: 8px; --radius-lg: 12px; --radius-full: 9999px;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --gutter: clamp(16px, 4vw, 48px);
+  --scrollbar-thumb: rgb(250 241 204 / .16); --scrollbar-thumb-hover: rgb(250 241 204 / .32);
+  --line-input: rgb(250 241 204 / .16); --control-hover-bg: rgb(250 241 204 / .08); --shadow-xs: 0 1px 2px 0 rgb(250 241 204 / .06); --shadow-anchored: 0 0 0 1px rgb(250 241 204 / .08), 0 6px 16px rgb(250 241 204 / .06);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23c9bd9a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --surface-base: #faf1cc; --surface-raised: #f3e7bd; --surface-overlay: #f3e7bd; --surface-hover: #ebdcab;
+  --text-body: #23074b; --text-muted: #680e7a; --text-faint: rgb(35 7 75 / .62);
+  --line-soft: #d9c99a; --line-control: #23074b; --text-accent: #680e7a; --text-on-accent: #23074b; --focus-ring: #23074b;
+  --badge-success-bg: rgb(63 163 122 / .19); --badge-success-fg: #19593d;
+  --badge-active-bg: rgb(238 154 58 / .27); --badge-active-fg: #714608;
+  --badge-neutral-bg: rgb(35 7 75 / .08); --badge-neutral-fg: #23074b;
+  --shadow-modal: 0 0 0 1px rgb(35 7 75 / .14), 0 12px 32px rgb(35 7 75 / .16);
+  --scrollbar-thumb: rgb(35 7 75 / .2); --scrollbar-thumb-hover: rgb(35 7 75 / .38);
+  --line-input: #d9c99a; --control-hover-bg: rgb(35 7 75 / .06); --shadow-xs: 0 1px 2px 0 rgb(35 7 75 / .12); --shadow-anchored: 0 0 0 1px rgb(35 7 75 / .10), 0 6px 14px rgb(35 7 75 / .12);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23680e7a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+::-webkit-scrollbar{width:12px;height:12px;background:transparent}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--scrollbar-thumb);background-clip:padding-box;border:3px solid transparent;border-radius:var(--radius-full);min-height:32px}
+::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover)}
+::-webkit-scrollbar-thumb:active{background-color:var(--text-accent)}
+::-webkit-scrollbar-button{display:none}
+
+*{box-sizing:border-box}body{margin:0;font:400 13px/1.5 "Inter Variable",Inter,"Segoe UI",sans-serif;background:var(--surface-base);color:var(--text-body)}button,input,select{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--focus-ring);outline-offset:3px}button,input,select{min-width:0}h1,h2,h3,p{margin:0}h1{font-size:19px;font-weight:650;letter-spacing:-.02em}h2{font-size:14px;font-weight:650}h3{font-size:13px;font-weight:600}.muted{color:var(--text-muted)}.faint{color:var(--text-faint)}.small{font-size:12px}.icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;min-height:32px;padding:0 12px;border:1px solid var(--line-control);border-radius:var(--radius-md);background:transparent;color:var(--text-body);box-shadow:var(--shadow-xs);white-space:nowrap;font-weight:500;font-size:14px;line-height:20px;transition:background-color 120ms ease-out,color 120ms ease-out,box-shadow 120ms ease-out}.button:hover:not(:disabled){background:var(--control-hover-bg)}.button.primary{background:var(--accent);color:var(--text-on-accent);border-color:transparent}.button.primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 90%,var(--surface-base))}.button.ghost{color:var(--text-body);border-color:transparent;box-shadow:none}.button.icon-only{width:32px;padding:0}.button.danger{color:#ee8389}.button[aria-pressed=true]{color:var(--text-accent);background:var(--surface-hover)}.row{display:flex;align-items:center;gap:8px;min-width:0}.between{justify-content:space-between}.grow{flex:1;min-width:0}.stack{display:grid;gap:12px}.dock{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:var(--surface-raised);border-bottom:1px solid var(--line-soft);gap:10px}.tabs{display:flex;align-self:stretch;gap:20px}.tab{display:flex;align-items:center;gap:7px;padding:0 4px;background:none;border:0;border-bottom:2px solid transparent;color:var(--text-muted);font-weight:550}.tab[aria-selected=true]{border-bottom-color:var(--accent);color:var(--text-body)}.tab[aria-selected=true] .icon{color:var(--text-accent)}.dock .right{display:flex;align-items:center;gap:7px}.setup{max-width:1080px;margin:0 auto;padding:24px 24px 40px}.page-head{margin-bottom:20px}.page-head p{margin-top:3px}.setup-grid{display:grid;grid-template-columns:1fr 1fr;gap:28px}.section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;min-height:32px}.source-list{display:grid;gap:6px}.source{width:100%;display:flex;align-items:center;text-align:left;gap:10px;padding:10px;border:1px solid var(--line-soft);border-radius:8px;min-height:58px;background:var(--surface-raised)}.source:hover{background:var(--surface-hover);border-color:var(--line-control)}.source .details{flex:1;min-width:0}.source .details strong,.source .details small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.source strong{font-weight:600}.source small{font-size:11px;color:var(--text-muted)}.platform-icon{height:30px;width:30px;flex:none;border-radius:6px;display:grid;place-items:center;background:var(--surface-overlay)}.platform-icon svg{width:19px;height:19px;fill:currentColor}.status{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--text-muted);font-size:11px}.status i{width:7px;height:7px;border-radius:50%;background:var(--text-faint);flex:none}.status.good{color:var(--badge-success-fg)}.status.good i{background:#3fa37a}.status.warn{color:var(--badge-active-fg)}.status.warn i{background:var(--accent)}.status.error{color:#ee8389}.status.error i{background:#ee8389}.source .arrow{color:var(--text-faint);width:13px}.empty{border:1px dashed var(--line-soft);border-radius:8px;text-align:center;padding:30px 16px;color:var(--text-muted);display:grid;justify-items:center;gap:8px}.empty>.icon{width:24px;height:24px;color:var(--text-faint)}.empty strong{color:var(--text-body);font-weight:600}.panel{padding:14px;border:1px solid var(--line-soft);border-radius:8px;background:var(--surface-raised);display:grid;gap:10px}.panel+.panel{margin-top:10px}.panel-title{display:flex;align-items:center;gap:8px}.panel-title>.icon{color:var(--text-muted)}.panel-title strong{font-weight:600}.url-row{display:flex;gap:6px}.url{display:block;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);font-size:11px;padding:7px 8px;border:1px solid var(--line-soft);border-radius:6px;background:var(--surface-base);color:var(--text-muted);user-select:all}.subtle-rule{border-top:1px solid var(--line-soft);margin:2px 0}.link{background:none;border:0;padding:0;color:var(--text-accent);text-align:left;font-size:12px}.link:hover{text-decoration:underline}.workspace{height:calc(100dvh - 48px);display:grid;grid-template-columns:minmax(0,1fr) 300px;min-height:0}.workspace.collapsed{grid-template-columns:minmax(0,1fr)}.chat{display:flex;flex-direction:column;min-height:0;min-width:0}.chat-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;min-height:49px;border-bottom:1px solid var(--line-soft)}.chat-toolbar h2{white-space:nowrap}.chat-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:7px 14px 16px;scrollbar-gutter:stable}.chat-empty{height:100%;min-height:110px;display:grid;place-content:center;justify-items:center;text-align:center;gap:7px;color:var(--text-muted);padding:16px}.chat-empty .icon{width:28px;height:28px;color:var(--text-accent)}.chat-empty strong{color:var(--text-body)}.msg{display:grid;grid-template-columns:22px minmax(0,1fr) 42px;gap:9px;padding:9px 5px;border-bottom:1px solid var(--line-soft);align-items:start}.msg .platform-icon{height:22px;width:22px;background:none}.msg .platform-icon svg{width:16px;height:16px}.msg .msg-user{font-weight:650;overflow-wrap:anywhere}.msg p{margin-top:2px;white-space:pre-wrap;overflow-wrap:anywhere}.msg time{font-size:11px;color:var(--text-faint);text-align:right;font-variant-numeric:tabular-nums}.msg:hover{background:var(--surface-raised)}.msg .test-label{font-size:10px;color:var(--text-muted);margin-left:7px}.side{border-left:1px solid var(--line-soft);min-width:0;overflow:auto;padding:8px 12px 16px;background:var(--surface-base)}.side .source{min-height:55px;gap:8px;padding:8px}.side .source .arrow{display:none}.side .source .status{font-size:10px}.side .platform-icon{width:26px;height:26px}.side .platform-icon svg{width:16px;height:16px}.side .section-head{margin-bottom:5px}.side .empty{padding:20px 10px}.search-wrap{display:flex;align-items:center;gap:6px;border:1px solid var(--line-soft);background:var(--surface-raised);border-radius:6px;padding:0 8px;min-width:0}.search-wrap .icon{color:var(--text-muted)}.search-wrap input{min-width:0;width:140px;padding:6px 0;border:0;background:transparent;outline:0}.search-wrap:focus-within{outline:2px solid var(--focus-ring)}input::placeholder{color:var(--text-faint)}.field{display:grid;gap:5px;font-weight:550;font-size:12px}.field input,.field select,select.control,input.control{width:100%;padding:0 12px;border:1px solid var(--line-input);background:var(--surface-overlay);border-radius:var(--radius-md);min-height:36px;font-size:14px;line-height:20px}
+select:not([multiple]){appearance:none!important;-webkit-appearance:none!important;min-height:32px;padding:0 12px;border:1px solid var(--line-input);border-radius:var(--radius-md);background-color:var(--surface-overlay);background-image:var(--select-chevron)!important;background-repeat:no-repeat!important;background-position:right 10px center!important;background-size:14px 14px!important;padding-right:32px!important;font-size:14px;line-height:20px;cursor:pointer}
+select:not([multiple]):hover:not(:disabled){border-color:var(--line-control)}
+select option,select optgroup{background:var(--surface-overlay);color:var(--text-body)}
+select[aria-expanded=true]{border-color:var(--line-control)}
+.select-menu{position:fixed;z-index:1000;max-width:min(360px,calc(100vw - 16px));max-height:min(320px,calc(100vh - 16px));overflow:auto;padding:4px;display:grid;gap:1px;background:var(--surface-overlay);border-radius:var(--radius-md);box-shadow:var(--shadow-anchored)}
+.select-menu-option{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;padding:0 8px;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--text-body);text-align:left;font-size:14px;line-height:20px;white-space:nowrap;cursor:pointer}
+.select-menu-option:hover:not(:disabled),.select-menu-option:focus-visible{background:var(--control-hover-bg);outline:none}
+.select-menu-option[aria-selected=true]{color:var(--text-accent)}
+.select-menu-option:disabled{opacity:.5;cursor:not-allowed}
+.select-menu-group{padding:6px 8px 2px;font-size:12px;line-height:16px;color:var(--text-faint)}
+#app input[type=checkbox],#modal input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;flex:none;width:36px;height:20px;margin:0;border:1px solid var(--line-input);border-radius:var(--radius-full);background:var(--surface-hover);cursor:pointer;transition:background-color 160ms ease-out}
+#app input[type=checkbox]::before,#modal input[type=checkbox]::before{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:var(--radius-full);background:var(--text-body);transition:left 160ms ease-out}
+#app input[type=checkbox]:checked,#modal input[type=checkbox]:checked{background:var(--accent);border-color:transparent}
+#app input[type=checkbox]:checked::before,#modal input[type=checkbox]:checked::before{left:18px;background:var(--text-on-accent)}
+#app input[type=checkbox]:disabled,#modal input[type=checkbox]:disabled{opacity:.5;cursor:not-allowed}.field input[type=color]{height:34px;padding:4px}.chat-toolbar select.control{width:auto;max-width:150px;min-height:32px;font-size:12px}.field small{font-weight:400;color:var(--text-muted)}.check-row{display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer}.check-row input{accent-color:var(--accent);width:15px;height:15px;margin:0;flex:none}.switch{width:36px;height:20px;border:1px solid var(--line-input);border-radius:var(--radius-full);background:var(--surface-hover);padding:0 2px;display:flex;align-items:center;flex:none}.switch:before{content:'';width:14px;height:14px;border-radius:50%;background:var(--text-body);transition:transform 160ms ease-out}.switch[aria-checked=true]{background:var(--accent);border-color:transparent}.switch[aria-checked=true]:before{transform:translateX(16px);background:var(--text-on-accent)}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line-soft)}.setting-row:last-child{border-bottom:0}.setting-row select{width:auto}.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}dialog{border:1px solid var(--line-control);border-radius:12px;width:min(460px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;background:var(--surface-overlay);color:var(--text-body);box-shadow:0 16px 48px #0005}dialog::backdrop{background:#0007}.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line-soft)}.dialog-head h2{font-size:17px}.dialog-content{padding:16px;display:grid;gap:12px}.dialog-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line-soft)}.platform-pick{display:grid;gap:2px;max-height:330px;overflow:auto}.pick{display:flex;gap:10px;align-items:center;text-align:left;border:0;background:none;padding:7px;border-radius:6px;width:100%}.pick:hover{background:var(--surface-hover)}.pick .icon{color:var(--text-muted)}details{border-top:1px solid var(--line-soft);padding-top:10px}summary{cursor:pointer;color:var(--text-muted);font-size:12px}details[open] summary{margin-bottom:10px}.help{font-size:12px;color:var(--text-muted);line-height:1.5}.notice{font-size:12px;color:var(--text-muted);padding:9px 10px;background:var(--surface-base);border-radius:6px;border:1px solid var(--line-soft)}.toast{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:100;background:var(--surface-overlay);border:1px solid var(--line-control);box-shadow:0 5px 20px #0005;padding:9px 13px;border-radius:8px;font-size:12px;max-width:90vw}.preview{min-height:180px;padding:14px;display:flex;flex-direction:column;justify-content:flex-end;gap:6px;border-radius:8px;border:1px solid var(--line-soft);background:repeating-conic-gradient(#2c2930 0% 25%,#39353d 0% 50%) 0 0/24px 24px;overflow:hidden}.preview-line{color:white;background:#141219b8;padding:6px 9px;border-radius:5px;width:fit-content;max-width:100%;overflow-wrap:anywhere}.preview-line b{color:#ee9a3a}.preview-line .mini{font-size:10px;opacity:.8;margin-right:5px}.prototype-note{font-size:11px;color:var(--text-faint);margin-top:18px}.narrow-only{display:none}[hidden]{display:none!important}.mono{font-family:var(--mono)}@media(max-width:800px){.setup{padding:18px 16px}.setup-grid{gap:16px}.workspace{grid-template-columns:minmax(0,1fr) 260px}.side{padding-inline:8px}.source{gap:7px}.source .status{font-size:10px}.search-wrap input{width:95px}}@media(max-width:600px){.setup-grid{grid-template-columns:1fr;gap:20px}.dock{padding:0 10px}.tabs{gap:12px}.tab{font-size:12px}.workspace{grid-template-columns:minmax(0,1fr);position:relative}.side{position:absolute;right:0;top:49px;bottom:0;width:min(300px,92vw);z-index:2;background:var(--surface-raised);box-shadow:-10px 0 20px #0004}.chat-toolbar{padding:7px 9px}.chat-list{padding-inline:8px}.search-wrap input{width:65px}.chat-toolbar select.control{max-width:95px}.chat-toolbar h2{display:none}.field-grid{grid-template-columns:1fr}.source .status{font-size:11px}.prototype-note{margin-top:12px}}
+.preference-switch {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--line-control); border-radius: var(--radius-full); background: var(--surface-overlay);
+}
+.preference-switch.theme-switch { border-color: var(--text-accent); }
+.preference-switch button {
+  display: grid; place-items: center; min-width: 28px; height: 26px; padding: 0 var(--space-1);
+  border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted);
+  font-size: 12px; font-weight: 600;
+}
+.preference-switch button:hover { background: var(--surface-hover); color: var(--text-body); }
+.preference-switch button[aria-pressed="true"] { background: var(--text-body); color: var(--surface-base); }
+.preference-switch button .icon { width: 14px; height: 14px; }
+
+.composer{border-top:1px solid var(--line-soft);padding:10px 14px;display:grid;gap:6px;background:var(--surface-raised)}.composer-box{display:flex;gap:8px;align-items:end}.composer textarea{font:inherit;color:inherit;resize:vertical;min-height:44px;max-height:150px;flex:1;min-width:0;background:var(--surface-base);border:1px solid var(--line-soft);border-radius:8px;padding:8px}.composer select{max-width:230px;width:auto!important}.composer .help{margin-left:auto}.message-tools{display:flex;gap:2px;justify-content:flex-end;align-items:center}.message-tools .button{width:26px;min-height:26px}.msg{grid-template-columns:22px minmax(0,1fr) auto}.msg-meta{display:grid;justify-items:end;gap:3px}.message-tools{opacity:0}.msg:hover .message-tools,.msg:focus-within .message-tools{opacity:1}.msg[data-pinned=true]{box-shadow:inset 2px 0 var(--accent)}.tools-list{display:grid;gap:0}.tool-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line-soft)}.tool-row:last-child{border-bottom:0}.tool-row strong{display:block;font-weight:550}.tool-row .help{font-size:11px}.extra-tools{margin-top:22px;border-top:1px solid var(--line-soft);padding-top:12px}.extra-tools>summary{cursor:pointer;font-weight:600}.extra-tools .tools-list{margin-top:8px}.queue-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line-soft)}.overlay-kind{max-width:180px}.reply-line{display:flex;align-items:center;gap:6px;color:var(--text-muted);font-size:12px}.reply-line .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preview-line{overflow-wrap:anywhere}.dialog-content textarea{font:inherit;color:inherit;background:var(--surface-base);border:1px solid var(--line-soft);border-radius:6px;padding:8px;resize:vertical;width:100%}.tool-status{font-size:11px;color:var(--text-muted)}@media(hover:none){.message-tools{opacity:1}}@media(max-width:600px){.composer{padding:8px}.composer .help{display:none}.composer select{max-width:165px}.message-tools{opacity:1}.msg-meta{max-width:84px}.chat-toolbar .row{flex-wrap:wrap}}
+
+/* Restream-inspired compact workspace, DiskMaster palette and controls. */
+.workspace{grid-template-columns:minmax(0,1fr) 276px}.chat-toolbar{padding:4px 10px;min-height:37px}.chat-toolbar .button{min-height:28px;width:28px}.chat-toolbar .search-wrap{height:28px}.chat-toolbar .search-wrap input{padding:3px 0;width:120px}.chat-toolbar select.control{min-height:28px;padding:3px 6px}.chat-list{padding:6px 10px 12px}.msg{display:block;position:relative;padding:6px 5px;border:0;line-height:1.55}.msg .platform-icon{display:inline-flex;vertical-align:-3px;margin-right:5px;width:16px;height:16px}.msg .msg-user{margin-right:5px}.msg .message-text{white-space:pre-wrap;overflow-wrap:anywhere}.msg .msg-meta{float:right;display:inline-flex;align-items:center;margin-left:6px;gap:3px}.msg .message-tools{display:none;position:absolute;right:4px;top:0;background:var(--surface-overlay);border-radius:5px;box-shadow:0 2px 6px #0003;z-index:2}.msg:hover .message-tools,.msg:focus-within .message-tools{display:flex;opacity:1}.msg .message-tools .button{min-height:24px;width:24px}.msg .message-tools .icon{width:13px;height:13px}.msg.event{color:var(--text-muted)}.msg.event .message-text{font-style:italic}.msg time{font-size:10px}.composer{padding:4px 8px;gap:3px;background:var(--surface-base)}.composer-box{align-items:center;gap:5px}.composer textarea{min-height:30px;max-height:90px;padding:5px 6px;border:0;background:transparent;outline:0;resize:none}.composer textarea:focus-visible{outline:none}.composer .target-button{min-height:30px;padding:4px 6px;max-width:140px}.target-button .platform-icon{height:17px;width:17px;background:none}.target-button .platform-icon svg{height:14px;width:14px}.target-button .target-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100px}.footer{min-height:34px;display:flex;align-items:center;gap:4px;padding:2px 8px;border-top:1px solid var(--line-soft);background:var(--surface-raised);font-size:11px;color:var(--text-muted)}.footer .button{font-size:11px;min-height:28px;padding:3px 6px;gap:4px}.footer .icon{width:14px;height:14px}.footer .stream-title{flex:1;min-width:0;display:flex;align-items:center;gap:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;background:none;border:0;color:var(--text-body);font-size:11px;padding:3px 0}.footer .stream-title span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.footer .metric{font-variant-numeric:tabular-nums;white-space:nowrap;display:flex;align-items:center;gap:4px}.footer .metric+.metric{border-left:1px solid var(--line-soft);padding-left:7px}.popup-anchor{position:relative;display:flex;align-items:center}.popup-menu{position:absolute;bottom:calc(100% + 7px);right:0;z-index:25;min-width:176px;max-width:min(310px,calc(100vw - 20px));max-height:55vh;overflow:auto;background:var(--surface-overlay);border:1px solid var(--line-control);box-shadow:var(--shadow-modal);border-radius:8px;padding:4px;display:grid;gap:1px}.target-pop .popup-menu{left:0;right:auto;min-width:220px}.popup-menu .pick{min-height:30px;padding:5px 8px;font-size:12px}.popup-menu .pick[aria-selected=true]{background:var(--surface-hover);color:var(--text-accent)}.popup-menu .pick:disabled{opacity:.5}.popup-menu .platform-icon{width:22px;height:22px}.popup-menu .platform-icon svg{width:15px;height:15px}.popup-menu .group-label{font-size:10px;color:var(--text-faint);padding:4px 8px}.popup-menu .menu-line{border-top:1px solid var(--line-soft);margin:2px 0}.side .source{min-height:43px;background:transparent;border:0;border-bottom:1px solid var(--line-soft);border-radius:0;padding:6px 3px}.side .source:hover{background:var(--surface-hover);border-radius:5px}.side .source .details strong{font-size:12px}.side .source .status{font-size:10px}.side .source .platform-icon{background:none}.side .section-head{padding:0 2px}.settings-group{font-size:11px;font-weight:600;color:var(--text-muted);padding:7px 0 0}.settings-group:first-child{padding-top:0}.tool-row .help{font-size:11px}.settings-page{display:grid;gap:8px}.settings-page .setting-row{padding:6px 0}.preview{min-height:160px;background-color:#393740;background-image:conic-gradient(#4c4852 25%,#393740 0 50%,#4c4852 0 75%,#393740 0);background-size:16px 16px}.preview-line{color:white;overflow-wrap:anywhere}.preview-line.boxed{border:1px solid #d5ab62;border-radius:2px;background:#231b10!important}.preview-line.minimal{background:none!important;padding:3px}.field input[type=range]{accent-color:var(--accent);padding:0;min-height:22px}.footer .status-live{color:var(--badge-success-fg)}.footer .status-idle{color:var(--text-faint)}.sample-avatar{width:16px;height:16px;border-radius:50%;display:inline-grid;place-items:center;vertical-align:middle;background:var(--surface-hover);font-size:9px;margin-right:4px}.chat-filter-label{max-width:80px;overflow:hidden;text-overflow:ellipsis}.chat .msg .message-text a{color:var(--text-accent)}
+@media(max-width:760px){.workspace{grid-template-columns:minmax(0,1fr) 220px}.chat-toolbar .search-wrap input{width:75px}.chat-toolbar .row{gap:3px}.chat-toolbar .button{width:27px}.side{padding:6px 8px}.footer .button{padding-inline:4px}.footer .metric{gap:3px}.footer .stream-title{font-size:10px}}@media(max-width:600px){.workspace{display:flex;position:relative}.chat{flex:1;width:100%}.side{position:absolute;right:0;top:37px;bottom:76px;width:min(260px,83vw);z-index:12;box-shadow:-6px 0 20px #0005;background:var(--surface-raised)}.chat-toolbar .search-wrap input{width:55px}.chat-toolbar select.control{max-width:92px}.chat-toolbar .row{gap:2px}.chat-toolbar .button{width:25px}.footer .footer-label{display:none}.footer .metric+.metric{padding-left:4px}.footer .stream-title{max-width:100%}.composer .target-button{max-width:100px}.composer .target-label{max-width:55px}}
+@media(max-width:400px){.workspace .side{top:68px}.chat-toolbar{flex-wrap:wrap;gap:4px}.chat-toolbar>.row:last-child{margin-left:auto}.chat-toolbar .search-wrap input{width:45px}}
+
+/* V5: dedicated output editor and scoped settings workspace */
+.editor,.settings-layout{display:grid;min-height:calc(100dvh - 48px);align-items:start;gap:0}.editor{grid-template-columns:180px minmax(0,1fr) 300px}.settings-layout{grid-template-columns:228px minmax(0,1fr)}.config-nav{padding:12px 10px;display:grid;gap:3px;align-content:start;min-width:0;border-right:1px solid var(--line-soft);min-height:calc(100dvh - 48px);background:var(--surface-base)}.config-nav .nav-title{font-size:11px;color:var(--text-muted);font-weight:550;padding:12px 8px 4px}.config-nav .config-nav-item{display:flex;width:100%;align-items:center;text-align:left;gap:8px;min-height:32px;padding:6px 8px;border:0;border-radius:6px;background:none;color:var(--text-muted)}.config-nav-item:hover,.config-nav-item[aria-current=page]{background:var(--surface-hover);color:var(--text-body)}.config-nav-item[aria-current=page] .icon{color:var(--text-accent)}.config-nav .control{font-size:12px}.editor-main{min-width:0;padding:16px;display:flex;flex-direction:column;gap:10px;height:calc(100dvh - 48px);min-height:460px}.editor-head,.canvas-head,.editor-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}.editor-head h1{font-size:17px}.canvas-head{justify-content:flex-start}.canvas-head .segmented{margin-left:auto}.canvas-wrap{display:flex;align-items:center;justify-content:center;flex:1;min-height:200px;background:var(--surface-raised);border:1px solid var(--line-soft);border-radius:8px;padding:12px}.editor-preview{width:min(100%,520px);height:100%;max-height:620px;min-height:0;display:flex;flex-direction:column;gap:5px;align-items:stretch;margin:0;padding:12px;overflow:auto;background-color:#cbcbd0;background-image:conic-gradient(#e9e9ed 25%,#cbcbd0 0 50%,#e9e9ed 0 75%,#cbcbd0 0);background-size:18px 18px;border:1px solid var(--line-control);border-radius:5px;color:#fff}.editor-preview .preview-line{display:block;width:fit-content;max-width:100%;padding:5px 8px;overflow-wrap:anywhere;line-height:1.4;text-shadow:0 1px 3px #000}.editor-preview .platform-icon,.local-preview .platform-icon{display:inline-flex;vertical-align:middle;background:transparent;width:19px;height:19px;margin-right:3px}.editor-preview .platform-icon svg,.local-preview .platform-icon svg{width:15px;height:15px}.editor-preview .preview-line.minimal{background:transparent!important}.editor-preview .preview-line.boxed{border:1px solid #d5b06d;border-radius:0}.preview-empty{margin:auto;color:#38383e;background:#eee;padding:4px 8px;border-radius:4px;font-size:12px}.editor-inspector{min-width:0;min-height:calc(100dvh - 48px);border-left:1px solid var(--line-soft);padding:16px 12px;display:grid;align-content:start;gap:12px}.segmented{display:flex;border:1px solid var(--line-soft);border-radius:7px;padding:2px;gap:2px;width:fit-content;max-width:100%;flex-wrap:wrap}.segmented button{border:0;background:transparent;color:var(--text-muted);font-size:12px;min-height:27px;padding:4px 9px;border-radius:5px;white-space:nowrap}.segmented button[aria-pressed=true]{background:var(--surface-hover);color:var(--text-accent)}.config-group{display:grid;gap:10px;padding:12px 0;border-top:1px solid var(--line-soft)}.config-group h3{color:var(--text-body);font-size:12px;font-weight:650}.config-line{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:30px;font-size:13px}.config-line input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;flex:none}.field input[type=range]{accent-color:var(--accent);padding:0;min-height:24px}.field output{font-weight:400;color:var(--text-muted);justify-self:end;margin-top:-22px;font-variant-numeric:tabular-nums}.field textarea{font:inherit;color:inherit;background:var(--surface-raised);border:1px solid var(--line-soft);border-radius:6px;padding:8px;resize:vertical;min-width:0;width:100%}.inspector-fields{display:grid;gap:2px}.settings-main{padding:24px 32px;width:min(100%,760px);display:grid;gap:14px;align-content:start}.settings-head p{margin-top:5px}.settings-main .config-group{padding:12px 0;gap:12px}.settings-nav{position:sticky;top:0;max-height:calc(100dvh - 48px);overflow:auto}.local-preview{border:1px solid var(--line-soft);border-radius:8px;padding:10px;color:var(--text-body);min-height:140px}.local-preview-line{overflow-wrap:anywhere}.local-preview-footer{display:flex;gap:5px;align-items:center;border-top:1px solid var(--line-soft);padding-top:6px;margin-top:8px;color:var(--text-muted)}.local-preview-head{display:flex;align-items:center;justify-content:space-between}.editor-foot .button{flex:none}.editor-foot span{min-width:0}.editor-preview .animated{animation:appear .24s ease-out}@keyframes appear{from{opacity:0;transform:translateY(4px)}to{transform:translateY(0)}}
+@media(max-width:900px){.editor{grid-template-columns:146px minmax(0,1fr) 250px}.editor-main{padding:12px}.editor-inspector{padding:12px 10px}.settings-main{padding:18px 20px}}
+@media(max-width:700px){.editor{grid-template-columns:minmax(0,1fr) 230px}.overlay-nav{grid-column:1/-1;min-height:0;display:flex;align-items:center;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line-soft);padding:6px 10px}.overlay-nav .nav-title{display:none}.overlay-nav .config-nav-item{width:auto}.overlay-nav select{width:auto;max-width:155px}.editor-main{height:auto;min-height:390px}.editor-inspector{min-height:0}.canvas-wrap{min-height:280px}.editor-preview{height:290px}.settings-layout{grid-template-columns:175px minmax(0,1fr)}.settings-main{padding:16px 12px}.dock .tabs{gap:10px}.dock .tab{font-size:12px}}
+@media(max-width:510px){.editor{display:block}.editor-inspector{border-left:0;border-top:1px solid var(--line-soft)}.editor-main{height:auto}.settings-layout{display:block}.settings-nav{position:static;min-height:0;max-height:180px;overflow:auto;border-right:0;border-bottom:1px solid var(--line-soft)}.settings-nav #settings-nav-list{display:flex;flex-wrap:wrap;gap:4px}.settings-nav .nav-title{display:none}.settings-nav .config-nav-item{width:auto;font-size:11px;min-height:26px;padding:4px 6px}.dock{padding:0 6px;gap:4px}.dock .tabs{gap:6px}.dock .tab{padding:0 2px;gap:3px}.dock .tab .icon{width:14px;height:14px}.dock .right .button:not(.icon-only){font-size:0;padding:5px 7px}.dock .right .button:not(.icon-only) .icon{width:16px;height:16px}.editor-head h1{font-size:15px}.canvas-head{flex-wrap:wrap}.editor-foot{flex-wrap:wrap}.editor-foot .button{margin-left:auto}}
+.rule-group{display:grid;gap:8px;padding:4px 0 12px}.rule-group+.rule-group{border-top:1px solid var(--line-soft);padding-top:12px}.rule-group .control{min-width:0}.rule-list{display:grid}.rule-item{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line-soft);padding:3px 0}.rule-item .grow{overflow-wrap:anywhere}.settings-main select#reading-size{min-width:110px}
+.widget-editor{grid-template-columns:208px minmax(0,1fr) 286px}.widget-nav-head{padding:3px 4px 8px}.widget-items{display:grid;gap:3px}.widget-item-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.widget-add-wide{display:none}.widget-nav-head h2{font-size:13px}.widget-editor .editor-main .grow{min-width:0}.widget-editor .editor-head h1{overflow-wrap:anywhere}.widget-editor .canvas-wrap{overflow:hidden;min-height:200px}.widget-editor .editor-preview{min-height:0;max-height:100%;flex:none;justify-content:center}.widget-library{display:grid;gap:10px}.widget-library .search-wrap{width:100%}.widget-library .search-wrap input{width:100%}.library-categories{display:flex;flex-wrap:wrap;gap:3px;border-bottom:1px solid var(--line-soft);padding-bottom:8px}.library-categories button[aria-pressed=true]{color:var(--text-accent);background:var(--surface-hover)}.catalog-list{display:grid;gap:2px;max-height:min(390px,48vh);overflow:auto}.catalog-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:6px;padding:8px;color:var(--text-body);min-height:52px}.catalog-row:hover,.catalog-row[aria-pressed=true]{background:var(--surface-hover)}.catalog-row[aria-pressed=true]{border-color:var(--line-control)}.catalog-row .grow{display:grid;gap:2px;min-width:0}.catalog-row small{color:var(--text-muted);font-size:11px}.catalog-row .catalog-icon{width:30px;height:30px;background:var(--surface-base);display:grid;place-items:center;border-radius:6px;flex:none;color:var(--text-accent)}.widget-menu-actions{display:flex;gap:8px;flex-wrap:wrap}.dimension-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}.widget-sample{display:grid;gap:8px;min-width:0;padding:14px;border-radius:8px;color:#faf1cc;text-shadow:0 1px 3px #000;overflow-wrap:anywhere}.widget-sample.minimal{background:transparent!important}.widget-sample.boxed{border:1px solid #d5b06d;border-radius:0}.widget-event{display:grid;justify-items:center;gap:6px;text-align:center}.widget-event>.icon{width:32px;height:32px;color:#ee9a3a}.widget-progress{height:10px;border-radius:6px;background:#ffffff30;overflow:hidden}.widget-progress i{height:100%;display:block;background:#ee9a3a;border-radius:6px}.poll-result{display:grid;gap:4px;font-size:.85em}.widget-sample-row{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #ffffff20}.timer-sample{font-size:2em;font-variant-numeric:tabular-nums}.word-sample{display:flex;gap:7px;flex-wrap:wrap;align-items:center}.word-sample b{font-size:2em;color:#ee9a3a}.emote-sample{font-size:2em}.widget-sample small{font-size:.75em}@media(max-width:900px){.widget-editor{grid-template-columns:166px minmax(0,1fr) 250px}}@media(max-width:700px){.widget-editor{grid-template-columns:minmax(0,1fr) 230px}.widget-editor .overlay-nav{display:flex;align-items:center;flex-wrap:nowrap;overflow-x:auto}.widget-nav-head h2{display:none}.widget-items{display:flex;flex:none}.widget-nav-head{padding:0;flex:none}.widget-editor .editor-preview{max-height:350px}.widget-editor .canvas-wrap{min-height:260px}}@media(max-width:510px){.widget-editor{grid-template-columns:1fr}.widget-editor .editor-main{min-height:360px}.widget-editor .editor-inspector{border-left:0;border-top:1px solid var(--line-soft)}.widget-editor .editor-preview{max-height:290px}.widget-editor .canvas-head{flex-wrap:wrap}}
+
+.activity-anchor .popup-menu{left:0;right:auto;min-width:236px;max-width:min(300px,calc(100vw - 24px));padding:5px}.activity-menu .pick{align-items:center;padding:7px 8px;gap:9px;text-align:left}.activity-menu .pick small,.round-label small,.bot-record small{display:block;color:var(--text-muted);font-size:11px;line-height:16px;overflow:hidden;text-overflow:ellipsis}.activity-menu .pick .grow{min-width:0}.activity-menu .pick .icon{color:var(--text-muted)}.active-rounds{border-top:1px solid var(--line-soft);background:var(--surface-raised);flex:none;max-height:24vh;overflow:auto;padding:2px 8px 4px}.round-head .button{min-height:26px;font-size:12px;padding:2px 5px}.round-row{display:flex;align-items:center;gap:8px;padding:4px 5px;border-top:1px solid var(--line-soft)}.round-row .round-label{min-width:0}.round-label strong{display:block;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.round-row .button{min-height:26px}.round-result{margin:8px 0}.round-result small{color:var(--text-muted)}.round-result .widget-progress{margin-top:5px}.activity-demo{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-top:12px;border-top:1px solid var(--line-soft)}.bot-records{margin-top:12px;border-top:1px solid var(--line-soft)}.bot-record{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line-soft)}.bot-record .grow{min-width:0}.bot-record strong{font-weight:550}.bot-record small{white-space:nowrap}.widget-sample .round-result{width:100%;text-align:left}.activity-menu{max-height:min(480px,65vh);overflow:auto}.activity-anchor{flex:none}
+/* Operational stream workspace */
+.workspace:not(.collapsed){grid-template-columns:minmax(0,1fr) 310px}.ops-rail{padding:0;display:flex;flex-direction:column;overflow:hidden;background:var(--surface-raised)}.ops-section{display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden}.ops-section+ .ops-section{border-top:1px solid var(--line-soft)}.ops-section.folded{flex:0 0 auto}.ops-head{display:flex;align-items:center;gap:2px;min-height:39px;padding:3px 7px;border-bottom:1px solid var(--line-soft);flex:none}.ops-head .button{min-height:28px}.ops-head .icon-only{width:28px}.op-heading{flex:1;justify-content:flex-start;padding:3px 4px;color:var(--text-body);font-size:13px}.op-heading strong{font-weight:600}.op-count{font-size:11px;color:var(--text-accent)}.ops-body{overflow:auto;min-height:0;flex:1}.op-record{display:flex;align-items:flex-start;gap:7px;min-width:0;padding:9px 10px;border-bottom:1px solid var(--line-soft);font-size:12px}.op-record>.icon{margin-top:2px;color:var(--text-muted)}.op-record strong,.op-record small{display:block;overflow-wrap:anywhere}.op-record strong{font-weight:600}.op-record small{font-size:11px;line-height:1.45;color:var(--text-muted);margin-top:2px}.op-record .icon-only{width:23px;min-height:24px;padding:0}.op-state{font-size:10px;color:var(--text-muted);white-space:normal;text-align:right;max-width:70px}.op-state.good,.activity-state.good{color:var(--badge-success-fg)}.op-empty{font-size:12px;padding:15px 12px;color:var(--text-muted)}.op-empty .button{margin-top:5px;padding-left:0}.notice-record{width:100%;border:0;border-bottom:1px solid var(--line-soft);background:transparent;text-align:left;color:inherit;position:relative}.notice-record:hover{background:var(--surface-hover)}.notice-record time{font-size:10px;color:var(--text-faint);white-space:nowrap}.unread-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);margin-top:5px;flex:none}.notice-record.unread{background:color-mix(in srgb,var(--accent) 5%,transparent)}.activity-anchor .popup-menu{width:min(380px,calc(100vw - 24px));max-width:none}.activity-state{font-size:10px;text-align:right;color:var(--text-muted);display:flex;align-items:center;gap:3px;white-space:nowrap}.activity-state .icon{width:12px;height:12px}.channel-info{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line-soft)}.channel-info strong,.channel-info small{display:block;overflow-wrap:anywhere}.channel-info small{font-size:11px;color:var(--text-muted)}.channel-info .status{font-size:11px}.channel-info .platform-icon{flex:none}.channel-info .grow{min-width:0}.channel-info .status{white-space:normal}.workspace .ops-rail .op-empty .button{white-space:normal}.config-line .help{margin-top:2px}.config-line>.switch{flex:none}
+@media(min-width:1200px){.workspace:not(.collapsed){grid-template-columns:minmax(0,1fr) minmax(500px,42%)}.ops-rail{display:grid;grid-template-columns:1fr 1fr}.ops-section+ .ops-section{border-top:0;border-left:1px solid var(--line-soft)}}
+@media(max-width:900px){.workspace:not(.collapsed){grid-template-columns:minmax(0,1fr) 270px}}
+@media(max-width:600px){.workspace:not(.collapsed){display:flex}.workspace .ops-rail{width:min(310px,88vw);top:37px;bottom:76px;box-shadow:-6px 0 20px #0005}.dock .tab[data-action="view:chat"] span{max-width:76px;overflow:hidden;text-overflow:ellipsis}.activity-anchor .popup-menu{max-height:62vh}}
+@media(max-width:400px){.workspace .ops-rail{top:68px}.dock .tab[data-action="view:chat"] span{max-width:48px}.channel-info{gap:6px}.activity-state{font-size:9px}}
+
+.chat-toolbar [data-action="collapse"]{position:relative}#collapsed-unread{position:absolute;right:-3px;top:-3px;min-width:13px;height:13px;border-radius:8px;font-size:9px;line-height:13px;padding:0 2px;background:var(--accent);color:var(--text-on-accent);pointer-events:none}#collapsed-unread[hidden]{display:none}
+@media(min-width:1200px){.ops-rail:has(.folded){display:flex}.workspace:not(.collapsed):has(.ops-section.folded){grid-template-columns:minmax(0,1fr) 310px}}
+.v9-grid,.v9-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px;margin:12px 0}.v9-card{border:1px solid var(--line-soft);background:var(--surface-raised);border-radius:8px;min-width:0;overflow:hidden}.v9-card-body{padding:12px;display:grid;gap:8px}.v9-card-body .help{margin:0}.v9-demo{min-height:96px;padding:12px;background:var(--surface-base);display:grid;align-content:center;gap:6px;font-size:12px;overflow-wrap:anywhere}.v9-accent{color:var(--text-accent)}.v9-list{display:grid;gap:8px;margin:12px 0}.v9-line{display:flex;align-items:center;gap:8px;padding:9px 12px;min-width:0}.v9-left{justify-content:flex-start!important;text-align:left}.v9-border{border-top:1px solid var(--line-soft)}.v9-record{border-bottom:1px solid var(--line-soft)}.v9-record .grow{min-width:0;overflow-wrap:anywhere}.v9-record small,.v9-gallery-item small{display:block;color:var(--text-muted);font-size:11px}.v9-number{font-variant-numeric:tabular-nums;min-width:28px;text-align:center}.v9-tools{margin:12px 0}.v9-player{display:grid;gap:10px;background:var(--surface-raised);border:1px solid var(--line-soft);padding:16px;border-radius:8px;margin:12px 0}.v9-player strong{overflow-wrap:anywhere}.v9-gallery{grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr))}.v9-gallery-item{color:inherit;text-align:left;padding:0;cursor:pointer;font:inherit}.v9-gallery-item[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}.v9-thumbnail{display:grid;align-content:center;justify-items:center;gap:6px;padding:12px;height:95px;background:var(--surface-base);border-bottom:1px solid var(--line-soft);color:var(--text-muted);font-size:11px}.v9-thumbnail>.icon{width:24px;height:24px;color:var(--text-accent)}.v9-thumbnail i{width:65%;height:3px;background:var(--line-control);border-radius:3px}.v9-thumbnail i:nth-last-child(1){width:45%}.v9-thumbnail b{font-size:10px;background:var(--surface-overlay);padding:2px 6px;border-radius:4px}.v9-gallery-item:hover{background:var(--surface-hover)}.v9-gallery-item strong{font-size:13px}.v9-gallery-item small{line-height:1.35}.v9-gallery-item .row .icon{color:var(--text-accent);flex:none}.v9-tools input{min-width:0}@media(max-width:600px){.v9-line{padding:8px}.v9-tools{flex-wrap:wrap}.v9-grid{grid-template-columns:1fr}.dock .tabs{gap:4px}.dock .tab{padding-inline:3px}.dock .tab span{font-size:11px}}
+.v10-overlay-tabs{display:flex;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line-soft);background:var(--surface-raised)}.v10-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.v10-stage{position:relative;width:100%;max-width:1000px;overflow:hidden;border:1px solid var(--line-control);background:repeating-conic-gradient(#292530 0% 25%,#201c27 0% 50%) 0 0/20px 20px;box-shadow:0 6px 24px #0003}.v10-layer{position:absolute;border:1px dashed #c9bd9a80;touch-action:none;cursor:grab;overflow:hidden}.v10-layer.selected{outline:2px solid var(--accent);outline-offset:-2px;border-color:transparent}.v10-layer-preview{height:100%;width:100%;pointer-events:none;overflow:hidden}.v10-layer-preview .preview{min-height:0!important;padding:4px;box-sizing:border-box;overflow:hidden}.v10-layer-preview .preview-line,.v10-layer-preview .widget-sample{font-size:clamp(7px,1vw,12px)!important}.v10-layer-label{position:absolute;bottom:0;left:0;padding:2px 5px;background:#110e16e8;color:#faf1cc;font-size:10px;max-width:100%;overflow:hidden;white-space:nowrap;pointer-events:none}.v10-editor{height:calc(100dvh - 95px)!important;min-height:420px}.v10-canvas-wrap{align-items:center;justify-content:center;min-height:180px}.v10-editor .editor-inspector .config-group{margin-top:12px}.v10-editor .editor-inspector .button{margin-top:5px}.v10-editor .editor-inspector{overflow:auto}.v10-editor .editor-main{min-width:0}.v10-editor .widget-items{max-height:160px;overflow:auto}@media(max-width:760px){.v10-editor{height:auto!important;min-height:0}.v10-stage{min-height:0}.v10-overlay-tabs{padding:6px 10px}}
+.v10-editor .widget-items .config-nav-item{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;text-align:left;background:transparent;border:0;border-radius:6px;padding:7px 8px;color:var(--text-body)}.v10-editor .widget-items .config-nav-item[aria-current="page"],.v10-editor .widget-items .config-nav-item:hover{background:var(--surface-hover)}.v10-editor .widget-items .config-nav-item[aria-current="page"] .icon{color:var(--text-accent)}
+
+.v11-session{display:inline-flex;align-items:center;gap:0;flex:none}.v11-session>.button:first-child{border-radius:8px 0 0 8px}.v11-session>.button:last-child{border-radius:0 8px 8px 0;border-left:0;width:29px;padding:0}.v11-panel-button{position:relative}.v11-panel-button #v11-notice-count{position:absolute;right:-2px;top:-3px;background:var(--accent);color:var(--text-on-accent);font-size:9px;min-width:13px;border-radius:8px;padding:0 3px;line-height:14px}.workspace:not(.collapsed):has(.v11-rail){grid-template-columns:minmax(0,1fr) 310px}.workspace .v11-rail{display:flex;flex-direction:column;gap:0;padding:0}.v11-rail .ops-section+ .ops-section{border-left:0;border-top:1px solid var(--line-soft)}.v11-rail .ops-head{padding-inline:10px}.v11-rail .ops-head>strong{font-size:13px;font-weight:600}.v11-rail .ops-head .icon-only{width:26px}.chat-toolbar .search-wrap input{width:clamp(60px,20vw,180px)}@media(max-width:600px){.workspace .v11-rail{top:37px;bottom:76px;width:min(310px,88vw)}.chat-toolbar .search-wrap input{width:70px}.v11-session>.button:first-child{font-size:11px;padding-inline:5px}.v11-session>.button:last-child{width:25px}}@media(max-width:400px){.workspace .v11-rail{top:37px}.chat-toolbar .row{flex-wrap:nowrap}}
+@media(max-width:480px){.dock .tab:not([aria-selected=true]) span{display:none}.dock .tab{min-width:28px;justify-content:center}.dock .tabs{gap:4px}.dock .right{gap:4px}.dock .tab[aria-selected=true] span{max-width:76px;overflow:hidden;text-overflow:ellipsis}.dock .right .v11-session>.button:first-child{min-width:30px;font-size:0}.dock .right .v11-session>.button:last-child{min-width:25px}}
+
+.preview.v12-image-preview{position:relative;isolation:isolate}.v12-bg-layer{position:absolute;inset:0;pointer-events:none;z-index:-1;background-repeat:no-repeat;background-position:center;background-size:cover}.v12-bg-layer:after{content:'';position:absolute;inset:0;background:var(--v12-dim,transparent)}.v12-bg-thumb{width:50px;height:40px;object-fit:cover;border-radius:4px;border:1px solid var(--line-soft)}.v12-image-picker{display:flex;align-items:center;gap:8px;min-width:0}.v12-image-picker .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.v12-image-picker input{max-width:100%}.v12-image-file{max-width:100%;font-size:12px}.v12-image-file::file-selector-button{background:var(--surface-raised);color:var(--text-body);border:1px solid var(--line-soft);border-radius:5px;padding:5px 8px;cursor:pointer;margin-right:6px}
+.v13-styles{display:grid;grid-template-columns:190px minmax(0,1fr) 280px;min-height:calc(100vh - 90px);padding:12px 16px;gap:12px}.v13-gallery{min-width:0;display:flex;flex-direction:column;gap:12px}.v13-gallery .segmented{flex-wrap:wrap;justify-content:flex-start}.v13-gallery .search-wrap{max-width:100%}.v13-gallery-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}.v13-template{display:flex;flex-direction:column;text-align:left;background:var(--surface-raised);border:1px solid var(--line-soft);border-radius:8px;overflow:hidden;padding:0;min-width:0;color:var(--text-body)}.v13-template:hover{border-color:var(--text-accent)}.v13-card-demo{display:grid;place-items:center;min-height:94px;padding:12px;background:var(--surface-base);width:100%;font-size:11px}.v13-demo-content{width:100%;font-size:11px;line-height:1.45;overflow-wrap:anywhere}.v13-demo-bar{height:4px;width:65%;margin:7px 0 3px;border-radius:2px}.v13-card-label{display:grid;gap:3px;padding:9px 10px}.v13-card-label small{color:var(--text-muted)}.v13-style-inspector{min-width:0}.v13-field input[type=color]{height:30px;width:100%;padding:2px;border:1px solid var(--line-soft);background:var(--surface-raised);border-radius:5px}.v13-field output{margin-left:auto}.v13-details{border:1px solid var(--line-soft);border-radius:6px;padding:8px;margin-top:8px}.v13-details summary{cursor:pointer;color:var(--text-muted);font-size:12px}.v13-details[open] summary{margin-bottom:8px}.v13-apply-list{max-height:300px;overflow:auto}.v13-caption{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}.v13-score{display:flex;align-items:center;justify-content:space-around;text-align:center;gap:12px}.v13-score span{display:grid;gap:5px}.v13-score b{font-size:2em;color:var(--v13-accent)}.v13-album{width:48px;height:48px;display:grid;place-items:center;background:var(--v13-accent);color:#110e16;font-size:24px;border-radius:6px;flex:none}.v13-reactions{font-size:1.6em;line-height:1.6;text-align:center}.v13-reactions.row{white-space:nowrap;overflow:hidden}.v13-reactions.burst{letter-spacing:5px}.widget-progress i{max-width:100%}@media(max-width:900px){.v13-styles{grid-template-columns:150px minmax(0,1fr)}.v13-style-inspector{grid-column:2}}@media(max-width:620px){.v13-styles{grid-template-columns:1fr;padding:8px}.v13-style-inspector{grid-column:1}.v13-gallery-list{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.v13-styles>.config-nav{display:block}.v13-gallery .row.between{flex-wrap:wrap}}
+.v13-points-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.v13-points-grid .widget-sample-row{min-width:0;overflow-wrap:anywhere}</style><style>.ux-tag{display:inline-block;font-size:10px;color:var(--text-muted);border:1px solid var(--line-soft);border-radius:4px;padding:0 4px;margin:0 4px}.ux-mention{box-shadow:inset 2px 0 var(--accent)}.ux-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}.ux-node{border:1px solid var(--line-soft);border-radius:8px;padding:10px;background:var(--surface-raised);min-width:0}.ux-node+.ux-node{margin-top:8px}.ux-list{display:grid;gap:6px}.ux-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ux-row .grow{min-width:0}.ux-flow{display:grid;gap:8px;max-width:700px}.ux-flow .ux-node{position:relative}.ux-flow .ux-node:not(:last-child)::after{content:'↓';display:block;position:absolute;left:50%;bottom:-17px;color:var(--text-muted);z-index:1}.ux-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;font:12px/1.5 monospace;padding:10px;background:var(--surface-base);border:1px solid var(--line-soft);border-radius:6px}.ux-min{min-width:0;overflow-wrap:anywhere}.ux-note{color:var(--text-muted);font-size:12px}.ux-actions{display:flex;gap:6px;flex-wrap:wrap}.ux-stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,0.65fr);gap:12px}@media(max-width:680px){.ux-stage{grid-template-columns:1fr}}.ux-progress{height:5px;background:var(--surface-hover);border-radius:6px}.ux-progress>i{display:block;height:100%;background:var(--accent);border-radius:6px}.dock{-webkit-app-region:drag;padding-right:calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px)}.dock button,.dock select,.dock input,.dock a{-webkit-app-region:no-drag}.activity-demo,#ux18-agent-root{display:none}.gdv-unwired{opacity:.55}</style><style>html,body{height:100%;overflow:hidden}#app{height:100dvh;display:flex;flex-direction:column;overflow:hidden}#app>.dock{position:sticky;top:0;z-index:50;flex:0 0 48px;overscroll-behavior:contain;-webkit-app-region:drag}#app>main,#app>.workspace,#app>.editor,#app>.settings-layout,#app>.v13-styles{min-height:0;flex:1;overflow:auto}</style><style>.widget-editor .editor-inspector{position:relative;overflow-x:hidden}.widget-editor .editor-inspector::before{content:"";position:absolute;left:-3px;top:0;bottom:0;width:7px;cursor:col-resize;z-index:2}.widget-editor .editor-inspector:hover::before{background:linear-gradient(90deg,transparent 3px,var(--accent) 3px,var(--accent) 4px,transparent 4px)}#overlay-form,.inspector-fields,.editor-inspector .config-group{min-width:0;grid-template-columns:minmax(0,1fr)}.editor-inspector .field,.editor-inspector select,.editor-inspector input:not([type=checkbox]){min-width:0;max-width:100%}.gdv-section>summary{cursor:pointer;padding:4px 0}.gdv-section>summary h4{display:inline;margin:0;font-size:13px;font-weight:650}.gdv-section .gdv-section{margin:8px 0 0 4px;padding-left:8px;border-left:1px solid var(--line-soft)}.gdv-img-list{display:grid;gap:6px;margin:6px 0}.gdv-img-list .v12-image-picker select{flex:0 1 120px;min-width:70px}.gdv-img-list .v12-image-picker .button{flex:none}@media(min-width:901px){.widget-editor{grid-template-columns:208px minmax(0,1fr) var(--gdv-inspector-w,286px)}}</style></head><body><svg aria-hidden="true" width="0" height="0" style="position:absolute">
+<symbol id="icon-Bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol><symbol id="icon-Paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48"/></symbol>
+<symbol id="icon-ArrowUpSend" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
+<symbol id="icon-Refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+<symbol id="icon-Chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+<symbol id="icon-X" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+<symbol id="icon-Bot" viewBox="0 0 24 24"><path d="M12 8V4H8M2 14h2m16 0h2m-7-1v2m-6-2v2"/><rect width="16" height="12" x="4" y="8" rx="2"/></symbol>
+<symbol id="icon-Sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063L2 12l6.5-2.063A2 2 0 0 0 9.937 8.5L12 2l2.063 6.5A2 2 0 0 0 15.5 9.937L22 12l-6.5 2.063a2 2 0 0 0-1.437 1.437L12 22zM5 3v4M3 5h4m12 12v4m-2-2h4"/></symbol>
+<symbol id="icon-Plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 7V2m6 5V2M7 7h10v5a5 5 0 0 1-10 0zM5 7h14"/></symbol>
+<symbol id="icon-Terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6m8 14h8"/></symbol>
+<symbol id="icon-Server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+<symbol id="icon-ChevronDown" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="icon-Folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></symbol>
+<symbol id="icon-File" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></symbol>
+<symbol id="icon-FileArchive" viewBox="0 0 24 24"><path d="M10 12v-1"></path><path d="M10 18v-2"></path><path d="M10 7V6"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v16a2 2 0 0 0 .274 1.01"></path><circle cx="10" cy="20" r="2"></circle></symbol>
+<symbol id="icon-Film" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M7 3v18"></path><path d="M3 7.5h4"></path><path d="M3 12h18"></path><path d="M3 16.5h4"></path><path d="M17 3v18"></path><path d="M17 7.5h4"></path><path d="M17 16.5h4"></path></symbol>
+<symbol id="icon-HardDrive" viewBox="0 0 24 24"><line x1="22" x2="2" y1="12" y2="12"></line><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><line x1="6" x2="6.01" y1="16" y2="16"></line><line x1="10" x2="10.01" y1="16" y2="16"></line></symbol>
+<symbol id="icon-Cloud" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></symbol>
+<symbol id="icon-ChevronRight" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="icon-Search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></symbol>
+<symbol id="icon-Settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol id="icon-Sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol id="icon-Moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+<symbol id="icon-ScanLine" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><path d="M7 12h10"></path></symbol>
+<symbol id="icon-ListChecks" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path></symbol>
+<symbol id="icon-ArrowRight" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="icon-ArrowDown" viewBox="0 0 24 24"><path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path></symbol>
+<symbol id="icon-History" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol>
+<symbol id="icon-CircleCheck" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="icon-TriangleAlert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="icon-PanelLeft" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></symbol>
+<symbol id="icon-CircleGauge" viewBox="0 0 24 24"><path d="M15.6 2.7a10 10 0 1 0 5.7 5.7"></path><circle cx="12" cy="12" r="2"></circle><path d="M13.4 10.6 19 5"></path></symbol>
+<symbol id="icon-FileText" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></symbol>
+<symbol id="icon-ArrowUp" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol id="icon-LibraryBig" viewBox="0 0 24 24"><rect width="8" height="18" x="3" y="3" rx="1"></rect><path d="M7 3v18"></path><path d="M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z"></path></symbol>
+<symbol id="icon-FolderKanban" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"></path><path d="M8 10v4"></path><path d="M12 10v2"></path><path d="M16 10v6"></path></symbol>
+<symbol id="icon-Table2" viewBox="0 0 24 24"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"></path></symbol>
+<symbol id="icon-List" viewBox="0 0 24 24"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></symbol>
+<symbol id="icon-LayoutGrid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="14" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect></symbol>
+<symbol id="icon-Plus" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol id="icon-ArrowUpRight" viewBox="0 0 24 24"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol>
+<symbol id="icon-FolderOpen" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol>
+<symbol id="icon-Gamepad2" viewBox="0 0 24 24"><line x1="6" x2="10" y1="11" y2="11"></line><line x1="8" x2="8" y1="9" y2="13"></line><line x1="15" x2="15.01" y1="12" y2="12"></line><line x1="18" x2="18.01" y1="10" y2="10"></line><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"></path></symbol>
+<symbol id="icon-Trash2" viewBox="0 0 24 24"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path><line x1="10" x2="10" y1="11" y2="17"></line><line x1="14" x2="14" y1="11" y2="17"></line></symbol>
+<symbol id="icon-Check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="icon-Minus" viewBox="0 0 24 24"><path d="M5 12h14"></path></symbol>
+<symbol id="icon-MessageSquare" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="icon-PanelRight" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></symbol><symbol id="icon-Monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/></symbol><symbol id="icon-Copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol><symbol id="icon-Play" viewBox="0 0 24 24"><path d="m9 5 11 7-11 7z"/></symbol><symbol id="icon-Square" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol><symbol id="icon-Sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="var(--surface-raised)"/><circle cx="15" cy="17" r="2" fill="var(--surface-raised)"/></symbol><symbol id="icon-ExternalLink" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-9 9M19 13v6H5V5h6"/></symbol><symbol id="icon-AlertCircle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></symbol><symbol id="icon-Globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"/></symbol><symbol id="icon-Pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol><symbol id="icon-Pin" viewBox="0 0 24 24"><path d="M16 9V4l1-1H7l1 1v5l-3 4v2h14v-2zM12 15v7"/></symbol><symbol id="icon-Star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z"/></symbol><symbol id="icon-Reply" viewBox="0 0 24 24"><path d="m9 10-5 5 5 5M4 15h11a5 5 0 0 0 5-5V4"/></symbol><symbol id="icon-More" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol><symbol id="icon-Eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="icon-Filter" viewBox="0 0 24 24"><path d="M3 4h18l-7 8v7l-4 2v-9z"/></symbol><symbol id="icon-Radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/></symbol><symbol id="icon-Send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></symbol></svg>
+<div id="app"></div><dialog id="modal"></dialog><div class="toast" id="toast" role="status" hidden></div>
+<div id="gdv-engine" hidden aria-hidden="true">
+    <nav id="main-navigation">
+        <button class="menu-toggle" type="button" onclick="toggleMenu()" aria-label="Navigation menu"
+            data-i18n-aria-label="nav.menu" aria-controls="navigation-links" aria-expanded="false">☰</button>
+        <ul id="navigation-links">
+            <li><a href="#" data-page="streams">🎭 Sources and Settings</a></li>
+            <li><a href="#" data-page="dashboard">📰 Status and Logs</a></li>
+            <li><a href="#" data-page="event-flow-editor">⚡ Event Flow Editor</a></li>
+            <li><a href="#" data-page="vdo-ninja">🎦 Remote Camera Feed</a></li>
+            <li><a href="#" data-page="streamdeck">🎛️ Stream Deck Setup</a></li>
+            <li><a href="#" data-page="sessions">🧑‍🤝‍🧑 Sessions</a></li>
+        </ul>
+        <div class="language-selector">
+            <select id="language-select" aria-label="Language" data-i18n-aria-label="nav.language" onchange="changeLanguage(this.value)">
+                <option value="en-us">English (US)</option>
+                <option value="en-uk">English (UK)</option>
+                <option value="pt-br">Português (Brasil)</option>
+                <option value="ar" title="Arabic">العربية</option>
+                <option value="es">Español</option>
+                <option value="fr">Français</option>
+                <option value="de">Deutsch</option>
+                <option value="et">Eesti</option>
+                <option value="cs">Čeština</option>
+                <option value="th">ไทย</option>
+                <option value="ko">한국어</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="tr">Türkçe</option>
+                <option value="uk">Українська</option>
+                <option value="test">Test Translations</option>
+            </select>
+        </div>
+    </nav>
+
+    <main id="content-pane">
+        <div id="streams-page">
+            <div class="addnew">
+                <p data-i18n="source.add">Add a new source:</p>
+                <span><button onclick="showYouTubeAddSourcePrompt('youtube');" data-source-type="youtube"><img
+                            data-icon="youtube" class="icon" />YouTube</button></span>
+                <span><button onclick="newSourcePrompt('twitch');" data-source-type="twitch"><img
+                            data-icon="twitch" class="icon" />Twitch</button></span>
+                <span><button onclick="newSourcePrompt('tiktok');" data-source-type="tiktok"><img
+                            data-icon="tiktok" class="icon" />TikTok</button></span>
+                <span><button onclick="newSourcePrompt('facebook');" data-source-type="facebook"><img
+                            data-icon="facebook" class="icon" />Facebook</button></span>
+                <span><button onclick="newSourcePrompt('instagramlive');" data-source-type="instagram"><img
+                            data-icon="instagramlive"
+                            class="icon" />Instagram Live</button></span>
+                <span><button onclick="newSourcePrompt('kick');" data-source-type="kick"><img
+                            data-icon="kick" class="icon" />Kick</button></span>
+                <span><button onclick="showDiscordAddSourcePrompt();" data-source-type="discord"><img
+                            data-icon="discord" class="icon" />Discord</button></span>
+                <span><button onclick="newSourcePrompt('x');"><img data-icon="x"
+                            class="icon" />X.com</button></span>
+                <span><button onclick="showRumbleAddSourcePrompt();" data-source-type="rumble"><img
+                            data-icon="rumble" class="icon" />Rumble</button></span>
+                <span><button onclick="showBilibiliSourceSetup();" data-source-type="bilibili"><img
+                            data-icon="bilibili" class="icon" />Bilibili</button></span>
+                <span><button onclick="newSourcePrompt('chzzk');"><img
+                            data-icon="chzzk" class="icon" />CHZZK</button></span>
+                <span><button onclick="newSourcePrompt('sooplive');"><img
+                            data-icon="sooplive" class="icon" />SOOP Live</button></span>
+                <span><button onclick="newSourcePrompt('nimo');"><img
+                            data-icon="nimo" class="icon" />Nimo</button></span>
+                <span><button onclick="showNamedSourceSetup('bigo');" data-source-type="bigo"><img
+                            data-icon="bigo" class="icon" />BIGO Live</button></span>
+                <span><button onclick="showEbayAddSourcePrompt();" data-source-type="ebay"><img
+                            data-icon="ebay" class="icon" />eBay Live</button></span>
+                <span><button onclick="showWhatnotSourceSetup();" data-source-type="whatnot"><img
+                            data-icon="whatnot" class="icon" />Whatnot</button></span>
+                <span><button onclick="newSourcePrompt('twitcasting');"><img
+                            data-icon="twitcasting" class="icon" />TwitCasting</button></span>
+                <span><button onclick="newSourcePrompt('mixcloud');"><img
+                            data-icon="mixcloud" class="icon" />Mixcloud</button></span>
+                <span><button onclick="newSourcePrompt('younow');"><img
+                            data-icon="younow" class="icon" />YouNow</button></span>
+                <span><button onclick="showNamedSourceSetup('loco');" data-source-type="loco"><img
+                            data-icon="loco" class="icon" />Loco</button></span>
+                <span><button onclick="newSourcePrompt('picarto');"><img
+                            data-icon="picarto" class="icon" />Picarto</button></span>
+                <span><button onclick="showSharePlaySetup();" data-source-type="shareplay"><img
+                            data-icon="shareplay" class="icon" />SharePlay</button></span>
+                <span><button onclick="newSourcePrompt('parti');"><img
+                            data-icon="parti" class="icon" />Parti</button></span>
+                <span><button onclick="newSourcePrompt('beamstream');"><img
+                            data-icon="beamstream" class="icon" />Beamstream</button></span>
+                <span><button onclick="newSourcePrompt('l2games');" data-source-type="l2games"><img
+                            data-icon="l2games" class="icon" />l2.games</button></span>
+                <span><button onclick="newSourcePrompt('arenasocial');"><img
+                            data-icon="arenasocial" class="icon" />Arena Social</button></span>
+                <span><button onclick="newSourcePrompt('vpzone');" data-source-type="vpzone"><img
+                            data-icon="vpzone" class="icon" />VPZONE</button></span>
+                <span><button onclick="newSourcePrompt('velora');" data-source-type="velora"><img
+                            src="https://velora.tv/favicon.ico" class="icon" />Velora</button></span>
+                <span><button onclick="newOtherSourcePrompt('peertube');"><img
+                            data-icon="peertube" class="icon" />Peertube</button></span>
+                <span><button onclick="showHoulaSourceSetup();" data-source-type="houla"><img
+                            data-icon="houla" class="icon" />Hou.la</button></span>
+                <span><button onclick="showNamedSourceSetup('vkvideo');" data-source-type="vkvideo"><img
+                            data-icon="vkvideo" class="icon" />VK Video Live</button></span>
+                <span class="hidden"><button onclick="newSourcePrompt('pilled');"><img
+                            data-icon="pilled" class="icon" />Pilled</button></span>
+                <span><button title="Add a chat source that isn't listed by providing the chat URL"
+                        onclick="newOtherSourcePrompt();" data-source-type="other"><img
+                            data-icon="unknown" class="icon" />Add other source</button></span>
+            </div>
+
+            <div id="sources" style="right:calc(max(35%, 400px))">
+                <h2 class="sources-heading" data-i18n="app.title">Social Stream Ninja</h2>
+                <span id='newver' class='hidden'>
+                    <h1 data-i18n="app.newversion">NEW VERSION AVAILABLE</h1>
+                    <a id="downloadlink" data-i18n="app.download">Download new version here</a>
+                </span>
+                <div id="fallback-indicator" class="hidden fallback-indicator"></div>
+                <p class="sources-label" data-i18n="sources.added">Added Sources</p>
+            </div>
+
+            <div id="link-overlay-page" style="min-width:400px;right:0;position:absolute;top:56px;bottom:0;width:35%">
+                <!-- Edge handle to collapse/expand the popup sidebar -->
+                <div id="popup-handle" class="overlay-handle" role="button" tabindex="0" aria-controls="frame1"
+                    aria-expanded="true" aria-label="Hide chat panel"
+                    title="Hide chat panel">&#9654;</div>
+                <iframe id="frame1" class="loading" style="height:100%;width:100%"
+                    allow="autoplay *; camera *; clipboard-write *; encrypted-media *; fullscreen *; geolocation *; microphone *; midi *; usb *"></iframe>
+            </div>
+        </div>
+
+        <div id="dashboard-page" style="display:none;">
+            <div id="background-load-status" role="status" hidden style="padding:12px;background:#39332a;color:#fff;">
+                <span id="background-load-message"></span>
+                <button id="background-load-retry" type="button" hidden>Retry loading</button>
+            </div>
+            <iframe id="frame2" class="loading" style="height:100%;width:100%" aria-hidden="true"
+                allow="autoplay *; camera *; clipboard-write *; encrypted-media *; fullscreen *; geolocation *; microphone *; midi *; usb *"
+                title="Background Service Loader" data-i18n-title="iframe.background.title"></iframe>
+        </div>
+
+        <div id="vdo-ninja-page" style="display:none;">
+            <iframe id="frame3" class="loading" style="height:100%;width:100%"
+                allow="autoplay *; camera *; clipboard-write *; encrypted-media *; fullscreen *; geolocation *; microphone *; midi *; usb *"></iframe>
+        </div>
+
+        <div id="streamdeck-page" style="display:none;">
+            <iframe id="streamdeck-setup-frame" class="loading" style="height:100%;width:100%;border:0"
+                allow="clipboard-write" title="Stream Deck Setup" data-i18n-title="iframe.streamdeck.title"></iframe>
+        </div>
+
+        <div id="sessions-page" style="display:none;">
+            <div class="sessions-container">
+                <h2 data-i18n="sessions.title">User Sessions</h2>
+                <p class="sessions-info" data-i18n="sessions.info">Manage multiple user profiles with separate settings
+                    and sources.</p>
+
+                <div class="current-session-info">
+                    <h3 data-i18n="sessions.current">Current Session</h3>
+                    <div class="session-display">
+                        <span class="session-name" id="current-session-name">Default Session</span>
+                        <span class="session-label" data-i18n="sessions.active">Active</span>
+                    </div>
+                </div>
+
+                <div class="sessions-list">
+                    <h3 data-i18n="sessions.available">Available Sessions</h3>
+                    <div id="sessions-list-container">
+                        <!-- Sessions will be populated here -->
+                    </div>
+                    <button class="new-session-btn" onclick="createNewSession()" data-i18n="sessions.create">
+                        ➕ Create New Session
+                    </button>
+                    <div class="session-import-export">
+                        <button class="export-session-btn" onclick="exportCurrentSession()" data-i18n="sessions.export">
+                            💾 Export Current Session
+                        </button>
+                        <button class="import-session-btn" onclick="importSession()" data-i18n="sessions.import">
+                            📂 Import Session
+                        </button>
+                    </div>
+                </div>
+
+                <div class="session-warnings">
+                    <p><strong data-i18n="sessions.note.label">Note:</strong> <span data-i18n="sessions.note.text">The "Default Session (Original)" contains all your existing sources and settings.</span></p>
+                    <p><strong data-i18n="sessions.switching.label">Switching:</strong> <span data-i18n="sessions.switching.text">Changing sessions will restart the application.</span></p>
+                    <p><strong data-i18n="sessions.important.label">Important:</strong> <span data-i18n="sessions.important.text">Each session has completely separate settings, sources, and stored data.</span></p>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <div id="sourceTemplate" class="hidden entry">
+        <img data-sourceicon />
+        <span>
+            <div class="title-row"
+                style="display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;">
+                <div class="title-left" style="display: flex; align-items: baseline; gap: 8px; min-width: 0;">
+                    <span data-channelname></span>
+                    <span data-sourcename></span>
+                </div>
+                <div class="badges" style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                    <span data-replyonly-badge class="badge-chip badge-warning" style="display: none;">
+                        📨 Reply only
+                    </span>
+                    <span data-accountrole-badge class="badge-chip badge-muted" style="display: none;">
+                        Role: Host
+                    </span>
+                    <span data-session-badge class="badge-chip badge-muted">
+                        Session: AUTO
+                    </span>
+                </div>
+            </div>
+            <input data-sourceurl disabled readonly class="white hidden" />
+        </span>
+
+        <div class="control-panel">
+            <div class="auto-activate-toggle">
+                <div class="toggle-switch-container">
+                    <label class="toggle-switch">
+                        <input type="checkbox" data-state-key="autoActivate">
+                        <span class="slider"></span>
+                    </label>
+                    <span class="toggle-label">Auto-activate on startup</span>
+                </div>
+            </div>
+        </div>
+
+        <span class='ws-status hidden'>Websocket Activated</span>
+
+        <div class="entry-actions-main">
+            <button onclick="activateSource(this)" data-activatehtml>▶️ Activate source</button>
+            <button onclick="signin(this)" title="Sign-in friendly compatible page" data-signin>🔑 Sign-in</button>
+            <button onclick="showTips(this)" title="Show tips for this platform" class="help-btn" data-showtips>❓
+                Help</button>
+        </div>
+
+        <div class="entry-actions-live">
+            <button onclick="refreshWindow(this)" title="Reload the capture page. Try this if having connection issues or just went live." data-reloadhtml
+                class="hidden icon-button">🔄 Reload</button>
+            <button onclick="toggleSourceVisibility(this)" title="Hide the capture page for this source" data-togglehtml
+                class="hidden icon-button">👁️ Hide capture page</button>
+            <button onclick="toggleSourceMute(this)" title="Pause/mute the video in this source" data-togglemute
+                class="hidden icon-button">🔇</button>
+            <button onclick="stopThis(this)" title="Stop and close this source" data-stophtml
+                class="hidden icon-button">⏹️</button>
+        </div>
+
+        <button title="Additional settings for this source" data-i18n-title="settings.title" data-i18n-aria-label="settings.title" class="settings-btn button">⚙️</button>
+        <div class="settings-menu">
+            <div class="settings-menu-section">
+                <div class="settings-menu-header" data-i18n="settings.header">Additional Controls</div>
+                <div class="settings-menu-item hidden" onclick="chooseEbaySourceStream(this)" data-ebay-choose-stream>
+                    Choose another eBay Live stream
+                </div>
+                <div class="settings-menu-item hidden" data-patreon-alerts onclick="openPatreonAlerts(this)">Set up Patreon alerts</div>
+                <div class="settings-menu-item" onclick="clearThis(this)" data-clearcache data-i18n="settings.clear">
+                    🧹 Clear cache & storage
+                </div>
+                <div class="settings-menu-item" onclick="toggleReplyOnly(this)" data-reply-only>
+                    🤖 Bot reply-only (no capture)
+                </div>
+                <div class="settings-menu-item" onclick="cycleAccountRole(this)" data-account-role>
+                    Account role: Normal
+                </div>
+                <div class="settings-menu-item" onclick="toggleTikTokAutoFallback(this)" data-tiktok-fallback>
+                    🔁 TikTok auto-fallback enabled
+                </div>
+                <div class="settings-menu-item hidden" onclick="toggleTikTokSigningTools(this)"
+                    data-tiktok-signing-tools>
+                    🛠️ Show TikTok signing tools
+                </div>
+                <div class="settings-menu-item youtube-type-toggle hidden" onclick="toggleYouTubeType(this)">
+                    🔄 Switch to <span class="toggle-type-text">YouTube</span>
+                </div>
+                <div class="settings-menu-item hidden" data-youtube-dark-mode onclick="toggleYouTubeDarkMode(this)"
+                    title="Use dark mode in the YouTube chat link and the next time the source opens.">
+                    Dark mode: Off
+                </div>
+                <div class="settings-menu-item" onclick="openUserAgentSettings(this)">
+                    🌐 <span data-i18n="useragent.title">User Agent Settings</span>
+                </div>
+                <div class="settings-menu-item" onclick="openSessionSettings(this)">
+                    🔐 <span data-i18n="session.title">Browser Session Settings</span>
+                </div>
+                <div class="settings-menu-item hidden" onclick="signinViaChrome(this)" data-signin-chrome>
+                    🌐 Sign in via Chrome (experimental)
+                </div>
+            </div>
+            <div class="settings-menu-section hidden" data-twitch-websocket-sending>
+                <div class="settings-menu-header">Twitch WebSocket sending</div>
+                <div class="settings-menu-item" onclick="openTwitchBotAccountSettings(this)"
+                    data-twitch-bot-account>
+                    Automatic reply account: Main account
+                </div>
+                <div class="settings-menu-item danger hidden" onclick="disconnectTwitchBotAccountFromSource(this)"
+                    data-twitch-bot-disconnect>
+                    Disconnect automatic reply account
+                </div>
+                <div class="settings-menu-note error hidden" data-twitch-bot-status></div>
+                <div class="settings-menu-note">Uses this same source; it does not add another source.</div>
+            </div>
+            <div class="settings-menu-section">
+                <div class="settings-menu-header" data-i18n="settings.management">Source Management</div>
+                <div class="settings-menu-item" data-move="up" onclick="moveSourceUp(this)" data-i18n="settings.moveUp">⬆️ Move up</div>
+                <div class="settings-menu-item" data-move="down" onclick="moveSourceDown(this)" data-i18n="settings.moveDown">⬇️ Move down</div>
+                <div class="settings-menu-item" data-move="position" onclick="openMoveToPosition(this)" data-i18n="settings.moveToPosition">Move to position…</div>
+                <div class="settings-menu-item danger" onclick="deleteThis(this)" data-i18n="settings.remove">
+                    🗑️ Remove source
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="groupTemplate" class="hidden entry" data-is-group-header="true">
+        <img data-sourceicon />
+        <span>
+            <div>
+                <span data-channelname></span>
+                <span data-targetname style="font-size: 0.8em; opacity: 0.7;"></span>
+            </div>
+        </span>
+        <div class="control-panel">
+            <div class="auto-activate-toggle">
+                <div class="toggle-switch-container">
+                    <label class="toggle-switch">
+                        <input type="checkbox" data-state-key="autoActivate">
+                        <span class="slider"></span>
+                    </label>
+                    <span class="toggle-label">Auto-activate group</span>
+                </div>
+            </div>
+        </div>
+        <div class="button-group">
+            <button onclick="handleYouTubeGroupActivationPrompt(this)">Check for live streams now</button>
+            <button onclick="handleYouTubeGroupAutoActivation(this)">Find &amp; activate now</button>
+            <button class="hidden" data-signin data-group-signin
+                title="Open a sign-in window for this group's browser session." onclick="signin(this)">🔑
+                Sign-in</button>
+            <button onclick="showTipsModal('youtube')" title="Tips for using YouTube Groups" class="help-btn">❓ Help</button>
+        </div>
+        <div class="group-actions">
+            <button class="group-control" data-group-visibility title="Show/hide all capture pages in this group. New sources will inherit this setting."
+                onclick="toggleGroupVisibility(this)">👁️ Hide all</button>
+            <button class="group-control" data-group-mute title="Mute/unmute all capture pages in this group. New sources will inherit this setting." onclick="toggleGroupMute(this)">🔊 Unmuted</button>
+            <button class="group-control" title="Stop all captures in this group" onclick="stopAllStreamsInGroup(this)">⏹️ Stop all</button>
+            <button class="group-control" title="Reload all capture pages. Try this if streams aren't connecting." onclick="reloadAllStreamsInGroup(this)">🔄 Reload all</button>
+            <button title="Additional settings for this group" class="settings-btn button">⚙️</button>
+            <div class="settings-menu">
+                <div class="settings-menu-section">
+                    <div class="settings-menu-header">Group Management</div>
+                    <div class="settings-menu-item" data-group-move="up" onclick="moveGroupUp(this)">⬆️ Move group up
+                    </div>
+                    <div class="settings-menu-item" data-group-move="down" onclick="moveGroupDown(this)">⬇️ Move group
+                        down</div>
+                    <div class="settings-menu-item" data-group-move="position" onclick="openMoveToPosition(this)" data-i18n="settings.moveToPosition">Move to position…</div>
+                    <div class="settings-menu-item danger" onclick="deleteThis(this)">
+                        🗑️ Remove group & its sources
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="stream-group">
+        </div>
+    </div>
+
+
+    <div id="movePositionModal" class="modal hidden">
+        <form class="modal-content modal-sm" novalidate>
+            <h2 data-i18n="settings.moveToPosition">Move to position…</h2>
+            <p id="movePositionHint" class="field-hint"></p>
+            <label for="movePositionInput" class="field-label" data-i18n="reorder.position">Position</label>
+            <input id="movePositionInput" class="modal-input" type="number" min="1" step="1" required
+                aria-describedby="movePositionHint movePositionError">
+            <div class="field-row">
+                <button type="button" data-position-shortcut="top" class="btn-secondary" data-i18n="reorder.top">Top</button>
+                <button type="button" data-position-shortcut="bottom" class="btn-secondary" data-i18n="reorder.bottom">Bottom</button>
+            </div>
+            <p id="movePositionError" class="settings-menu-note error hidden" role="alert"></p>
+            <div class="modal-footer">
+                <button type="button" data-position-cancel class="btn-secondary" data-i18n="setup.cancel">Cancel</button>
+                <button type="submit" data-i18n="reorder.move">Move</button>
+            </div>
+        </form>
+    </div>
+
+    <div id="tipsModal" class="modal hidden">
+        <div class="modal-content tips-modal-content">
+            <h2 id="tipsModalTitle">Tips</h2>
+            <div id="tipsModalContent"></div>
+            <button class="btn-primary" onclick="closeTipsModal()" data-i18n="setup.close">Close</button>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="engine-modal">
+        <div class="modal-content">
+            <h2>Unknown site or site not supported</h2>
+            If the URL provided is for a custom domain, please select which source type is to be used:
+            <select data-type="dropdown">
+                <option value="option1">Option 1</option>
+                <option value="option2">Option 2</option>
+                <option value="option3">Option 3</option>
+            </select>
+            <button data-type="submit">Select</button><button data-type="cancel">Cancel</button>
+        </div>
+    </div>
+
+    <div class="yt-stream-modal" style="display:none;" id="ytStreamModal">
+        <div class="yt-stream-modal-content">
+            <span class="yt-stream-close">×</span>
+            <h2 data-i18n="streams.select">Select streams</h2>
+            <div class="yt-stream-list" id="ytStreamList"></div>
+            <div class="yt-stream-buttons">
+                <button class="yt-stream-button secondary" id="ytCancelButton" data-i18n="setup.cancel">Cancel</button>
+                <button class="yt-stream-button primary" id="ytActivateButton" data-i18n="streams.activate">Activate selected</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="discordAddSourceModal" role="dialog" aria-modal="true"
+        aria-labelledby="discordAddSourceTitle">
+        <div class="modal-content modal-lg discord-source-modal">
+            <h2 id="discordAddSourceTitle">Add a Discord source</h2>
+
+            <div id="discordModeChoice" class="source-choice-list">
+                <button class="source-choice" id="discordNativeModeButton" type="button">
+                    <span class="source-choice-icon-wrap">
+                        <img data-icon="discord" alt="" class="source-choice-icon" />
+                    </span>
+                    <span class="source-choice-copy">
+                        <span class="source-choice-heading">
+                            <span class="source-choice-title">Connect a Discord bot</span>
+                            <span class="source-choice-badge">Recommended</span>
+                        </span>
+                        <span class="source-choice-description">Capture and send channel messages directly while SSApp is running. The Discord app and website can stay closed.</span>
+                    </span>
+                </button>
+                <button class="source-choice" id="discordWebModeButton" type="button">
+                    <span class="source-choice-icon-wrap">
+                        <img data-icon="discord" alt="" class="source-choice-icon" />
+                    </span>
+                    <span class="source-choice-copy">
+                        <span class="source-choice-heading">
+                            <span class="source-choice-title">Use Discord Web capture</span>
+                            <span class="source-choice-badge">Fallback</span>
+                        </span>
+                        <span class="source-choice-description">Use a normal Discord channel URL and browser session. Choose this when you cannot install a bot in the server.</span>
+                    </span>
+                </button>
+                <button class="source-choice" id="discordStreamKitModeButton" type="button">
+                    <span class="source-choice-icon-wrap">
+                        <img data-icon="discord" alt="" class="source-choice-icon" />
+                    </span>
+                    <span class="source-choice-copy">
+                        <span class="source-choice-heading">
+                            <span class="source-choice-title">Use a Discord StreamKit URL</span>
+                            <span class="source-choice-badge">Discord Desktop</span>
+                        </span>
+                        <span class="source-choice-description">Paste an official StreamKit Chat Widget URL. Discord Desktop must stay open while capturing.</span>
+                    </span>
+                </button>
+            </div>
+
+            <div id="discordNativeSetup" class="hidden">
+                <p class="discord-source-intro">SSApp stores the bot token using your operating system's encrypted credential storage. It is never added to your source list or sent to Social Stream Ninja.</p>
+
+                <div class="discord-setup-card">
+                    <div class="discord-setup-card-heading">
+                        <div>
+                            <strong>1. Add or select your bot</strong>
+                            <span class="field-hint">You need permission to install the bot in each Discord server.</span>
+                        </div>
+                        <button id="discordOpenDeveloperPortalButton" type="button" class="btn-secondary">Open Developer Portal</button>
+                    </div>
+                    <ol class="discord-setup-steps">
+                        <li>Create an application, open its <strong>Bot</strong> page, and create/reset the token.</li>
+                        <li>Turn on <strong>Message Content Intent</strong> under Privileged Gateway Intents.</li>
+                        <li>Paste the bot token below. Do not paste a client secret or public key.</li>
+                    </ol>
+                    <div class="discord-field-grid">
+                        <label>
+                            <span>Saved bot</span>
+                            <select id="discordBotSelect"></select>
+                        </label>
+                        <label class="discord-token-field">
+                            <span>Bot token</span>
+                            <input id="discordBotTokenInput" type="password" autocomplete="off" spellcheck="false"
+                                placeholder="Paste a new token to add or replace this bot" />
+                        </label>
+                    </div>
+                    <div class="discord-inline-actions">
+                        <button id="discordSaveBotButton" type="button">Save and verify bot</button>
+                        <button id="discordRemoveBotButton" type="button" class="btn-secondary danger hidden">Forget saved bot</button>
+                    </div>
+                </div>
+
+                <div class="discord-setup-card">
+                    <div class="discord-setup-card-heading">
+                        <div>
+                            <strong>2. Install the bot and choose a channel</strong>
+                            <span class="field-hint">Only servers and text channels visible to the bot are listed.</span>
+                        </div>
+                        <div class="discord-inline-actions">
+                            <button id="discordInstallBotButton" type="button" class="btn-secondary" disabled>Install bot in a server</button>
+                            <button id="discordRefreshChannelsButton" type="button" class="btn-secondary" disabled>Refresh</button>
+                        </div>
+                    </div>
+                    <div class="discord-field-grid">
+                        <label>
+                            <span>Server</span>
+                            <select id="discordGuildSelect" disabled>
+                                <option value="">Select a saved bot first</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>Channel</span>
+                            <select id="discordChannelSelect" disabled>
+                                <option value="">Select a server first</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label class="discord-checkbox-row">
+                        <input id="discordIncludeWebhooksInput" type="checkbox" />
+                        <span>Include messages posted by other bots and webhooks</span>
+                    </label>
+                    <p class="field-hint">Messages sent by this bot are always ignored to prevent relay loops. Outbound @mentions are disabled for safety.</p>
+                </div>
+
+                <div id="discordSetupStatus" class="discord-setup-status" aria-live="polite"></div>
+            </div>
+
+            <div class="modal-footer">
+                <button id="discordBackButton" type="button" class="btn-secondary hidden">Back</button>
+                <button id="discordCancelButton" type="button" class="btn-secondary">Cancel</button>
+                <button id="discordAddSourceButton" type="button" class="hidden" disabled>Add source</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="youtubeAddModeModal">
+        <div class="modal-content modal-md youtube-owner-modal">
+            <h2 data-i18n="youtube.addTitle">Add a YouTube source</h2>
+            <div class="youtube-source-choice-list">
+                <button class="youtube-source-choice" data-youtube-add-mode="public" type="button">
+                    <span class="youtube-source-choice-icon-wrap">
+                        <img data-icon="youtube" alt="" class="youtube-source-choice-icon" />
+                    </span>
+                    <span class="youtube-source-choice-copy">
+                        <span class="youtube-source-choice-heading">
+                            <span class="youtube-source-choice-title" data-i18n="youtube.publicTitle">Track a public channel</span>
+                            <span class="youtube-source-choice-badge" data-i18n="youtube.noSignin">No sign-in</span>
+                        </span>
+                        <span class="youtube-source-choice-description" data-i18n="youtube.publicDescription">Enter an @handle or channel URL. Finds public live and upcoming streams; excludes unlisted videos.</span>
+                    </span>
+                </button>
+                <button class="youtube-source-choice" data-youtube-add-mode="owner" type="button">
+                    <span class="youtube-source-choice-icon-wrap">
+                        <img data-icon="youtube" alt="" class="youtube-source-choice-icon" />
+                    </span>
+                    <span class="youtube-source-choice-copy">
+                        <span class="youtube-source-choice-heading">
+                            <span class="youtube-source-choice-title" data-i18n="youtube.ownerTitle">Use my YouTube account</span>
+                            <span class="youtube-source-choice-badge" data-i18n="youtube.recommended">Recommended</span>
+                        </span>
+                        <span class="youtube-source-choice-description" data-i18n="youtube.ownerDescription">Finds your live and scheduled streams, including unlisted videos.</span>
+                    </span>
+                </button>
+                <button class="youtube-source-choice" data-youtube-add-mode="video" type="button">
+                    <span class="youtube-source-choice-icon-wrap">
+                        <img data-icon="youtube" alt="" class="youtube-source-choice-icon" />
+                    </span>
+                    <span class="youtube-source-choice-copy">
+                        <span class="youtube-source-choice-heading">
+                            <span class="youtube-source-choice-title" data-i18n="youtube.videoTitle">Paste a video link or ID</span>
+                            <span class="youtube-source-choice-badge" data-i18n="youtube.direct">Direct</span>
+                        </span>
+                        <span class="youtube-source-choice-description" data-i18n="youtube.videoDescription">Public or unlisted. The video must already be live.</span>
+                    </span>
+                </button>
+            </div>
+            <div class="modal-footer">
+                <button data-youtube-add-mode="cancel" data-i18n="setup.cancel" data-type="cancel" type="button">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="rumbleAddModeModal" role="dialog" aria-modal="true"
+        aria-labelledby="rumbleAddModeTitle">
+        <div class="modal-content modal-md">
+            <h2 id="rumbleAddModeTitle">Add a Rumble source</h2>
+            <div class="source-choice-list">
+                <button class="source-choice" data-rumble-add-mode="channel" type="button">
+                    <span class="source-choice-icon-wrap">
+                        <img data-icon="rumble" alt="" class="source-choice-icon"
+                            onerror="this.classList.add('hidden'); this.nextElementSibling.classList.remove('hidden');" />
+                        <span class="source-choice-icon-fallback hidden" aria-hidden="true">R</span>
+                    </span>
+                    <span class="source-choice-copy">
+                        <span class="source-choice-heading">
+                            <span class="source-choice-title">Find a live stream</span>
+                            <span class="source-choice-badge">Auto-find</span>
+                        </span>
+                        <span class="source-choice-description">Enter a username or channel. SSApp finds the current live stream and can keep checking for it.</span>
+                    </span>
+                </button>
+                <button class="source-choice" data-rumble-add-mode="video" type="button">
+                    <span class="source-choice-icon-wrap">
+                        <img data-icon="rumble" alt="" class="source-choice-icon"
+                            onerror="this.classList.add('hidden'); this.nextElementSibling.classList.remove('hidden');" />
+                        <span class="source-choice-icon-fallback hidden" aria-hidden="true">R</span>
+                    </span>
+                    <span class="source-choice-copy">
+                        <span class="source-choice-heading">
+                            <span class="source-choice-title">Use a stream link</span>
+                            <span class="source-choice-badge">Direct</span>
+                        </span>
+                        <span class="source-choice-description">Paste a normal Rumble stream or video URL. The stream must already be live.</span>
+                    </span>
+                </button>
+                <button class="source-choice" data-rumble-add-mode="api" type="button">
+                    <span class="source-choice-icon-wrap">
+                        <img data-icon="rumble" alt="" class="source-choice-icon"
+                            onerror="this.classList.add('hidden'); this.nextElementSibling.classList.remove('hidden');" />
+                        <span class="source-choice-icon-fallback hidden" aria-hidden="true">R</span>
+                    </span>
+                    <span class="source-choice-copy">
+                        <span class="source-choice-heading">
+                            <span class="source-choice-title">Use the Live Stream API</span>
+                            <span class="source-choice-badge">Advanced</span>
+                        </span>
+                        <span class="source-choice-description">Paste your private API URL to track live activity and total followers without a capture page.</span>
+                    </span>
+                </button>
+            </div>
+            <div class="modal-footer">
+                <button data-rumble-add-mode="cancel" data-type="cancel" type="button">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="youtubeOwnerConfirmModal">
+        <div class="modal-content modal-md youtube-owner-modal">
+            <h2>Confirm YouTube Channel</h2>
+            <div class="youtube-owner-profile" id="youtubeOwnerProfileSummary"></div>
+            <div class="youtube-owner-channel-list" id="youtubeOwnerChannelList"></div>
+            <div class="modal-footer">
+                <button id="youtubeOwnerUseChannelButton" type="button">Use this channel</button>
+                <button id="youtubeOwnerCancelButton" data-type="cancel" type="button">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="youtubeOwnerManageModal">
+        <div class="modal-content modal-md youtube-owner-modal" role="dialog" aria-modal="true" aria-labelledby="youtubeOwnerManageTitle">
+            <h2 id="youtubeOwnerManageTitle">YouTube Sign-In</h2>
+            <div class="youtube-owner-profile" id="youtubeOwnerManageSummary"></div>
+            <label for="youtubeOwnerSender">Send using</label>
+            <select id="youtubeOwnerSender" title="Signed-in channel uses YouTube API quota. Browser account uses the YouTube website sign-in in Standard mode.">
+                <option value="owner">Signed-in channel</option>
+                <option value="browser">Browser account (Standard)</option>
+            </select>
+            <div class="modal-footer">
+                <button id="youtubeOwnerManageSelectButton" type="button">Check for live streams now</button>
+                <button id="youtubeOwnerManageSwitchButton" type="button">Change account or access</button>
+                <button id="youtubeOwnerManageCloseButton" data-type="cancel" type="button">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="youtubeOwnerAccessModal">
+        <div class="modal-content modal-md youtube-owner-modal" role="dialog" aria-modal="true" aria-labelledby="youtubeOwnerAccessTitle">
+            <h2 id="youtubeOwnerAccessTitle">YouTube sign-in</h2>
+            <p>Both options receive chat. Choose "Read and write" to send messages, commands and reminders.</p>
+            <div class="youtube-owner-access-options" role="group" aria-label="YouTube access">
+                <label><input type="radio" name="youtube-owner-access" value="readonly" data-youtube-access="readonly" checked> Read only</label>
+                <label><input type="radio" name="youtube-owner-access" value="admin" data-youtube-access="admin"> Read and write</label>
+            </div>
+            <p>"Read and write" also allows moderation and video edits.</p>
+            <div class="modal-footer">
+                <button type="button" data-youtube-auth-method="local" title="Use an app window. If Google rejects it, you can switch to your browser.">Sign in in app</button>
+                <button type="button" data-youtube-auth-method="external" title="Open your default browser to sign in to YouTube.">Open browser</button>
+                <button type="button" data-youtube-access="cancel" data-type="cancel">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="youtubeOwnerSigninModal">
+        <div class="modal-content modal-md youtube-owner-modal" role="dialog" aria-modal="true" aria-labelledby="youtubeOwnerSigninTitle">
+            <h2 id="youtubeOwnerSigninTitle" tabindex="-1">Opening sign-in...</h2>
+            <p id="youtubeOwnerSigninStatus" role="status"></p>
+            <div class="modal-footer">
+                <button id="youtubeOwnerSigninReopen" type="button" onclick="youtubeOwnerSigninAction('retry')">Show sign-in window</button>
+                <button id="youtubeOwnerSigninBrowser" type="button" onclick="youtubeOwnerSigninAction('external')">Use browser instead</button>
+                <button type="button" data-type="cancel" onclick="youtubeOwnerSigninAction('cancel')">Cancel</button>
+            </div>
+            <details id="youtubeOwnerSigninOptions">
+                <summary>Other options</summary>
+                <button type="button" onclick="youtubeOwnerSigninAction('copy')" title="Paste this link into another browser on this computer.">Copy sign-in link</button>
+            </details>
+        </div>
+    </div>
+
+    <!-- User Agent Settings Modal -->
+    <div class="modal hidden" id="userAgentModal">
+        <div class="modal-content modal-md">
+            <h2 data-i18n="useragent.title">User Agent Settings</h2>
+            <div class="modal-body">
+                <div>
+                    <label for="userAgentSelect" class="field-label" data-i18n="useragent.select">Select User Agent</label>
+                    <select id="userAgentSelect" class="modal-content select" style="width:100%;padding:8px 12px;margin-bottom:10px;border-radius:4px;border:1px solid var(--border-default);background:rgba(0,0,0,0.3);color:var(--text-primary);">
+                        <option value="AUTO" data-i18n="useragent.auto">AUTO (Use config file)</option>
+                    </select>
+                </div>
+                <label for="customUserAgentInput" class="field-label" data-i18n="useragent.label">User Agent</label>
+                <div class="field-row">
+                    <input type="text" id="customUserAgentInput" data-i18n="useragent.placeholder" placeholder="Enter custom user agent..." class="modal-input">
+                    <button onclick="addCustomUserAgent()" data-i18n="setup.addItem">Add</button>
+                </div>
+                <div id="customUserAgentsList" class="scrollable-list"></div>
+            </div>
+            <div class="modal-footer">
+                <button onclick="closeUserAgentModal()" class="btn-secondary" data-i18n="setup.cancel">Cancel</button>
+                <button onclick="saveUserAgentSelection()" data-i18n="setup.save">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="sessionModal">
+        <div class="modal-content modal-md">
+            <h2 data-i18n="session.title">Browser Session Settings</h2>
+            <div class="modal-body">
+                <div>
+                    <label class="field-label" data-i18n="session.select">Select Browser Session</label>
+                    <span class="field-hint" data-i18n="session.hint">Sessions let you stay logged into different accounts on the same platform</span>
+                </div>
+                <div id="sessionsList" class="scrollable-list scrollable-list-lg">
+                    <!-- Sessions will be populated here -->
+                </div>
+                <div>
+                    <label for="customSessionName" class="field-label" data-i18n="session.create">Create New Session</label>
+                    <div class="field-row">
+                        <input type="text" id="customSessionName" data-i18n="session.placeholder" placeholder="e.g. work-account" class="modal-input">
+                        <button onclick="addCustomSession()" data-i18n="setup.create">Create</button>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button onclick="closeSessionModal()" class="btn-secondary" data-i18n="setup.cancel">Cancel</button>
+                <button onclick="saveSessionSelection()" data-i18n="setup.save">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast-container" id="toastContainer"></div>
+</div>
+<script type="text/javascript" src="state.js"></script>
+<script type="text/javascript" src="libs.js"></script>
+<script type="text/javascript" src="manifest.js"></script>
+<script type="text/javascript" src="thumbnail.js"></script>
+<script type="text/javascript" src="youtube.js"></script>
+<script type="text/javascript" src="ebay.js"></script>
+<script type="text/javascript" src="seller-streams.js"></script>
+<script type="text/javascript" src="source-setup.js"></script>
+<script type="text/javascript" src="discord.js"></script>
+<script type="text/javascript" src="resources/shareplay-ui.js"></script>
+<script type="text/javascript" src="resources/tiktok-troubleshooting.js"></script>
+<script src="app-core.js"></script>
+<script src="flow-bridge.js"></script>
+<script src="select-menu.js"></script>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body></html>

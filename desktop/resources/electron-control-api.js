@@ -1,0 +1,379 @@
+'use strict';
+
+const crypto = require('crypto');
+const { BROWSER_COMMANDS } = require('./browser-control-service');
+const { EXPORT_COMMANDS } = require('./settings-export-service');
+const { HumanControlService, HUMAN_COMMANDS, HUMAN_CONTROL_CAPABILITY } = require('./human-control-service');
+
+const CONTROL_API_VERSION = '1.6.0';
+const DEFAULT_COMMAND_TIMEOUT_MS = 30000;
+const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_OPERATIONS = 200;
+const MAX_EVENTS = 500;
+
+const COMMAND_DEFINITIONS = Object.freeze({
+	...Object.fromEntries(Object.entries({ ...BROWSER_COMMANDS, ...EXPORT_COMMANDS, ...HUMAN_COMMANDS }).map(([action, command]) => [action, {
+		...definition(command.description, command.readOnly ? 'read-only' : 'mutating', {}, !command.readOnly, HUMAN_COMMANDS[action] ? '0.4.40' : EXPORT_COMMANDS[action] ? '0.4.39' : '0.4.38'),
+		inputSchema: command.schema,
+	}])),
+	getCapabilities: definition('Discover commands, schemas, settings, and version compatibility.', 'read-only', {}),
+	getSources: definition('List normalized sources.', 'read-only', { filters: 'object?' }),
+	getSource: definition('Get one source by stable ID.', 'read-only', { sourceId: 'string' }),
+	getSettings: definition('Get approved settings and definitions.', 'read-only', { keys: 'string[]?' }),
+	getOperation: definition('Get a completed or pending operation.', 'read-only', { operationId: 'string' }),
+	addSource: definition('Add an inactive source.', 'mutating', { target: 'string', username: 'string?', url: 'http-url?', idempotencyKey: 'string?' }),
+	updateSource: definition('Update approved properties on an inactive source.', 'mutating', { sourceId: 'string', updates: 'object' }),
+	removeSource: definition('Stop and remove a source.', 'destructive', { sourceId: 'string', confirm: 'boolean' }, true),
+	updateSettings: definition('Update approved settings.', 'mutating', { settings: 'object' }),
+	startSource: definition('Start one source.', 'mutating', { sourceId: 'string' }),
+	stopSource: definition('Stop one source.', 'disruptive', { sourceId: 'string' }),
+	restartSource: definition('Stop and start one source.', 'disruptive', { sourceId: 'string', confirm: 'boolean' }, true),
+	startAllSources: definition('Start sources matching optional filters.', 'mutating', { filters: 'object?' }),
+	stopAllSources: definition('Stop sources matching optional filters.', 'disruptive', { confirm: 'boolean' }, true),
+	restartAllSources: definition('Reload sources matching optional filters.', 'disruptive', { confirm: 'boolean' }, true),
+	setSourceMute: definition('Set source mute state.', 'mutating', { sourceId: 'string', isMuted: 'boolean' }),
+	toggleSourceMute: definition('Toggle source mute state.', 'mutating', { sourceId: 'string' }),
+	setSourceVisibility: definition('Set source-window visibility.', 'mutating', { sourceId: 'string', isVisible: 'boolean' }),
+	toggleSourceVisibility: definition('Toggle source-window visibility.', 'mutating', { sourceId: 'string' }),
+	setSourceConnectionMode: definition('Set connection mode while a source is stopped.', 'mutating', { sourceId: 'string', mode: 'string' }),
+	getSourceDiagnostics: definition('Read bounded runtime diagnostics for one source.', 'read-only', { sourceId: 'string' }, false, '0.4.13'),
+	getRecentSourceEvents: definition('Read bounded captured source events after an optional cursor.', 'read-only', { sourceId: 'string?', afterId: 'integer?', limit: 'integer?', types: 'string[]?' }, false, '0.4.13'),
+	waitForSourceEvents: definition('Wait briefly for captured source events after a cursor.', 'read-only', { sourceId: 'string?', afterId: 'integer?', limit: 'integer?', types: 'string[]?', timeoutMs: 'integer?' }, false, '0.4.13'),
+	captureSourceScreenshot: definition('Capture the real Electron source window.', 'read-only', { sourceId: 'string', format: 'png|jpeg?', maxWidth: 'integer?' }, false, '0.4.13'),
+	inspectSourcePage: definition('Read a bounded semantic page snapshot and short-lived opaque element references.', 'read-only', { sourceId: 'string', maxElements: 'integer?', maxTextChars: 'integer?', elementOrder: 'document|reverse?' }, false, '0.4.13'),
+	interactSourcePage: definition('Perform one confirmed, allowlisted action through an opaque page reference.', 'mutating', { sourceId: 'string', ref: 'string', action: 'click|focus|scroll|fill|pressKey', text: 'string?', key: 'string?', confirm: 'boolean' }, true, '0.4.13'),
+	reloadSourcePage: definition('Reload one active source browser page.', 'disruptive', { sourceId: 'string', confirm: 'boolean' }, true, '0.4.13'),
+	showSourceForHuman: definition('Reveal one source window for human sign-in or intervention.', 'disruptive', { sourceId: 'string', confirm: 'boolean' }, true, '0.4.13'),
+	listAppWindows: definition('List SSApp-owned windows, including the main and modal windows.', 'read-only', {}, false, '0.4.14'),
+	captureAppWindowScreenshot: definition('Capture an SSApp-owned Electron window.', 'read-only', { windowId: 'integer?', format: 'png|jpeg?', maxWidth: 'integer?' }, false, '0.4.14'),
+	inspectAppWindow: definition('Read a bounded semantic snapshot of an SSApp-owned window.', 'read-only', { windowId: 'integer?', maxElements: 'integer?', maxTextChars: 'integer?', elementOrder: 'document|reverse?' }, false, '0.4.14'),
+	interactAppWindow: definition('Perform one confirmed, allowlisted action through an opaque app-window reference.', 'mutating', { windowId: 'integer?', ref: 'string', action: 'click|focus|scroll|fill|pressKey', text: 'string?', key: 'string?', confirm: 'boolean' }, true, '0.4.14'),
+	setAppWindowVisibility: definition('Show, focus, or hide an SSApp-owned window.', 'disruptive', { windowId: 'integer?', isVisible: 'boolean', focus: 'boolean?', confirm: 'boolean' }, true, '0.4.14'),
+	getPendingAppDialogs: definition('Read pending JavaScript and Electron dialogs without using system capture.', 'read-only', {}, false, '0.4.14'),
+	waitForAppDialog: definition('Wait briefly for a pending app dialog.', 'read-only', { afterId: 'integer?', timeoutMs: 'integer?' }, false, '0.4.14'),
+	respondToAppDialog: definition('Answer or cancel one pending app dialog.', 'mutating', { dialogId: 'string', accept: 'boolean', buttonIndex: 'integer?', promptText: 'string?', paths: 'string[]?', checkboxChecked: 'boolean?', confirm: 'boolean' }, true, '0.4.14'),
+	reloadApp: definition('Reload the SSApp renderer.', 'disruptive', { confirm: 'boolean' }, true),
+	shutdownApp: definition('Gracefully shut down SSApp.', 'disruptive', { confirm: 'boolean' }, true),
+});
+
+function definition(description, risk, properties, confirmationRequired = false, minimumSsappVersion = '0.4.2') {
+	return Object.freeze({
+		description,
+		risk,
+		readOnly: risk === 'read-only',
+		confirmationRequired,
+		minimumSsappVersion,
+		inputSchema: Object.freeze({ type: 'object', properties: Object.freeze({ ...properties }) }),
+	});
+}
+
+function readBodyLimited(req, maxBytes = MAX_BODY_BYTES) {
+	return new Promise((resolve, reject) => {
+		const chunks = [];
+		let bytes = 0;
+		let tooLarge = false;
+		req.on('data', chunk => {
+			if (tooLarge) return;
+			bytes += chunk.length;
+			if (bytes > maxBytes) {
+				tooLarge = true;
+				return;
+			}
+			chunks.push(chunk);
+		});
+		req.on('end', () => {
+			if (tooLarge) {
+				const error = new Error('Request body too large.');
+				error.code = 'REQUEST_TOO_LARGE';
+				reject(error);
+				return;
+			}
+			// A UTF-8 character can straddle HTTP chunks, including private input.
+			resolve(Buffer.concat(chunks).toString('utf8'));
+		});
+		req.on('error', reject);
+	});
+}
+
+function statusForError(error) {
+	const code = error && error.code;
+	if (code === 'SSAPP_UNAVAILABLE' || code === 'SSAPP_TIMEOUT' || code === 'SSAPP_NOT_READY') return 503;
+	if (
+		code === 'SOURCE_ACTIVE' || code === 'STATE_CONFLICT' || code === 'SOURCE_WINDOW_UNAVAILABLE' ||
+		code === 'STALE_PAGE_REF' || code === 'ELEMENT_DISABLED' || code === 'APP_DIALOG_UNAVAILABLE'
+	) return 409;
+	if (code === 'SOURCE_NOT_FOUND' || code === 'OPERATION_NOT_FOUND' || code === 'APP_WINDOW_NOT_FOUND' || code === 'APP_DIALOG_NOT_FOUND') return 404;
+	if (code === 'REQUEST_TOO_LARGE') return 413;
+	return 400;
+}
+
+function createControlApiRouter(options = {}) {
+	const instanceId = crypto.randomUUID();
+	const getSsappVersion = options.getSsappVersion || (() => '0.0.0');
+	const executeCommand = options.executeCommand;
+	const getStatus = options.getStatus;
+	const reloadApp = options.reloadApp;
+	const shutdownApp = options.shutdownApp;
+	const commandTimeoutMs = Number.isFinite(options.commandTimeoutMs) ? options.commandTimeoutMs : DEFAULT_COMMAND_TIMEOUT_MS;
+	const operations = new Map();
+	const eventClients = new Set();
+	const events = [];
+	let eventId = 0;
+	let automationGeneration = 0;
+	const automationPending = new Set();
+	const pausedResult = () => ({ ok: false, error: { code: 'HUMAN_CONTROL_ACTIVE', message: 'Automation is paused for private human input. Wait for the person to return control.' } });
+	const human = new HumanControlService({
+		instanceId, executeCommand,
+		available: () => !!options.handleBrowserStream,
+		automationPending: () => automationPending.size,
+		stream: options.handleBrowserStream,
+		prepareTarget: targetId => { if (options.prepareHumanTarget) options.prepareHumanTarget(targetId); },
+		stopStreams: () => { if (options.stopBrowserStreams) options.stopBrowserStreams(); },
+		pause: () => {
+			automationGeneration++;
+			for (const client of eventClients) client.end();
+			eventClients.clear();
+			if (options.stopBrowserStreams) options.stopBrowserStreams();
+		},
+		resume: () => { automationGeneration++; },
+	});
+
+	async function runAutomation(task) {
+		if (human.paused) return pausedResult();
+		const pending = Promise.resolve().then(task);
+		automationPending.add(pending);
+		try { return await pending; } finally { automationPending.delete(pending); }
+	}
+
+	function sendJson(res, statusCode, payload, requestId) {
+		const response = {
+			...payload,
+			instanceId,
+			apiVersion: CONTROL_API_VERSION,
+			ssappVersion: getSsappVersion(),
+			requestId,
+		};
+		res.writeHead(statusCode, {
+			'Content-Type': 'application/json; charset=utf-8',
+			'Cache-Control': 'no-store',
+			'X-Content-Type-Options': 'nosniff',
+			'X-SSApp-Request-Id': requestId,
+			'X-SSApp-Instance-Id': instanceId,
+		});
+		res.end(JSON.stringify(response));
+	}
+
+	function publish(type, data = {}) {
+		// Dialogs can contain private sign-in text. Do not retain or broadcast them
+		// through the automation event channel during a human session.
+		if (human.paused) return null;
+		const event = { id: ++eventId, type, at: new Date().toISOString(), data };
+		events.push(event);
+		if (events.length > MAX_EVENTS) events.shift();
+		if (!eventClients.size) return event;
+		const packet = `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+		for (const client of eventClients) {
+			try { client.write(packet); } catch (_) { eventClients.delete(client); }
+		}
+		return event;
+	}
+
+	function openEventStream(req, res) {
+		res.writeHead(200, {
+			'Content-Type': 'text/event-stream; charset=utf-8',
+			'Cache-Control': 'no-store',
+			'Connection': 'keep-alive',
+			'X-Accel-Buffering': 'no',
+		});
+		res.write(': connected\n\n');
+		const lastId = Number.parseInt(req.headers['last-event-id'], 10) || 0;
+		for (const event of events) {
+			if (event.id <= lastId) continue;
+			res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+		}
+		eventClients.add(res);
+		const heartbeat = setInterval(() => {
+			try { res.write(': heartbeat\n\n'); } catch (_) { }
+		}, 15000);
+		const close = () => {
+			clearInterval(heartbeat);
+			eventClients.delete(res);
+		};
+		req.on('close', close);
+		res.on('close', close);
+	}
+
+	async function withTimeout(promise) {
+		let timeoutId;
+		const timeout = new Promise(resolve => {
+			timeoutId = setTimeout(() => resolve({
+				ok: false,
+				error: { code: 'SSAPP_TIMEOUT', message: `SSApp command exceeded ${commandTimeoutMs} ms.` },
+			}), commandTimeoutMs);
+		});
+		try {
+			return await Promise.race([Promise.resolve(promise), timeout]);
+		} finally {
+			clearTimeout(timeoutId);
+		}
+	}
+
+	function storeOperation(operation) {
+		operations.set(operation.id, operation);
+		while (operations.size > MAX_OPERATIONS) operations.delete(operations.keys().next().value);
+	}
+
+	async function invoke(command) {
+		if (command.action === 'getHumanControlStatus') return { ok: true, payload: human.status() };
+		if (human.paused) return pausedResult();
+		const definition = COMMAND_DEFINITIONS[command.action];
+		if (!definition) return { ok: false, error: { code: 'UNSUPPORTED_ACTION', message: 'Unsupported control action.' } };
+		if (definition.confirmationRequired && (!command.value || command.value.confirm !== true)) {
+			return { ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: `${command.action} requires confirm: true.` } };
+		}
+		if (command.action === 'getOperation') {
+			const operation = operations.get(String(command.value && command.value.operationId || ''));
+			return operation
+				? { ok: true, payload: { operation } }
+				: { ok: false, error: { code: 'OPERATION_NOT_FOUND', message: 'Operation was not found.' } };
+		}
+		if (command.action === 'reloadApp' || command.action === 'shutdownApp') {
+			const result = { ok: true, payload: { accepted: true, action: command.action } };
+			void runAutomation(async () => {
+				await new Promise(resolve => setTimeout(resolve, 100));
+				if (!human.paused) command.action === 'reloadApp' ? reloadApp() : shutdownApp();
+			});
+			return result;
+		}
+
+		const operation = definition.readOnly ? null : {
+			id: `op_${crypto.randomUUID().replace(/-/g, '')}`,
+			action: command.action,
+			status: 'running',
+			startedAt: new Date().toISOString(),
+		};
+		if (operation) {
+			storeOperation(operation);
+			publish('operation.started', operation);
+		}
+		const result = await withTimeout(runAutomation(() => executeCommand(command)));
+		if (operation) {
+			operation.status = result && result.ok ? 'completed' : 'failed';
+			operation.finishedAt = new Date().toISOString();
+			operation.result = result && result.ok ? result.payload : undefined;
+			operation.error = result && !result.ok ? result.error : undefined;
+			publish(`operation.${operation.status}`, operation);
+			if (operation.status === 'completed') {
+				publish('status.changed', { action: command.action, operationId: operation.id });
+			}
+			result.meta = { ...(result.meta || {}), operationId: operation.id };
+		}
+		return result;
+	}
+
+	async function handle(req, res, parsedUrl) {
+		const pathname = parsedUrl.pathname;
+		if (!pathname.startsWith('/api/v1/')) return false;
+		const requestId = crypto.randomUUID();
+		const generation = automationGeneration;
+		const reply = (status, payload) => {
+			if (generation !== automationGeneration || human.paused) sendJson(res, 409, pausedResult(), requestId);
+			else sendJson(res, status, payload, requestId);
+		};
+		// Remote bridges can bind their local adapter to this app instance. Existing
+		// local clients omit the header and keep their ordinary behavior.
+		const expectedInstance = req.headers['x-ssapp-instance-id'];
+		if (expectedInstance && expectedInstance !== instanceId) {
+			sendJson(res, 409, { ok: false, error: { code: 'SSAPP_INSTANCE_CHANGED', message: 'SSApp restarted. Discover the new instance before issuing more commands.' } }, requestId);
+			return true;
+		}
+		if (pathname === '/api/v1/instance' && req.method === 'GET') {
+			sendJson(res, 200, { ok: true, humanControl: human.status() }, requestId);
+			return true;
+		}
+		if (await human.handle(req, res, parsedUrl, (status, payload) => sendJson(res, status, payload, requestId), readBodyLimited)) return true;
+		// The status command remains available to MCP while all page observations,
+		// mutations, event streams, and cached operation results are paused.
+		if (human.paused && !(pathname === '/api/v1/command' && req.method === 'POST')) {
+			sendJson(res, 409, pausedResult(), requestId);
+			return true;
+		}
+		if (options.handleBrowserStream && await options.handleBrowserStream(req, res, parsedUrl)) return true;
+		if (generation !== automationGeneration || human.paused) {
+			// POST commands below still allow the non-sensitive human status query.
+			if (!(pathname === '/api/v1/command' && req.method === 'POST')) { reply(409, pausedResult()); return true; }
+		}
+		if (pathname === '/api/v1/events' && req.method === 'GET') {
+			openEventStream(req, res);
+			return true;
+		}
+		if (pathname === '/api/v1/capabilities' && req.method === 'GET') {
+			const renderer = await withTimeout(runAutomation(() => executeCommand({ action: 'getCapabilities' })));
+			if (!renderer || !renderer.ok) {
+				reply(503, renderer || { ok: false, error: { code: 'SSAPP_UNAVAILABLE', message: 'SSApp controller is unavailable.' } });
+				return true;
+			}
+			reply(200, {
+				ok: true,
+				payload: {
+					...renderer.payload,
+					apiVersion: CONTROL_API_VERSION,
+					ssappVersion: getSsappVersion(),
+					commands: COMMAND_DEFINITIONS,
+					events: { available: true, endpoint: '/api/v1/events' },
+					humanControl: HUMAN_CONTROL_CAPABILITY,
+				},
+			});
+			return true;
+		}
+		if (pathname === '/api/v1/status' && req.method === 'GET') {
+			const status = await runAutomation(getStatus);
+			reply(status && status.ok ? 200 : 503, status);
+			return true;
+		}
+		if (pathname.startsWith('/api/v1/operations/') && req.method === 'GET') {
+			const operationId = decodeURIComponent(pathname.slice('/api/v1/operations/'.length));
+			const result = await invoke({ action: 'getOperation', value: { operationId } });
+			reply(result.ok ? 200 : 404, result);
+			return true;
+		}
+		if (pathname === '/api/v1/command' && req.method === 'POST') {
+			let command;
+			try {
+				command = JSON.parse(await readBodyLimited(req));
+			} catch (error) {
+				const normalized = { ok: false, error: { code: error.code || 'INVALID_REQUEST', message: error.message || 'Invalid JSON request.' } };
+				sendJson(res, statusForError(normalized.error), normalized, requestId);
+				return true;
+			}
+			if (command?.action === 'getHumanControlStatus') {
+				sendJson(res, 200, { ok: true, payload: human.status() }, requestId);
+				return true;
+			}
+			if (generation !== automationGeneration || human.paused) { reply(409, pausedResult()); return true; }
+			const result = await invoke(command || {});
+			reply(result && result.ok ? 200 : statusForError(result && result.error), result);
+			return true;
+		}
+		sendJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'Unsupported API path or method.' } }, requestId);
+		return true;
+	}
+
+	function close() {
+		human.close();
+		for (const client of eventClients) {
+			try { client.end(); } catch (_) { }
+		}
+		eventClients.clear();
+	}
+
+	publish('api.started', { apiVersion: CONTROL_API_VERSION, ssappVersion: getSsappVersion() });
+	return { handle, publish, close, definitions: COMMAND_DEFINITIONS };
+}
+
+module.exports = {
+	COMMAND_DEFINITIONS,
+	CONTROL_API_VERSION,
+	createControlApiRouter,
+	readBodyLimited,
+};

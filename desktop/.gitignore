@@ -1,0 +1,101 @@
+/dist
+/dist-*/
+/build/electron-dist/
+package-lock.json
+mac.sh
+# Certificates and keys
+certs/
+*.pem
+!code-signing-cert.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+old-certs-backup/
+referenceonly/
+vdoninja/
+/node_modules
+.DS_Store
+
+# Claude-related files
+.claude/
+claude-artifacts/
+.claude-session
+*.claude-backup
+
+# AUR build files
+aur-repo/
+*.tar.gz
+*.tar.xz
+src/
+pkg/
+*.log
+.tmp_head_index.html
+.codex-tmp
+.codex-tmp/
+
+# Test and local run artifacts
+/test-results/
+/playwright-report/
+/coverage/
+/tmp/
+/tmp-codex-logs/
+/tmp-login-test/
+/artifacts/translation-layout/
+/.tmp/
+
+# Private review packages and local agent output
+.agents/
+.codex/
+.codex-tmp*/
+.codex-tmp-*.diff
+.playwright-mcp/
+artifacts/
+[Mm]eta-[Aa]pp-[Rr]eview*
+[Mm]eta-[Rr]eview*
+[Ff]acebook-[Aa]pp-[Rr]eview*
+prior-submission-*
+webstore/
+monetization-server/
+
+# Separate private repository, kept locally for development reference.
+/cloud/
+
+# Editor swap files
+*.swp
+*.swo
+*.swpx
+
+# Build configuration
+build-config.env
+.env
+.secret
+.env.*
+.secret.*
+.dev.vars
+.dev.vars.*
+!.env.example
+!.dev.vars.example
+electron-builder.env
+social_stream_fallback/
+resources/social_stream_fallback/
+tiktok-signing/
+
+# Cloudflare / Wrangler
+cloudflare/.wrangler/
+cloudflare/node_modules/
+cloudflare/.dev.vars
+cloudflare/.env
+cloudflare/.env.*
+cloudflare/wrangler.local.toml
+
+# Social Stream SSO Worker local state and secrets
+/sso-worker/node_modules/
+/sso-worker/.wrangler/
+/sso-worker/.dev.vars
+/sso-worker/.env
+/sso-worker/.env.*
+!/sso-worker/package-lock.json
+!/sso-worker/src/
+!/sso-worker/src/index.js
