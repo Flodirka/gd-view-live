@@ -1209,7 +1209,8 @@ function configureContextBridge(){
 }
 // GD View Live bridge for capture pages: public platform client IDs only.
 const gdvLiveBridge = {
-	getPlatformClientIds: () => ipcRenderer.invoke('gdv:platform-client-ids')
+	getPlatformClientIds: () => ipcRenderer.invoke('gdv:platform-client-ids'),
+	sessionState: running => ipcRenderer.send('gdv:session-state', !!running)
 };
 
 // Only configure context bridge if context isolation is enabled

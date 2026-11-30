@@ -50,5 +50,6 @@ function launchMcpAdapter() {
 if (process.argv.includes('--gdview-mcp') || process.argv.includes('--ssapp-mcp')) {
 	launchMcpAdapter();
 } else {
+	require('./resources/gdv-diagnostics').begin();
 	require('./main');
 }

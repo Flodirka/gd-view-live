@@ -1453,4 +1453,7 @@ bootEngine();
 document.addEventListener('change',e=>{if(e.target.name==='boxFit'&&e.target.closest('#overlay-form'))render();});
 
 render();
+// Test-build diagnostics mark memory samples taken while a session runs.
+let reportedRunning=null;
+setInterval(()=>{if(running===reportedRunning||!window.gdvLive||!window.gdvLive.sessionState)return;reportedRunning=running;window.gdvLive.sessionState(running);},2000);
 })();
