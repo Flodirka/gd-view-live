@@ -140,6 +140,8 @@
  "shell.no_active_chat_sources": "No active chat sources.",
  "shell.test": "Test",
  "shell.no_platforms_found": "No platforms found.",
+ "platforms.limited": "Limited",
+ "platforms.limited_help": "Not verified in GD View Live yet. Reading chat and sending replies may not work.",
  "shell.sign_in_to_a_supported_platform": "Sign in to a supported platform to send.",
  "shell.add_messages_using_their_action_menu": "Add messages using their action menu.",
  "shell.kind.all": "All",

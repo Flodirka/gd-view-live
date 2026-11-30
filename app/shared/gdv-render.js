@@ -3,19 +3,13 @@
 (function (root) {
 	'use strict';
 
-	var PLATFORMS = {
-		twitch: { name: 'Twitch', color: '#a970ff', svg: '<path d="M4 2h18v13l-6 6h-5l-3 3v-3H4V2zm2 2v15h4v2l2-2h4l4-4V4H6zm4 3h2v7h-2zm5 0h2v7h-2z"/>' },
-		youtube: { name: 'YouTube', color: '#ff4444', svg: '<path d="M22 7s-.2-2-2-2.5C18 4 12 4 12 4S6 4 4 4.5C2.2 5 2 7 2 7s-.5 2-.5 5S2 17 2 17s.2 2 2 2.5c2 .5 8 .5 8 .5s6 0 8-.5c1.8-.5 2-2.5 2-2.5s.5-2 .5-5S22 7 22 7zM10 8l6 4-6 4z"/>' },
-		kick: { name: 'Kick', color: '#53d62c', svg: '<path d="M3 3h7v7h2V8h2V5h3V3h5v6h-3v3h-3v1h3v3h3v5h-7v-3h-3v-3h-2v6H3z"/>' },
-		tiktok: { name: 'TikTok', color: '#ee8389', svg: '<path d="M15 2h3c0 3 2 5 5 5v4a9 9 0 0 1-5-2v8a6 6 0 1 1-6-6v4a2 2 0 1 0 2 2V2z"/>' },
-		facebook: { name: 'Facebook Live', color: '#6e8bef', svg: '<path d="M14 22v-9h3l1-4h-4V7c0-1 .4-2 2-2h2V2h-4c-4 0-5 2-5 5v2H6v4h3v9z"/>' },
-		discord: { name: 'Discord', color: '#8a94ee', svg: '<path d="M5 5a18 18 0 0 1 5-2l.5 2h3L14 3a18 18 0 0 1 5 2c2 4 3 8 2 12a20 20 0 0 1-5 3l-1-2c2-.5 3-1 4-2-4 2-10 2-14 0 1 1 2 1.5 4 2l-1 2a20 20 0 0 1-5-3c-1-4 0-8 2-12zm3 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm8 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>' },
-		trovo: { name: 'Trovo', color: '#3fa37a' }
-	};
-	PLATFORMS.youtubeshorts = PLATFORMS.youtube;
-	var OTHER = { name: '', color: '#c9bd9a', svg: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="currentColor" stroke-width="2"/>' };
+	// Platform names, colors and icons come from shared/platform-look.js, loaded before this file.
+	var LOOK = root.GDVPlatformLook;
 
-	function platformOf(type) { return PLATFORMS[String(type || '').toLowerCase()] || OTHER; }
+	function platformOf(type) {
+		var look = LOOK.get(String(type || '').toLowerCase());
+		return { name: look ? look.name : '', color: look ? look.color : LOOK.neutral.color, svg: (look && look.svg) || LOOK.neutral.svg };
+	}
 	function num(value, fallback) { var n = Number(value); return isFinite(n) ? n : fallback; }
 	function alphaHex(alpha) { var v = Math.max(0, Math.min(255, Math.round(num(alpha, 90) * 2.55))).toString(16); return v.length < 2 ? '0' + v : v; }
 

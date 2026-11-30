@@ -140,6 +140,8 @@
  "shell.no_active_chat_sources": "Нет активных источников чата.",
  "shell.test": "Тест",
  "shell.no_platforms_found": "Площадки не найдены.",
+ "platforms.limited": "Ограничено",
+ "platforms.limited_help": "Ещё не проверено в GD View Live. Чтение чата и ответы могут не работать.",
  "shell.sign_in_to_a_supported_platform": "Войдите на поддерживаемую площадку, чтобы отправлять.",
  "shell.add_messages_using_their_action_menu": "Добавляйте сообщения через их меню действий.",
  "shell.kind.all": "Все",

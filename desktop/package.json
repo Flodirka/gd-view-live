@@ -62,6 +62,8 @@
           "providers/**",
           "settings/**",
           "shared/**",
+          "platforms/**",
+          "!platforms/sample.js",
           "games/**",
           "themes/**",
           "img/**",

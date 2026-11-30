@@ -18578,14 +18578,6 @@ function limitString(string, maxLength) {
 	return result;
 }
 
-const PLATFORM_MESSAGE_LIMITS = {
-	youtube: 200,
-	youtubeshorts: 200,
-	twitch: 500,
-	tiktok: 150,
-	kick: 500
-};
-
 const MAX_FAKE_CHAT_THROTTLE_QUEUE_DEFAULT = 3;
 const FAKE_CHAT_THROTTLE_MAX_QUEUE_AGE = 10000; // Drop items older than 10s
 const FAKE_CHAT_THROTTLE_DEFAULT_INTERVAL = 200;
@@ -18649,7 +18641,9 @@ function limitMessageForPlatform(message, platform) {
 	if (!message || !platform) {
 		return message;
 	}
-	const limit = PLATFORM_MESSAGE_LIMITS[platform.toLowerCase()];
+	// The length limit is the adapter's declared send.maxLength (app/platforms/, docs/PLATFORMS.md).
+	const adapter = window.GDVPlatforms && GDVPlatforms.forType(platform);
+	const limit = adapter && adapter.capabilities.send && adapter.capabilities.send.maxLength;
 	if (!limit) {
 		return message;
 	}
