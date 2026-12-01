@@ -1,0 +1,21 @@
+[package]
+name = "gdv-spike"
+version = "0.0.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+slint = "1.19"
+tao = "0.38"
+wry = "0.58"
+ureq = "3"
+image = { version = "0.25", default-features = false, features = ["png", "gif", "webp"] }
+arboard = { version = "3", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
