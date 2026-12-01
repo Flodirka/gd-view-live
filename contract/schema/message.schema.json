@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/message.schema.json",
+  "title": "Chat message or event payload",
+  "description": "One chat row or system event as it crosses a boundary: capture to hub (B2), hub to relay clients (B1), and OBS overlay pages. Shape from app/docs/event-reference.html (Field Overview, Platform Coverage) and the Twitch and YouTube capture scripts. Overlays pass unknown fields through, so additionalProperties stays true.",
+  "type": "object",
+  "required": ["type"],
+  "additionalProperties": true,
+  "properties": {
+    "type": {
+      "description": "Source identifier used by overlays, filters and Event Flow. Twitch website and API capture send \"twitch\" (app/sources/twitch.js:1638, app/sources/websocket/twitch.js:4038). YouTube sends \"youtube\" or \"youtubeshorts\" (app/sources/youtube.js:2562, app/sources/youtube.js:2595, app/sources/websocket/youtube.html:7248).",
+      "type": "string",
+      "examples": ["twitch", "youtube", "youtubeshorts"]
+    },
+    "chatname": {
+      "description": "Source-provided display name. Website capture: app/sources/twitch.js:1621, app/sources/youtube.js:338. API capture: app/sources/websocket/twitch.js:3853, app/sources/websocket/youtube.html:7236.",
+      "type": "string"
+    },
+    "username": {
+      "description": "Source login name when available. Twitch website capture: app/sources/twitch.js:1622; Twitch API capture: app/sources/websocket/twitch.js:3854.",
+      "type": "string"
+    },
+    "userid": {
+      "description": "Platform user identifier. Filled only by API-mode capture: app/sources/websocket/twitch.js:3856, app/sources/websocket/youtube.html:7238. Website-mode scripts do not fill it.",
+      "type": "string"
+    },
+    "id": {
+      "description": "Message identifier allocated by the hub when a capture sends a message without one (app/background.js:6836-6841, answer at app/background.js:6838).",
+      "type": ["string", "number"]
+    },
+    "donoValue": {
+      "description": "Source-supplied numeric USD equivalent (event reference, Field Overview).",
+      "type": "number"
+    },
+    "chatbadges": {
+      "description": "Badge URLs or badge objects. Twitch API capture sends objects {type:\"img\",src} (app/sources/websocket/twitch.js:3865); the YouTube API capture sends an array of objects, or the empty string when the message has no badges (app/sources/websocket/youtube.html:7237).",
+      "oneOf": [
+        { "type": "array", "items": {} },
+        { "type": "string" }
+      ]
+    },
+    "event": {
+      "description": "System event identifier; ordinary chat carries no event, or a false value. Verified examples: viewer_update (app/sources/twitch.js:2299), follower_update (app/sources/websocket/twitch.js:4484), superchat (app/sources/websocket/youtube.html:7335), jeweldonation (app/sources/youtube.js:2563), redirect (app/sources/youtube.js:2596), live_chat_ended (app/sources/websocket/youtube.html:6783). The API capture also sets the boolean true for Twitch system notices (app/sources/websocket/twitch.js:4039).",
+      "oneOf": [
+        { "type": "string" },
+        { "type": "boolean" }
+      ]
+    },
+    "chatmessage": {
+      "description": "Message body. May contain renderable HTML only when textonly is false. YouTube API chat: app/sources/websocket/youtube.html:7242; Twitch website capture: app/sources/twitch.js:1625; Twitch API chat: app/sources/websocket/twitch.js:3897-3906.",
+      "type": "string"
+    },
+    "textonly": {
+      "description": "true means chatmessage is a literal string with no app-added HTML. Set by both capture modes: app/sources/twitch.js:1637, app/sources/youtube.js:2561, app/sources/websocket/youtube.html:7250, app/sources/websocket/twitch.js:4041.",
+      "type": "boolean"
+    },
+    "contentimg": {
+      "description": "Content image or media URL. Twitch website capture: app/sources/twitch.js:1620; Twitch API capture: app/sources/websocket/twitch.js:3858; YouTube gift image: app/sources/youtube.js:2557.",
+      "type": "string"
+    },
+    "chatimg": {
+      "description": "Author avatar URL. Twitch website capture: app/sources/twitch.js:1629; YouTube API chat: app/sources/websocket/youtube.html:7243; YouTube gift image: app/sources/youtube.js:2556.",
+      "type": "string"
+    },
+    "membership": {
+      "description": "Membership state label. Twitch website: app/sources/twitch.js:1634; YouTube API chat sends \"member\"/\"new_sponsor\"/\"gift_gifter\" states at app/sources/websocket/youtube.html:7246.",
+      "type": "string"
+    },
+    "subtitle": {
+      "description": "Short supplemental descriptor (tenure, tier, gifted by). Twitch website: app/sources/twitch.js:1635; YouTube gift label: app/sources/youtube.js:2559.",
+      "type": "string"
+    },
+    "hasDonation": {
+      "description": "Monetary or virtual gift amount as text. Twitch website: app/sources/twitch.js:1633. YouTube API superchat: app/sources/websocket/youtube.html:7244; gift label \"N Jewels\": app/sources/youtube.js:340.",
+      "type": "string"
+    },
+    "meta": {
+      "description": "Counter number or structured context object. Plain number for viewer_update (app/sources/twitch.js:2300); object with messageId for delete sync (app/sources/twitch.js:489); object with youtubeGift for YouTube gifts (app/sources/youtube.js:344-346); messageId from the YouTube API capture (app/sources/websocket/youtube.html:7257-7262); copied meta object from the Twitch API capture (app/sources/websocket/twitch.js:3860-3861).",
+      "oneOf": [
+        { "type": "number" },
+        { "type": "object", "additionalProperties": true },
+        { "type": "string" }
+      ]
+    },
+    "timestamp": {
+      "description": "Unix milliseconds; the hub fills receipt time when missing (event reference, Field Overview).",
+      "type": "number"
+    },
+    "firsttime": {
+      "description": "true when first-time chatter detection enabled and this is the user's first stored message for the source (event reference, Field Overview).",
+      "type": "boolean"
+    },
+    "lastactivity": {
+      "description": "Unix seconds of the user's previous stored chat activity (event reference, Field Overview).",
+      "type": "number"
+    },
+    "initial": {
+      "description": "Text of the message being replied to, set by capture when the row is a reply. Twitch website: app/sources/twitch.js:1614; YouTube API: app/sources/websocket/youtube.html:7253.",
+      "type": "string"
+    },
+    "reply": {
+      "description": "Original quoted message text of a reply. Twitch website: app/sources/twitch.js:1617; YouTube API: app/sources/websocket/youtube.html:7255.",
+      "type": "string"
+    },
+    "nameColor": {
+      "description": "Author name color. Twitch website: app/sources/twitch.js:1624; Twitch API: app/sources/websocket/twitch.js:3875; YouTube API: app/sources/websocket/youtube.html:7239.",
+      "type": "string"
+    },
+    "backgroundColor": {
+      "description": "Legacy author background color from API capture (app/sources/websocket/twitch.js:3873, app/sources/websocket/youtube.html:7240).",
+      "type": "string"
+    },
+    "textColor": {
+      "description": "Legacy author text color from API capture (app/sources/websocket/twitch.js:3874, app/sources/websocket/youtube.html:7241).",
+      "type": "string"
+    },
+    "highlightColor": {
+      "description": "Twitch highlight color from website capture (app/sources/twitch.js:1626).",
+      "type": "string"
+    },
+    "mod": {
+      "description": "true when the author is a moderator (app/sources/twitch.js:1641, app/sources/websocket/youtube.html:7247).",
+      "type": "boolean"
+    },
+    "bot": {
+      "description": "true when the author is a bot. Written by the Twitch website capture (app/sources/twitch.js:1644), the Twitch API capture (app/sources/websocket/twitch.js:3941), and the hub's configured bot-name match (app/background.js:19578); the window reads it on relay messages (desktop/app.js:793).",
+      "type": "boolean"
+    },
+    "vip": {
+      "description": "true when the author is a Twitch VIP (app/sources/twitch.js:1647).",
+      "type": "boolean"
+    },
+    "sourceName": {
+      "description": "Channel or source display name from capture (app/sources/twitch.js:1655, app/sources/youtube.js:2600).",
+      "type": "string"
+    },
+    "sourceImg": {
+      "description": "Source or channel icon URL from capture (app/sources/twitch.js:1652, app/sources/twitch.js:1658, app/sources/twitch.js:1661, app/sources/youtube.js:2601).",
+      "type": "string"
+    },
+    "videoid": {
+      "description": "YouTube video id of the capture (app/sources/youtube.js:2599, app/sources/websocket/youtube.html:7245).",
+      "type": "string"
+    },
+    "title": {
+      "description": "Alert title set on cheers by Twitch website capture (app/sources/twitch.js:1665).",
+      "type": "string"
+    },
+    "giftName": {
+      "description": "YouTube gift label (app/sources/youtube.js:341).",
+      "type": "string"
+    },
+    "jewelsAmount": {
+      "description": "YouTube gift jewel count (app/sources/youtube.js:342).",
+      "oneOf": [
+        { "type": "number" },
+        { "type": "string" }
+      ]
+    },
+    "tid": {
+      "description": "Capture tab id. The hub stamps a connected capture tab with its tab id before relaying (app/background.js:5890) and adds it to remote-control replies, bot replies and Streamer.bot payloads (app/background.js:11629, app/background.js:12056, app/background.js:12069); the window reads it on relay messages (desktop/app.js:789).",
+      "oneOf": [
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "array", "items": {} }
+      ]
+    },
+    "host": {
+      "description": "true when the author matches the configured host list. Written by the hub's configured host-name match (app/background.js:19596) and on dock echoes of the host's own reply (app/background.js:16250, app/background.js:16272); the window reads it on relay messages (desktop/app.js:793).",
+      "type": "boolean"
+    }
+  },
+  "examples": [
+    {
+      "type": "twitch",
+      "chatname": "viewer_one",
+      "chatmessage": "hello",
+      "textonly": true,
+      "tid": 42,
+      "bot": false,
+      "host": false
+    },
+    {
+      "type": "youtube",
+      "chatname": "viewer_two",
+      "chatmessage": "nice stream",
+      "hasDonation": "$5.00",
+      "event": "superchat",
+      "textonly": true,
+      "tid": 43
+    },
+    {
+      "type": "twitch",
+      "event": "viewer_update",
+      "meta": 12,
+      "tid": 42
+    },
+    {
+      "type": "twitch",
+      "chatname": "gdv_bot",
+      "chatmessage": "Bot reply",
+      "textonly": true,
+      "bot": true,
+      "host": true,
+      "tid": 42
+    }
+  ]
+}

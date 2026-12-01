@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-join.schema.json",
+  "title": "Relay join frame",
+  "description": "First frame a client sends to the local relay WebSocket, or the /join/<room>/<in>/<out> path parts. Server: desktop/main.js:7618-7724 (path form 7622-7640, message form 7646-7662, routing 7688-7712). Every GD View Live client shares one session room (the stream id). Channels in use: hub dock socket {out:4,in:3} app/background.js:10785; hub API socket {out:2,in:1} app/background.js:11982; window feed {out:3,in:4} desktop/app.js:777; window feature socket {out:2,in:99} desktop/app.js:778; Chat overlay gdv-chat.html {out:3,in:4} app/gdv-chat.html:37; Featured message featured.html {out:3,in:2} app/featured.html:2434 (in:1 with server2 at 2431, in:4 with allin 1 at 2428); Event alerts and Activity feed events.html {out:3,in:4} app/events.html:2940; Tip jar tipjar.html {out:3,in:4} app/tipjar.html:4958 and app/tipjar.html:5062; Viewer queue waitlist.html {out:5,in:6} app/waitlist.html:682; Poll poll.html {out:2,in:1} app/poll.html:2243 and {out:3,in:4} app/poll.html:2263; Emote wall emotes.html {out:3,in:4} app/emotes.html:447; Hype meter hype.html {out:3,in:4} app/hype.html:836-837 (URL out/outchan/in/inchan override at 839-848); Battle Royale battle.html {out:2,in:1} app/battle.html:609 and {out:3,in:4} app/battle.html:675; Media actions actions.html {out:5,in:6} app/actions.html:1370; Ticker and credits ticker.html {out:7,in:8} app/ticker.html:517; Timer timer.html {out:2,in:1} app/timer.html:565; Giveaway giveaway-obs-entries.html {out:3,in:4} app/giveaway-obs-entries.html:1017 with localserver, {out:6,in:5} without. The overlay control transport opens its own join {out:<reply channel>,in:7} app/shared/overlay-control-transport.js:40.",
+  "type": "object",
+  "required": ["join"],
+  "additionalProperties": true,
+  "properties": {
+    "join": {
+      "description": "Relay room. GD View Live uses the session id (streamID).",
+      "type": "string"
+    },
+    "out": {
+      "description": "Outbound channel of this client: frames it sends are delivered to clients whose inn equals this value; a frame may override it with its own out field. A client without out exchanges frames only with clients that have no inn.",
+      "type": "integer"
+    },
+    "in": {
+      "description": "Inbound channel of this client, stored by the server as the client's inn: it receives frames whose out (frame or sender) equals this value. A client without in receives only frames from senders without out.",
+      "type": "integer"
+    }
+  },
+  "examples": [
+    { "join": "test_channel", "out": 3, "in": 4 },
+    { "join": "test_channel", "out": 5, "in": 6 },
+    { "join": "test_channel", "out": 3, "in": 7 },
+    { "join": "test_channel", "out": 2, "in": 99 }
+  ]
+}

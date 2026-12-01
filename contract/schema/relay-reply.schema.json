@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-reply.schema.json",
+  "title": "Relay reply frame",
+  "description": "Reply from the window composer to the hub over the feed socket (out:3, in:4). Sender: desktop/app.js:800. Consumer: the hub dock-side processing that turns a response into a platform send. tid lists the target source virtual tab ids; dockInput marks it as an operator input.",
+  "type": "object",
+  "required": ["response"],
+  "additionalProperties": true,
+  "properties": {
+    "tid": {
+      "description": "Target source ids (vid values) or omitted for all writable sources.",
+      "type": "array",
+      "items": { "type": ["integer", "string"] }
+    },
+    "response": {
+      "description": "Message text to send. A reply prefixes @name (desktop/app.js:800).",
+      "type": "string"
+    },
+    "dockInput": {
+      "description": "Marks the frame as an operator input (desktop/app.js:800).",
+      "type": "boolean"
+    }
+  },
+  "examples": [
+    { "tid": ["twitch:test_channel"], "response": "@viewer_one hello", "dockInput": true }
+  ]
+}

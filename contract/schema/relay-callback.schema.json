@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-callback.schema.json",
+  "title": "Relay callback frame",
+  "description": "Resolves a pending relay-side call. The server consumes it when it has a pending callback with that get id and does not forward it; otherwise the frame is delivered like any other (desktop/main.js:7671-7683). Result may be any JSON value; an object result is stringified before resolve, and a missing result resolves the string \"null\".",
+  "type": "object",
+  "required": ["callback"],
+  "additionalProperties": true,
+  "properties": {
+    "callback": {
+      "type": "object",
+      "required": ["get"],
+      "additionalProperties": true,
+      "properties": {
+        "get": {
+          "description": "Pending call id, for example from a Stream Deck or API request (app/background.js:12009-12013).",
+          "type": ["string", "number"]
+        },
+        "result": {
+          "description": "Resolved value. Omitted result resolves as \"null\".",
+          "oneOf": [
+            { "type": "object", "additionalProperties": true },
+            { "type": "string" },
+            { "type": "number" },
+            { "type": "boolean" },
+            { "type": "array" },
+            { "type": "null" }
+          ]
+        }
+      }
+    }
+  },
+  "examples": [
+    { "callback": { "get": "test-1", "result": { "hype": { "level": 2 } } } }
+  ]
+}

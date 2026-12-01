@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-bot.schema.json",
+  "title": "Relay bot frame",
+  "description": "Automated bot or announcement message from the window over the feed socket (out:3, in:4). Sender: desktop/app.js:804 (postBot). Same shape as a reply, with bot: true instead of dockInput.",
+  "type": "object",
+  "required": ["response", "bot"],
+  "additionalProperties": true,
+  "properties": {
+    "tid": {
+      "description": "Target source ids (vid values).",
+      "type": "array",
+      "items": { "type": ["integer", "string"] }
+    },
+    "response": {
+      "description": "Message text to send as the bot.",
+      "type": "string"
+    },
+    "bot": {
+      "description": "Marks the frame as a bot message (desktop/app.js:804).",
+      "type": "boolean"
+    }
+  },
+  "examples": [
+    { "tid": ["twitch:test_channel"], "response": "Automated notice", "bot": true }
+  ]
+}

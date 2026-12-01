@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/command.schema.json",
+  "title": "Window to hub command",
+  "description": "Commands the GD View Live window sends to the engine today and the Rust core must implement as CoreHandle commands. Sent with window.ninjafy.sendMessage(null, ...) (desktop/app.js:743,762-763,765,1006,1081,1083) or through the fromPopup IPC shim (desktop/app-core.js:11912,11916). The other 88 request.cmd values in app/background.js have no GD View Live caller; they are listed in docs/CONTRACT.md, Commands. Window actions that go through the hub remote router (startentries, stopentries, resetwaitlist, the poll actions and the giveaway actions) are not cmd frames; they are object calls at desktop/app.js:1039 to app/background.js:11748.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["getSettings"],
+      "additionalProperties": true,
+      "properties": {
+        "getSettings": { "const": true }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["cmd", "setting", "value"],
+      "additionalProperties": true,
+      "properties": {
+        "cmd": { "const": "saveSetting" },
+        "type": {
+          "description": "Setting kind: \"setting\" for boolean flags, \"textsetting\" for text lists (desktop/app.js:1006).",
+          "enum": ["setting", "textsetting"]
+        },
+        "setting": { "type": "string" },
+        "value": {}
+      }
+    },
+    {
+      "type": "object",
+      "required": ["cmd"],
+      "additionalProperties": true,
+      "properties": {
+        "cmd": { "const": "setOnOffState" },
+        "data": {
+          "type": "object",
+          "required": ["value"],
+          "properties": {
+            "value": {
+              "description": "Capture engine on or off (desktop/app.js:763, app-core.js:11916).",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": true
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["cmd"],
+      "additionalProperties": true,
+      "properties": {
+        "cmd": { "const": "getOnOffState" }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["cmd", "payload"],
+      "additionalProperties": true,
+      "properties": {
+        "cmd": { "const": "testAlert" },
+        "payload": {
+          "description": "Alert payload with the message fields of message.schema.json (desktop/app.js:1083).",
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "type": { "type": "string" },
+            "event": { "type": "string" },
+            "chatname": { "type": "string" },
+            "chatmessage": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["cmd"],
+      "additionalProperties": true,
+      "properties": {
+        "cmd": { "const": "fakemsg" }
+      }
+    }
+  ],
+  "examples": [
+    { "getSettings": true },
+    { "cmd": "saveSetting", "type": "setting", "setting": "server2", "value": true },
+    { "cmd": "setOnOffState", "data": { "value": true } },
+    { "cmd": "getOnOffState" },
+    { "cmd": "testAlert", "payload": { "type": "twitch", "event": "new_follower", "chatname": "Test viewer", "chatmessage": "Test viewer followed" } },
+    { "cmd": "fakemsg" }
+  ]
+}

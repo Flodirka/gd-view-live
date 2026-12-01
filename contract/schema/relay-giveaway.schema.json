@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-giveaway.schema.json",
+  "title": "Giveaway relay frames",
+  "description": "Giveaway state and state-request frames. The hub publishes one state frame per round on the dock socket with no out field, so it travels on the dock socket out channel (4) to clients whose in is 4 (app/background.js:14373-14382). The giveaway page asks for the state when it runs on the local relay (app/giveaway-obs-entries.html:946-950) and reads the event in its message handler (app/giveaway-obs-entries.html:1028-1033).",
+  "oneOf": [
+    {
+      "title": "Giveaway state",
+      "type": "object",
+      "required": ["event", "meta"],
+      "additionalProperties": true,
+      "properties": {
+        "event": { "const": "giveaway_state" },
+        "meta": {
+          "type": "object",
+          "required": ["giveaway"],
+          "additionalProperties": true,
+          "properties": {
+            "giveaway": {
+              "description": "Round snapshot from the giveaway host list: giveawayId, roundId, status, config, entries and winners, plus revision fields. Fields are read by app/shared/giveaway/control.js and the OBS entries page.",
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "giveawayId": { "type": "string" },
+                "roundId": { "type": "string" },
+                "status": { "type": "string" },
+                "config": { "type": "object", "additionalProperties": true },
+                "entries": { "type": "array", "items": {} },
+                "winners": { "type": "array", "items": {} }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "title": "Giveaway state request",
+      "type": "object",
+      "required": ["action"],
+      "additionalProperties": true,
+      "properties": {
+        "action": {
+          "description": "getgiveawaystate on the local relay path (app/giveaway-obs-entries.html:948); giveaway_state_request goes to the hidden VDO.Ninja bridge instead of the relay.",
+          "enum": ["getgiveawaystate", "giveaway_state_request"]
+        },
+        "timestamp": { "type": "number" }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "event": "giveaway_state",
+      "meta": { "giveaway": { "giveawayId": "test-round", "roundId": "test-round-1", "status": "open" } }
+    },
+    { "action": "getgiveawaystate", "timestamp": 1700000000000 }
+  ]
+}

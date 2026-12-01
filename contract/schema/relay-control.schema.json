@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-control.schema.json",
+  "title": "Overlay control frame",
+  "description": "Frames of the overlay control channel. The page transport joins {out: 1|3, in: 7} and asks for a snapshot (app/shared/overlay-control-transport.js:40,45); the hub answers on that socket with out 7 (app/background.js:14190-14192) and acknowledges on the page channel (app/shared/overlay-control-transport.js:20). Live control packets are sent on the dock or API socket with out 6 for actions and out 7 for every other target (app/background.js:14195-14212).",
+  "oneOf": [
+    {
+      "title": "Snapshot request",
+      "type": "object",
+      "required": ["ssnControlRequest"],
+      "additionalProperties": true,
+      "properties": {
+        "ssnControlRequest": {
+          "type": "object",
+          "required": ["target", "client"],
+          "additionalProperties": true,
+          "properties": {
+            "target": {
+              "description": "Overlay that owns the state: poll, waitlist, hype, map, timer, ticker, spotify, music, versus. Sent only for those targets (app/shared/overlay-control-transport.js:44).",
+              "enum": ["poll", "waitlist", "hype", "map", "timer", "ticker", "spotify", "music", "versus"]
+            },
+            "client": {
+              "description": "Page-generated client id; the hub echoes it in the snapshot (app/background.js:14190).",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "title": "Viewer count request",
+      "type": "object",
+      "required": ["action", "value"],
+      "additionalProperties": true,
+      "properties": {
+        "action": { "const": "requestViewerCount" },
+        "value": {
+          "type": "object",
+          "required": ["ttl"],
+          "additionalProperties": true,
+          "properties": {
+            "ttl": {
+              "description": "How long the temporary viewer count stays active, in milliseconds (app/shared/overlay-control-transport.js:58).",
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "title": "Acknowledgement",
+      "type": "object",
+      "required": ["out", "ssnControlAck"],
+      "additionalProperties": true,
+      "properties": {
+        "out": {
+          "description": "Reply channel copied from the control packet: 1 for the API socket, 3 for the dock socket (app/shared/overlay-control-transport.js:20).",
+          "enum": [1, 3]
+        },
+        "ssnControlAck": {
+          "type": "object",
+          "required": ["id", "target"],
+          "additionalProperties": true,
+          "properties": {
+            "id": { "type": "string" },
+            "target": { "type": "string" },
+            "goalApplied": {
+              "description": "Set only for the tip jar when the page applied the selected goal (app/shared/overlay-control-transport.js:19).",
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    {
+      "title": "Control packet",
+      "type": "object",
+      "required": ["ssnControl"],
+      "additionalProperties": true,
+      "properties": {
+        "ssnControl": {
+          "type": "object",
+          "required": ["id", "target"],
+          "additionalProperties": true,
+          "properties": {
+            "id": {
+              "description": "Delivery id, unique per packet (app/background.js:14122).",
+              "type": "string"
+            },
+            "target": {
+              "description": "Overlay that owns this packet: dock, actions, tipjar, poll, waitlist, hype, timer, ticker, versus, map, spotify, music.",
+              "enum": ["dock", "actions", "tipjar", "poll", "waitlist", "hype", "timer", "ticker", "versus", "map", "spotify", "music"]
+            },
+            "client": { "type": "string" },
+            "reply": {
+              "description": "Channel the page must acknowledge on: the inbound channel of the socket that sent the packet (app/background.js:14190-14191, app/background.js:14208).",
+              "enum": [1, 3]
+            },
+            "viewerCountActive": { "type": "boolean" }
+          }
+        },
+        "settings": { "type": "object", "additionalProperties": true },
+        "pollState": {
+          "description": "Poll revision state (app/background.js:14120).",
+          "type": "object",
+          "required": ["epoch", "revision", "reset", "closed"],
+          "additionalProperties": true,
+          "properties": {
+            "epoch": { "type": "string" },
+            "revision": { "type": "number" },
+            "reset": { "type": "number" },
+            "closed": { "type": "boolean" }
+          }
+        },
+        "mapState": {
+          "description": "Map revision state (app/background.js:14103).",
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "epoch": { "type": "string" },
+            "revision": { "type": "number" },
+            "reset": { "type": "number" },
+            "paused": { "type": ["boolean", "null"] }
+          }
+        },
+        "ssnState": {
+          "description": "Timer, ticker, spotify and music state revision (app/background.js:14123-14135).",
+          "type": "object",
+          "required": ["epoch", "revision"],
+          "additionalProperties": true,
+          "properties": {
+            "epoch": { "type": "string" },
+            "revision": { "type": "number" }
+          }
+        },
+        "hype": { "type": "object", "additionalProperties": true },
+        "timer": { "type": "object", "additionalProperties": true },
+        "ticker": { "type": "object", "additionalProperties": true },
+        "versusState": { "type": "object", "additionalProperties": true },
+        "waitlist": { "type": "array", "items": {} },
+        "action": { "type": "string" },
+        "cmd": { "type": "string" },
+        "setting": { "type": "string" },
+        "value": {}
+      }
+    }
+  ],
+  "examples": [
+    { "ssnControlRequest": { "target": "poll", "client": "overlay-test-1" } },
+    { "action": "requestViewerCount", "value": { "ttl": 4200000 } },
+    { "out": 3, "ssnControlAck": { "id": "control-test-1", "target": "poll" } },
+    {
+      "settings": { "pollEnabled": true },
+      "ssnControl": { "id": "control-test-2", "target": "poll", "client": "overlay-test-1", "reply": 3 },
+      "pollState": { "epoch": "epoch-1", "revision": 2, "reset": 0, "closed": false },
+      "out": 7
+    }
+  ]
+}
