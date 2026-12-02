@@ -5,6 +5,7 @@ use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStat
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::relay::{self, RelayConfig, RelayHandle};
 use crate::settings::{self, SettingsStore};
+#[cfg(feature = "test-control")]
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -222,6 +223,7 @@ async fn run(
                     .map(|()| events.send(CoreEvent::SettingsChanged { key: key.clone() }));
                 let _ = reply.send(result.map(|_| ()));
             }
+            #[cfg(feature = "test-control")]
             CoreCommand::SettingsReset { snapshot, reply } => {
                 let before = settings.snapshot();
                 match settings.replace(snapshot) {
@@ -272,6 +274,7 @@ async fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn explicit_overlay_port_wins_over_the_stored_port() {
@@ -307,10 +310,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The reset emits the top-level key of a changed nested value, and the
+    /// listener rule at `CoreEvent::SettingsChanged` makes that key reach a
+    /// listener for the nested path.
+    #[cfg(feature = "test-control")]
+    #[tokio::test]
+    async fn nested_reset_emits_its_top_level_key() {
+        let dir = settings::temp_profile("runtime-reset-key");
+        let _ = std::fs::remove_dir_all(&dir);
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let overlay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let handle = start(CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(port),
+            overlay_port: Some(overlay_port),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        })
+        .unwrap();
+        let mut events = handle.subscribe();
+
+        // Reset to a snapshot whose nested value differs from the stored one.
+        let snapshot = json!({ "localWebSocket": { "port": 3999 } });
+        handle.settings_reset(&snapshot).await.unwrap();
+
+        let mut keys = Vec::new();
+        while let Ok(event) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await
+        {
+            if let Ok(CoreEvent::SettingsChanged { key }) = event {
+                keys.push(key);
+            }
+        }
+        assert!(
+            keys.contains(&"localWebSocket".to_string()),
+            "keys: {keys:?}"
+        );
+
+        // The documented rule: a listener matches the key or any of its parents.
+        let listener_key = "localWebSocket.port";
+        let matches = keys
+            .iter()
+            .any(|key| listener_key == key || listener_key.starts_with(&format!("{key}.")));
+        assert!(matches);
+
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn handle_reports_real_service_status() {
         let dir = settings::temp_profile("runtime-test");
-        let _ = std::fs::remove_dir_all(&dir);
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
             .local_addr()

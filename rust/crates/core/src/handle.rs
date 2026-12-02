@@ -30,12 +30,33 @@ pub struct OverlayStatus {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreEvent {
-    RelayStatus { status: RelayStatus },
-    RelayError { code: CoreErrorCode, port: u16 },
-    OverlayStatus { status: OverlayStatus },
-    OverlayError { code: CoreErrorCode, port: u16 },
-    SettingsChanged { key: String },
-    TestControlReady { port: u16 },
+    RelayStatus {
+        status: RelayStatus,
+    },
+    RelayError {
+        code: CoreErrorCode,
+        port: u16,
+    },
+    OverlayStatus {
+        status: OverlayStatus,
+    },
+    OverlayError {
+        code: CoreErrorCode,
+        port: u16,
+    },
+    /// A settings value changed. The key is the changed path in dotted form,
+    /// emitted at the top level of the written value: a write to
+    /// `localWebSocket.port` emits `localWebSocket`.
+    ///
+    /// Listener rule: a listener for a key matches that key or any of its
+    /// parents, so a listener for `localWebSocket.port` reacts to a
+    /// `localWebSocket` event. It never matches a child of the emitted key.
+    SettingsChanged {
+        key: String,
+    },
+    TestControlReady {
+        port: u16,
+    },
     Shutdown,
 }
 
@@ -63,6 +84,10 @@ pub enum CoreCommand {
         value: Value,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    /// Replace the whole settings file. Test control only: it is not part of
+    /// the shipped surface, so the variant, this method and the runtime arm
+    /// exist only behind `test-control`.
+    #[cfg(feature = "test-control")]
     SettingsReset {
         snapshot: Value,
         reply: oneshot::Sender<Result<(), CoreError>>,
@@ -152,6 +177,8 @@ impl CoreHandle {
             .await
     }
 
+    /// Test control only. See [`CoreCommand::SettingsReset`].
+    #[cfg(feature = "test-control")]
     pub async fn settings_reset(&self, snapshot: &Value) -> Result<(), CoreError> {
         let snapshot = snapshot.clone();
         self.request(|reply| CoreCommand::SettingsReset { snapshot, reply })
@@ -171,6 +198,7 @@ fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::OverlayRotateToken { .. } => "overlay.rotate_token",
         CoreCommand::SettingsGet { .. } => "settings.get",
         CoreCommand::SettingsSet { .. } => "settings.set",
+        #[cfg(feature = "test-control")]
         CoreCommand::SettingsReset { .. } => "settings.reset",
         CoreCommand::Shutdown { .. } => "shutdown",
     }
