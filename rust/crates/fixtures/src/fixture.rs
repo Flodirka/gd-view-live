@@ -45,25 +45,18 @@ pub enum Step {
         frame: Option<Value>,
         timeout_ms: Option<u64>,
     },
-    /// Prove that no frame arrives on one listener within the wait.
+    /// Prove that no frame arrives on one listener within the wait. With a
+    /// `frame`, only frames that match it as a subset count; without one,
+    /// any frame that no earlier step consumed fails the step.
     ExpectNone {
         listener: String,
+        frame: Option<Value>,
         wait_ms: Option<u64>,
     },
     /// Check the `sendResponse` value of the last inject/command step.
     ExpectResponse { frame: Option<Value> },
     /// Check what the hub handed to the send route (B7 recorder).
     ExpectSend { frame: Option<Value> },
-    /// Probe the platform length limit through the hub's own
-    /// `limitMessageForPlatform` (the B7 send.maxLength cut). The call lands
-    /// in the limit recorder, where the following `expect_limit` reads it.
-    Limit { text: String, platform: String },
-    /// Check a recorded platform length limit (send.maxLength cut).
-    ExpectLimit {
-        platform: Option<String>,
-        input: Option<Value>,
-        output: Option<Value>,
-    },
     /// Check that N frames carry strictly increasing numeric ids.
     ExpectIncreasingId { listener: String, count: u64 },
     /// Wait without expectations (letting frames settle).
@@ -278,33 +271,14 @@ fn parse_step(entry: &Value) -> Result<Step, String> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
+            frame: value.get("frame").cloned(),
             wait_ms: value.get("wait_ms").and_then(Value::as_u64),
         }),
         "expect_response" => Ok(Step::ExpectResponse {
             frame: value.get("frame").cloned(),
         }),
-        "limit" => Ok(Step::Limit {
-            text: value
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            platform: value
-                .get("platform")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        }),
         "expect_send" => Ok(Step::ExpectSend {
             frame: value.get("frame").cloned(),
-        }),
-        "expect_limit" => Ok(Step::ExpectLimit {
-            platform: value
-                .get("platform")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            input: value.get("input").cloned(),
-            output: value.get("output").cloned(),
         }),
         "expect_increasing_id" => Ok(Step::ExpectIncreasingId {
             listener: value
@@ -448,8 +422,25 @@ pub fn subset_match(expected: &Value, actual: &Value, ignore: &[String]) -> (boo
 
 struct ListenerState {
     spec: ListenerSpec,
-    /// Number of frames already consumed by steps.
-    consumed: usize,
+    /// One flag per received frame: true once a step matched it. Unrelated
+    /// hub broadcasts stay unconsumed and do not shift later matches.
+    consumed: Vec<bool>,
+}
+
+impl ListenerState {
+    /// Grow the flags to the number of received frames.
+    fn sync(&mut self, received: usize) {
+        self.consumed.resize(received, false);
+    }
+
+    fn unconsumed(&self) -> Vec<usize> {
+        self.consumed
+            .iter()
+            .enumerate()
+            .filter(|(_, used)| !**used)
+            .map(|(position, _)| position)
+            .collect()
+    }
 }
 
 /// Frame observed at a listener, as a JSON value.
@@ -496,14 +487,15 @@ pub fn run_electron(
         .listeners
         .clone()
         .into_iter()
-        .map(|spec| ListenerState { spec, consumed: 0 })
+        .map(|spec| ListenerState {
+            spec,
+            consumed: Vec::new(),
+        })
         .collect();
 
     let mut last_response: Option<Value> = None;
     let mut send_cursor = 0usize;
-    let mut limit_cursor = 0usize;
     let mut send_log: Vec<Value> = Vec::new();
-    let mut limit_log: Vec<Value> = Vec::new();
     let mut failed: Option<String> = None;
 
     // Own the step: record mode writes back into the fixture while it runs.
@@ -581,9 +573,10 @@ pub fn run_electron(
                         for l in live.iter_mut() {
                             l.poll()?;
                         }
-                        // Scan frames after the cursor for a subset match.
-                        let cursor = states[index].consumed;
-                        for position in cursor..live[index].frames.len() {
+                        // Scan unconsumed frames, oldest first, for a subset match.
+                        states[index].sync(live[index].frames.len());
+                        let candidates = states[index].unconsumed();
+                        for &position in &candidates {
                             let actual = frame_value(&live[index].frames[position]);
                             let text_check = expected
                                 .get("$text")
@@ -605,11 +598,13 @@ pub fn run_electron(
                                 }
                             }
                             if matched {
-                                if recording {
-                                    // Recording writes the raw frame, reviewed by hand later.
+                                if recording && wildcard {
+                                    // Recording fills an empty expect with the raw
+                                    // frame, reviewed by hand later; a reviewed
+                                    // frame stays as written.
                                     *step_frame_mut(fixture, step_index) = Some(actual.clone());
                                 }
-                                states[index].consumed = position + 1;
+                                states[index].consumed[position] = true;
                                 if !diff.extra.is_empty() {
                                     details
                                         .push(format!("extra fields: {}", diff.extra.join(", ")));
@@ -622,11 +617,10 @@ pub fn run_electron(
                             return Ok(());
                         }
                         if Instant::now() > deadline {
-                            let seen = &live[index].frames[cursor..];
-                            let samples: Vec<String> = seen
+                            let samples: Vec<String> = candidates
                                 .iter()
                                 .take(3)
-                                .map(|record| record.text.clone())
+                                .map(|&position| live[index].frames[position].text.clone())
                                 .collect();
                             let diff_text = best_diff
                                 .map(|(_, diff)| diff.describe())
@@ -635,27 +629,44 @@ pub fn run_electron(
                                 .unwrap_or_default();
                             return Err(format!(
                                 "no frame matching the expect on '{listener}' within {timeout:?} ({} frame(s) seen: {}){diff_text}",
-                                seen.len(),
+                                candidates.len(),
                                 samples.join(" | ")
                             ));
                         }
                         std::thread::sleep(Duration::from_millis(15));
                     }
                 }
-                Step::ExpectNone { listener, wait_ms } => {
+                Step::ExpectNone {
+                    listener,
+                    frame,
+                    wait_ms,
+                } => {
                     let index = states
                         .iter()
                         .position(|s| s.spec.id == *listener)
                         .ok_or_else(|| format!("unknown listener '{listener}'"))?;
+                    let forbidden = frame.map(|mut frame| {
+                        resolve_placeholders(&mut frame, &room, &room2);
+                        frame
+                    });
                     let wait = Duration::from_millis(wait_ms.unwrap_or(fixture.timeout_ms));
                     let deadline = Instant::now() + wait;
                     loop {
                         for l in live.iter_mut() {
                             l.poll()?;
                         }
-                        if live[index].frames.len() > states[index].consumed {
-                            let frame = frame_value(&live[index].frames[states[index].consumed]);
-                            return Err(format!("unexpected frame arrived: {frame}"));
+                        states[index].sync(live[index].frames.len());
+                        for position in states[index].unconsumed() {
+                            let actual = frame_value(&live[index].frames[position]);
+                            let hit = match &forbidden {
+                                Some(expected) => {
+                                    subset_match(expected, &actual, &fixture.ignore).0
+                                }
+                                None => true,
+                            };
+                            if hit {
+                                return Err(format!("unexpected frame arrived: {actual}"));
+                            }
                         }
                         if Instant::now() > deadline {
                             return Ok(());
@@ -717,93 +728,48 @@ pub fn run_electron(
                         send_log.len()
                     ));
                 }
-                Step::Limit { text, platform } => {
-                    let expression = format!(
-                        "limitMessageForPlatform({}, {})",
-                        serde_json::to_string(&text).map_err(|e| fail("serialize text", e))?,
-                        serde_json::to_string(&platform)
-                            .map_err(|e| fail("serialize platform", e))?
-                    );
-                    target.evaluate(&expression, Duration::from_secs(10))?;
-                }
-                Step::ExpectLimit {
-                    platform,
-                    input,
-                    output,
-                } => {
-                    limit_log.extend(target.take_limit_log()?);
-                    let mut expected = Map::new();
-                    if let Some(platform) = platform {
-                        expected.insert("platform".to_string(), Value::String(platform.clone()));
-                    }
-                    if let Some(input) = input {
-                        expected.insert("input".to_string(), input.clone());
-                    }
-                    if let Some(output) = output {
-                        expected.insert("output".to_string(), output.clone());
-                    }
-                    let expected = Value::Object(expected);
-                    while limit_cursor < limit_log.len() {
-                        let entry = limit_log[limit_cursor].clone();
-                        if recording {
-                            if let Step::ExpectLimit { output: slot, .. } =
-                                &mut fixture.steps[step_index]
-                            {
-                                if slot.is_none() {
-                                    *slot =
-                                        Some(entry.get("output").cloned().unwrap_or(Value::Null));
-                                }
-                            }
-                        }
-                        let (matched, _) = subset_match(&expected, &entry, &fixture.ignore);
-                        if matched {
-                            limit_cursor += 1;
-                            return Ok(());
-                        }
-                        limit_cursor += 1;
-                    }
-                    return Err(format!("no platform limit call matching {expected}"));
-                }
                 Step::ExpectIncreasingId { listener, count } => {
                     let index = states
                         .iter()
                         .position(|s| s.spec.id == *listener)
                         .ok_or_else(|| format!("unknown listener '{listener}'"))?;
+                    let count = count as usize;
                     let deadline = Instant::now() + Duration::from_millis(fixture.timeout_ms * 3);
                     loop {
                         for l in live.iter_mut() {
                             l.poll()?;
                         }
-                        if live[index].frames.len() >= states[index].consumed + count as usize {
-                            let mut last_id: Option<f64> = None;
-                            for position in
-                                states[index].consumed..states[index].consumed + count as usize
-                            {
-                                let id = frame_value(&live[index].frames[position])
+                        // Chat frames carry `id`; hub broadcasts without one are skipped.
+                        states[index].sync(live[index].frames.len());
+                        let with_id: Vec<(usize, f64)> = states[index]
+                            .unconsumed()
+                            .into_iter()
+                            .filter_map(|position| {
+                                frame_value(&live[index].frames[position])
                                     .get("id")
-                                    .and_then(Value::as_f64);
-                                let Some(id) = id else {
+                                    .and_then(Value::as_f64)
+                                    .map(|id| (position, id))
+                            })
+                            .take(count)
+                            .collect();
+                        if with_id.len() == count {
+                            for pair in with_id.windows(2) {
+                                if pair[1].1 <= pair[0].1 {
                                     return Err(format!(
-                                        "frame at {position} carries no numeric id: {}",
-                                        frame_value(&live[index].frames[position])
+                                        "ids not increasing: {} then {}",
+                                        pair[0].1, pair[1].1
                                     ));
-                                };
-                                if let Some(last) = last_id {
-                                    if id <= last {
-                                        return Err(format!(
-                                            "ids not increasing: {last} then {id}"
-                                        ));
-                                    }
                                 }
-                                last_id = Some(id);
                             }
-                            states[index].consumed += count as usize;
+                            for (position, _) in with_id {
+                                states[index].consumed[position] = true;
+                            }
                             return Ok(());
                         }
                         if Instant::now() > deadline {
                             return Err(format!(
-                                "only {} frame(s) arrived, need {count} with increasing ids",
-                                live[index].frames.len() - states[index].consumed
+                                "only {} frame(s) with an id arrived, need {count} with increasing ids",
+                                with_id.len()
                             ));
                         }
                         std::thread::sleep(Duration::from_millis(15));
@@ -983,9 +949,16 @@ fn serialize_step(step: &Step) -> Result<Value, String> {
             }
             serde_json::json!({ "expect": Value::Object(map) })
         }
-        Step::ExpectNone { listener, wait_ms } => {
+        Step::ExpectNone {
+            listener,
+            frame,
+            wait_ms,
+        } => {
             let mut map = Map::new();
             map.insert("listener".to_string(), Value::String(listener.clone()));
+            if let Some(frame) = frame {
+                map.insert("frame".to_string(), frame.clone());
+            }
             if let Some(wait_ms) = wait_ms {
                 map.insert("wait_ms".to_string(), Value::from(*wait_ms));
             }
@@ -1004,26 +977,6 @@ fn serialize_step(step: &Step) -> Result<Value, String> {
                 map.insert("frame".to_string(), frame.clone());
             }
             serde_json::json!({ "expect_send": Value::Object(map) })
-        }
-        Step::Limit { text, platform } => serde_json::json!({
-            "limit": { "text": text, "platform": platform }
-        }),
-        Step::ExpectLimit {
-            platform,
-            input,
-            output,
-        } => {
-            let mut map = Map::new();
-            if let Some(platform) = platform {
-                map.insert("platform".to_string(), Value::String(platform.clone()));
-            }
-            if let Some(input) = input {
-                map.insert("input".to_string(), input.clone());
-            }
-            if let Some(output) = output {
-                map.insert("output".to_string(), output.clone());
-            }
-            serde_json::json!({ "expect_limit": Value::Object(map) })
         }
         Step::ExpectIncreasingId { listener, count } => serde_json::json!({
             "expect_increasing_id": { "listener": listener, "count": count }

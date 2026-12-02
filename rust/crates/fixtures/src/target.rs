@@ -304,9 +304,8 @@ impl ElectronTarget {
             .page_session
             .clone()
             .ok_or_else(|| "not attached".to_string())?;
-        let deadline = Instant::now() + timeout;
         self.cdp
-            .call(
+            .call_with_timeout(
                 "Runtime.evaluate",
                 json!({
                     "expression": expression,
@@ -315,7 +314,9 @@ impl ElectronTarget {
                     "contextId": context,
                 }),
                 Some(&session),
+                timeout,
             )
+            .map_err(|e| fail("evaluate", e))
             .and_then(|result| {
                 if let Some(exception) = result.get("exceptionDetails") {
                     let text = exception
@@ -327,13 +328,6 @@ impl ElectronTarget {
                 } else {
                     let value = result.get("result").cloned().unwrap_or(Value::Null);
                     Ok(value.get("value").cloned())
-                }
-            })
-            .map_err(|e| {
-                if Instant::now() > deadline {
-                    format!("evaluate timed out: {e}")
-                } else {
-                    fail("evaluate", e)
                 }
             })
     }
@@ -368,18 +362,11 @@ impl ElectronTarget {
             ("server3", true),
             ("showdocksentmessages", true),
         ] {
-            let response = self.command(&json!({
+            self.command(&json!({
                 "cmd": "saveSetting", "type": "setting", "setting": setting, "value": value
             }))?;
-            if response.get("__fixtureError").is_some() {
-                return Err(format!("saveSetting {setting} failed: {response}"));
-            }
         }
-        let response =
-            self.command(&json!({ "cmd": "setOnOffState", "data": { "value": true } }))?;
-        if response.get("__fixtureError").is_some() {
-            return Err(format!("setOnOffState failed: {response}"));
-        }
+        self.command(&json!({ "cmd": "setOnOffState", "data": { "value": true } }))?;
         let deadline = Instant::now() + Duration::from_secs(45);
         loop {
             let ready = self.evaluate(
@@ -399,22 +386,31 @@ impl ElectronTarget {
     /// Call the B2 capture entry: the same function the capture listener shim
     /// routes into, with a fixed sender tab id.
     pub fn inject_capture(&mut self, payload: &Value) -> Result<Value, String> {
-        let request = json!({ "message": payload });
-        let wrapped = format!(
-            "new Promise(function(resolve){{ var done=false; var t=setTimeout(function(){{ if(!done) resolve({{__fixtureTimeout:true}}); }}, 8000); try {{ handleRuntimeMessage({}, {{tab:{{id:{FAKE_TAB_ID}}}}}, function(v){{ done=true; clearTimeout(t); resolve(v===undefined?null:v); }}); }} catch(e) {{ done=true; clearTimeout(t); resolve({{__fixtureError:String(e)}}); }} }})",
-            serde_json::to_string(&request).map_err(|e| fail("serialize payload", e))?
-        );
-        self.evaluate(&wrapped, Duration::from_secs(20))
+        self.runtime_message(&json!({ "message": payload }), 8000)
     }
 
     /// Call the B3 command handler the way the window does and return the
     /// `sendResponse` value.
     pub fn command(&mut self, request: &Value) -> Result<Value, String> {
+        self.runtime_message(request, 10000)
+    }
+
+    /// Hand one request to `handleRuntimeMessage` from the fake capture tab and
+    /// wait for `sendResponse`. A throw, a rejected promise or no response
+    /// within `wait_ms` is an error.
+    fn runtime_message(&mut self, request: &Value, wait_ms: u64) -> Result<Value, String> {
         let wrapped = format!(
-            "new Promise(function(resolve){{ var done=false; var t=setTimeout(function(){{ if(!done) resolve({{__fixtureTimeout:true}}); }}, 10000); try {{ handleRuntimeMessage({}, {{tab:{{id:{FAKE_TAB_ID}}}}}, function(v){{ done=true; clearTimeout(t); resolve(v===undefined?null:v); }}); }} catch(e) {{ done=true; clearTimeout(t); resolve({{__fixtureError:String(e)}}); }} }})",
-            serde_json::to_string(request).map_err(|e| fail("serialize command", e))?
+            "new Promise(function(resolve){{ var done=false; function finish(v){{ if(done) return; done=true; clearTimeout(t); resolve(v); }} var t=setTimeout(function(){{ finish({{__fixtureTimeout:true}}); }}, {wait_ms}); try {{ Promise.resolve(handleRuntimeMessage({}, {{tab:{{id:{FAKE_TAB_ID}}}}}, function(v){{ finish(v===undefined?null:v); }})).catch(function(e){{ finish({{__fixtureError:String(e)}}); }}); }} catch(e) {{ finish({{__fixtureError:String(e)}}); }} }})",
+            serde_json::to_string(request).map_err(|e| fail("serialize request", e))?
         );
-        self.evaluate(&wrapped, Duration::from_secs(30))
+        let response = self.evaluate(&wrapped, Duration::from_millis(wait_ms + 10000))?;
+        if response.get("__fixtureTimeout").is_some() {
+            return Err(format!("no sendResponse within {wait_ms} ms"));
+        }
+        if let Some(error) = response.get("__fixtureError") {
+            return Err(format!("hub threw: {error}"));
+        }
+        Ok(response)
     }
 
     /// Read engine state for the run header.
@@ -429,8 +425,8 @@ impl ElectronTarget {
         })
     }
 
-    /// Install the B7 recorder around `sendMessageToTabs` and
-    /// `limitMessageForPlatform`. Returns true when newly installed.
+    /// Install the B7 recorder around `sendMessageToTabs`. Returns true when
+    /// newly installed.
     pub fn install_send_recorder(&mut self) -> Result<bool, String> {
         let installed = self.evaluate(
             "typeof window.__gdvFixturesSendLog !== 'undefined' && window.__gdvFixturesSendLog !== null",
@@ -442,7 +438,6 @@ impl ElectronTarget {
         self.evaluate(
             r#"(function(){
                 window.__gdvFixturesSendLog = [];
-                window.__gdvFixturesLimitLog = [];
                 var origSend = sendMessageToTabs;
                 window.__gdvFixturesOrigSend = origSend;
                 sendMessageToTabs = function(data, reverse, metadata, relayMode, antispam, overrideTimeout){
@@ -452,13 +447,6 @@ impl ElectronTarget {
                         })));
                     } catch (e) {}
                     return origSend.apply(this, arguments);
-                };
-                var origLimit = limitMessageForPlatform;
-                window.__gdvFixturesOrigLimit = origLimit;
-                limitMessageForPlatform = function(message, platform){
-                    var out = origLimit.apply(this, arguments);
-                    try { window.__gdvFixturesLimitLog.push({input: message, output: out, platform: platform}); } catch (e) {}
-                    return out;
                 };
                 return true;
             })()"#,
@@ -478,16 +466,6 @@ impl ElectronTarget {
         Ok(parsed.as_array().cloned().unwrap_or_default())
     }
 
-    pub fn take_limit_log(&mut self) -> Result<Vec<Value>, String> {
-        let text = self.evaluate(
-            "JSON.stringify(window.__gdvFixturesLimitLog.splice(0))",
-            Duration::from_secs(10),
-        )?;
-        let parsed: Value = serde_json::from_str(text.as_str().unwrap_or("[]"))
-            .map_err(|e| fail("parse limit log", e))?;
-        Ok(parsed.as_array().cloned().unwrap_or_default())
-    }
-
     /// Apply one fixture setting through the real `saveSetting` command.
     pub fn apply_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
         let setting_type = if value.is_string() {
@@ -501,13 +479,9 @@ impl ElectronTarget {
             "setting": key,
             "value": value,
         });
-        let response = self.command(&request)?;
-        if response.get("__fixtureError").is_some()
-            || response.get("__fixtureTimeout") == Some(&json!(true))
-        {
-            return Err(format!("saveSetting {key} failed: {response}"));
-        }
-        Ok(())
+        self.command(&request)
+            .map(|_| ())
+            .map_err(|e| format!("saveSetting {key} failed: {e}"))
     }
 
     /// Restore settings the fixture changed, from the startup snapshot.

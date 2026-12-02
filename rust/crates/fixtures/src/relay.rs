@@ -51,26 +51,15 @@ fn fail<E: std::fmt::Display>(context: &str, error: E) -> String {
 
 impl Listener {
     pub fn connect(port: u16, spec: ListenerSpec) -> Result<Listener, String> {
-        let url = if spec.by_path {
-            // Path join: /join/<room>/<in>/<out>; empty channels stay empty.
-            let mut path = format!("/join/{}", spec.room);
-            if let Some(inn) = spec.inn {
-                path.push_str(&format!("/{inn}"));
-                if let Some(out) = spec.out {
-                    path.push_str(&format!("/{out}"));
-                }
-            } else if spec.out.is_some() {
-                // The relay only reads out after in; a lone out is not expressible
-                // by path, so fall back to the frame join below.
-                path.clear();
-            }
-            if path.is_empty() {
-                return Listener::connect_by_frame(port, spec);
-            }
-            format!("ws://127.0.0.1:{port}{path}")
-        } else {
-            format!("ws://127.0.0.1:{port}")
+        // Path join: /join/<room>/<in>/<out>; empty channels stay empty. The
+        // relay reads out only after in, so a lone out joins by frame instead.
+        let path = match (spec.by_path, spec.inn, spec.out) {
+            (true, Some(inn), Some(out)) => Some(format!("/join/{}/{inn}/{out}", spec.room)),
+            (true, Some(inn), None) => Some(format!("/join/{}/{inn}", spec.room)),
+            (true, None, None) => Some(format!("/join/{}", spec.room)),
+            _ => None,
         };
+        let url = format!("ws://127.0.0.1:{port}{}", path.as_deref().unwrap_or(""));
         let (ws, _response) = tungstenite::connect(url.as_str()).map_err(|e| fail("connect", e))?;
         set_socket_timeout(&ws, Duration::from_millis(15));
         let mut listener = Listener {
@@ -78,7 +67,7 @@ impl Listener {
             ws,
             frames: Vec::new(),
         };
-        if !listener.spec.by_path {
+        if path.is_none() {
             let join = json!({
                 "join": listener.spec.room,
                 "out": listener.spec.out,
@@ -86,24 +75,6 @@ impl Listener {
             });
             listener.send(&join.to_string())?;
         }
-        Ok(listener)
-    }
-
-    fn connect_by_frame(port: u16, spec: ListenerSpec) -> Result<Listener, String> {
-        let (ws, _response) = tungstenite::connect(format!("ws://127.0.0.1:{port}"))
-            .map_err(|e| fail("connect", e))?;
-        set_socket_timeout(&ws, Duration::from_millis(15));
-        let join = json!({
-            "join": spec.room,
-            "out": spec.out,
-            "in": spec.inn,
-        });
-        let mut listener = Listener {
-            ws,
-            spec,
-            frames: Vec::new(),
-        };
-        listener.send(&join.to_string())?;
         Ok(listener)
     }
 

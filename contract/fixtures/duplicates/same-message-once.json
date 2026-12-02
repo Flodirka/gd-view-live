@@ -53,6 +53,9 @@
     },
     {
       "expect_none": {
+        "frame": {
+          "chatmessage": "same text"
+        },
         "listener": "window",
         "wait_ms": 900
       }

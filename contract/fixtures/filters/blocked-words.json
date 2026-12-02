@@ -50,6 +50,9 @@
     },
     {
       "expect_none": {
+        "frame": {
+          "chatmessage": "badword here"
+        },
         "listener": "window",
         "wait_ms": 900
       }

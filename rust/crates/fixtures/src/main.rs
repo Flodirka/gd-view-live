@@ -279,7 +279,8 @@ fn run_electron_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recordin
         } else {
             failed += 1;
         }
-        if recording {
+        // A failed fixture is not written back: its frames are not a reference.
+        if recording && result.passed {
             if let Err(error) = fixture::write_fixture(fx) {
                 target::println_now(&format!(
                     "record: could not write {}: {error}",
@@ -299,7 +300,7 @@ fn run_electron_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recordin
         elapsed.as_secs_f64()
     ));
     if recording {
-        target::println_now("record mode: every expect/expect_response/expect_send frame was written back; review each recorded fixture by hand and move volatile fields into ignore.");
+        target::println_now("record mode: empty expect/expect_response/expect_send frames of passing fixtures were written back; review each recorded fixture by hand and move volatile fields into ignore.");
     }
     let cleanup = target_app.cleanup(args.keep_profile);
     if let Err(error) = cleanup {

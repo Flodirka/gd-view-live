@@ -51,6 +51,9 @@
     },
     {
       "expect_none": {
+        "frame": {
+          "chatname": "gdv_bot"
+        },
         "listener": "window",
         "wait_ms": 900
       }

@@ -220,7 +220,6 @@ dependencies = [
 name = "gdv-fixtures"
 version = "0.1.0"
 dependencies = [
- "gdv-contract",
  "jsonschema",
  "serde",
  "serde_json",

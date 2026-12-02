@@ -46,6 +46,37 @@ After recording, review each fixture by hand. Replace volatile values such as
 `id`, `timestamp` and the room id (`$room`) and put volatile paths in `ignore`.
 Do not commit real channel names, user names, ids or tokens.
 
+Record mode fills only `expect`, `expect_response` and `expect_send` steps that
+have no `frame`, and writes a fixture back only when it passes.
+
+Every fixture passes alone (`--filter <name>`) and in any order. The hub sends
+broadcasts of its own (for example `monetization_update`) to every listener in
+the room. A step matches only the frames it names, so these broadcasts do not
+fail a fixture. `expect_none` with a `frame` fails only on a frame that matches
+that subset; `expect_none` without a `frame` fails on any frame that no earlier
+step consumed, so use it only in a room the hub does not publish to.
+
+## Covers labels
+
+`covers` names the `docs/CONTRACT.md` row a fixture proves:
+
+| Label | Contract row |
+|---|---|
+| `B1:join-by-frame`, `B1:join-by-path` | B1 Frames, Join |
+| `B1:room-isolation`, `B1:routing-1` … `B1:routing-4`, `B1:routing-99`, `B1:no-in-client` | B1 Join and routing; Channels |
+| `B1:message` | B1 Frames, Chat and event payloads |
+| `B1:relay-reply`, `B1:relay-reply-tid`, `B1:relay-reply-echo` | B1 Frames, Reply |
+| `B1:relay-bot` | B1 Frames, Bot |
+| `B1:featured-message`, `B1:featured-clear` | B1 Frames, Featured message |
+| `B1:relay-viewers-update`, `B1:relay-viewers-snapshot` | B1 Frames, Viewer counts |
+| `B1:callback-unknown-fallback` | B1 Frames, Callback result (unknown id) |
+| `B2:capture-message`, `B2:capture-html`, `B2:capture-badges`, `B2:capture-textonly`, `B2:capture-donation`, `B2:capture-membership`, `B2:capture-events`, `B2:capture-shorts` | B2 Events, message fields |
+| `B2:id-allocation`, `B2:id-preserved` | B2 request dispatch, message branch (`id`) |
+| `B2:duplicate-window` | B2 request dispatch, message branch (duplicate check, setting `noduplicates`) |
+| `B2:filter-bots`, `B2:filter-blocked-words`, `B2:filter-muted-users` | Settings rows `gdvhidebots`, `gdvblockedwords`, `gdvmutedusers` |
+| `B3:<cmd>` | B3 Commands, the row of that `cmd` |
+| `B7:send-route`, `B7:send-route-bot` | B7 send route (`sendMessageToTabs`) |
+
 Other flags: `--schema-dir <dir>`, `--fixtures <dir>`, `--filter <name>` and
 `--keep-profile`. `--target rust` is a stub until T147: every fixture fails with
 `target not implemented`.

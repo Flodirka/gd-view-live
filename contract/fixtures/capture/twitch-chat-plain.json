@@ -40,7 +40,9 @@
     },
     {
       "expect_response": {
-        "frame": {}
+        "frame": {
+          "state": true
+        }
       }
     }
   ],

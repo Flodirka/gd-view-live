@@ -94,13 +94,24 @@ impl Cdp {
         Ok(())
     }
 
-    /// Send one command and wait for its result. `session` selects a flattened
-    /// session id when given.
+    /// Send one command and wait up to 30 s for its result. `session` selects
+    /// a flattened session id when given.
     pub fn call(
         &mut self,
         method: &str,
         params: Value,
         session: Option<&str>,
+    ) -> Result<Value, String> {
+        self.call_with_timeout(method, params, session, Duration::from_secs(30))
+    }
+
+    /// `call` with an explicit wait for the result.
+    pub fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        timeout: Duration,
     ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
@@ -112,10 +123,12 @@ impl Cdp {
         self.ws
             .send(WsMessage::Text(text.into()))
             .map_err(|e| fail("send", e))?;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + timeout;
         loop {
             if Instant::now() > deadline {
-                return Err(format!("CDP timeout waiting for {method}"));
+                return Err(format!(
+                    "CDP timeout waiting for {method} after {timeout:?}"
+                ));
             }
             if let Some(response) = self.pending.remove(&id) {
                 if let Some(error) = response.get("error") {

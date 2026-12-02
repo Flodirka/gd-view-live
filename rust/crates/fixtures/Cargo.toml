@@ -5,7 +5,6 @@ edition.workspace = true
 description = "Fixture runner for the GD View Live boundary contract: plays contract/fixtures against a target engine."
 
 [dependencies]
-gdv-contract = { path = "../contract" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jsonschema = { version = "0.30", default-features = false, features = ["resolve-file"] }

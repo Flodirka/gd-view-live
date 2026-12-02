@@ -50,6 +50,9 @@
     },
     {
       "expect_none": {
+        "frame": {
+          "chatname": "viewer_blocked"
+        },
         "listener": "window",
         "wait_ms": 900
       }
