@@ -69,35 +69,50 @@ fn lookup<'a>(data: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// A channel value. The JS relay uses loose equality (`client.inn == outChannel`),
-/// so numeric strings and numbers compare equal.
+/// so numeric strings and numbers compare equal, including floats.
 #[derive(Debug, Clone, PartialEq)]
 enum Channel {
-    Num(i64),
+    Num(f64),
     Str(String),
 }
 
 impl Channel {
-    fn from_value(value: &Value) -> Self {
-        match value {
-            Value::Number(number) => number
-                .as_i64()
-                .map(Self::Num)
-                .unwrap_or_else(|| Self::Str(number.to_string())),
-            Value::Bool(true) => Self::Num(1),
-            Value::Bool(false) => Self::Num(0),
+    /// JS falsy values are stored as no channel (`client.inn` and `out` in
+    /// `desktop/main.js:7619-7660`). The comparison uses truthiness at
+    /// `:7699`, so keeping a falsy value as `Some` would change routing.
+    fn from_value(value: &Value) -> Option<Self> {
+        if !truthy(value) {
+            return None;
+        }
+        Some(match value {
+            Value::Number(number) => Self::Num(number.as_f64().unwrap_or(0.0)),
+            Value::Bool(true) => Self::Num(1.0),
             Value::String(text) => Self::Str(text.clone()),
             other => Self::Str(other.to_string()),
-        }
+        })
     }
 
-    /// JavaScript truthiness of `msg.out || sender.out`.
-    fn truthy(value: &Value) -> bool {
-        match value {
-            Value::Null | Value::Bool(false) => false,
-            Value::Number(number) => number.as_f64().unwrap_or(0.0) != 0.0,
-            Value::String(text) => !text.is_empty(),
-            _ => true,
+    /// `parseInt(part, 10)` from `desktop/main.js:7628-7637`: read the leading
+    /// decimal integer and ignore the rest, including a query string.
+    fn from_path(value: &str) -> Option<Self> {
+        let text = value.trim_start();
+        let (sign, digits) = match text.as_bytes().first() {
+            Some(b'+') => (1.0, &text[1..]),
+            Some(b'-') => (-1.0, &text[1..]),
+            _ => (1.0, text),
+        };
+        let length = digits
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if length == 0 {
+            return None;
         }
+        let number = digits[..length].parse::<f64>().ok()? * sign;
+        if number == 0.0 {
+            return None;
+        }
+        Some(Self::Num(number))
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -105,9 +120,19 @@ impl Channel {
             (Self::Num(a), Self::Num(b)) => a == b,
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::Num(a), Self::Str(b)) | (Self::Str(b), Self::Num(a)) => {
-                b.parse::<i64>().map(|n| n == *a).unwrap_or(false)
+                b.parse::<f64>().map(|number| number == *a).unwrap_or(false)
             }
         }
+    }
+}
+
+/// JavaScript truthiness of `msg.out || out` (`desktop/main.js:7688`).
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(number) => number.as_f64().unwrap_or(0.0) != 0.0,
+        Value::String(text) => !text.is_empty(),
+        _ => true,
     }
 }
 
@@ -263,10 +288,10 @@ fn path_join(path: &str) -> Option<JoinInfo> {
         ..JoinInfo::default()
     };
     if parts.len() >= 3 {
-        join.inn = parts[2].parse::<i64>().ok().map(Channel::Num);
+        join.inn = Channel::from_path(parts[2]);
     }
     if parts.len() >= 4 {
-        join.out = parts[3].parse::<i64>().ok().map(Channel::Num);
+        join.out = Channel::from_path(parts[3]);
     }
     Some(join)
 }
@@ -283,7 +308,13 @@ async fn on_connection(
     let handshake = tokio_tungstenite::accept_hdr_async(
         socket,
         |request: &Request<()>, response: tokio_tungstenite::tungstenite::http::Response<()>| {
-            upgrade_join = path_join(request.uri().path());
+            // JS reads `request.url`, which includes the query string.
+            let target = request
+                .uri()
+                .path_and_query()
+                .map(|value| value.as_str())
+                .unwrap_or_else(|| request.uri().path());
+            upgrade_join = path_join(target);
             Ok::<_, tokio_tungstenite::tungstenite::http::Response<Option<String>>>(response)
         },
     );
@@ -350,16 +381,21 @@ async fn on_connection(
 fn parse_join(text: &str) -> Option<JoinInfo> {
     let value: Value = serde_json::from_str(text).ok()?;
     let room = value.get("join")?;
+    let name = match room {
+        Value::String(name) => name.clone(),
+        Value::Null => "null".into(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        other => other.to_string(),
+    };
+    // JS keeps an empty room falsy, so the next frame is another join attempt.
+    if name.is_empty() {
+        return None;
+    }
     Some(JoinInfo {
-        room: Some(match room {
-            Value::String(name) => name.clone(),
-            Value::Null => "null".into(),
-            Value::Bool(flag) => flag.to_string(),
-            Value::Number(number) => number.to_string(),
-            other => other.to_string(),
-        }),
-        out: value.get("out").map(Channel::from_value),
-        inn: value.get("in").map(Channel::from_value),
+        room: Some(name),
+        out: value.get("out").and_then(Channel::from_value),
+        inn: value.get("in").and_then(Channel::from_value),
     })
 }
 
@@ -400,8 +436,7 @@ async fn route(
         .and_then(|c| c.join.out.clone());
     let out_channel = value
         .get("out")
-        .filter(|value| Channel::truthy(value))
-        .map(Channel::from_value)
+        .and_then(Channel::from_value)
         .or(sender_out);
 
     let mut targets = Vec::new();
@@ -444,12 +479,16 @@ mod tests {
         listener.local_addr().unwrap().port()
     }
 
-    async fn connect(port: u16, join: &Value) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    async fn connect_path(port: u16, path: &str) -> tokio_tungstenite::WebSocketStream<TcpStream> {
         let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let (ws, _) = client_async(format!("ws://127.0.0.1:{port}"), stream)
+        let (ws, _) = client_async(format!("ws://127.0.0.1:{port}{path}"), stream)
             .await
             .unwrap();
-        let mut ws = ws;
+        ws
+    }
+
+    async fn connect(port: u16, join: &Value) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+        let mut ws = connect_path(port, "").await;
         ws.send(WsMessage::Text(join.to_string().into()))
             .await
             .unwrap();
@@ -486,10 +525,10 @@ mod tests {
 
     #[tokio::test]
     async fn routing_table_matches_the_three_js_cases() {
-        assert!(Channel::Num(4).same(&Channel::Str("4".into())));
-        assert!(!Channel::Num(4).same(&Channel::Num(3)));
-        assert!(Channel::truthy(&serde_json::json!(99)));
-        assert!(!Channel::truthy(&serde_json::json!(0)));
+        assert!(Channel::Num(4.0).same(&Channel::Str("4".into())));
+        assert!(!Channel::Num(4.0).same(&Channel::Num(3.0)));
+        assert!(truthy(&serde_json::json!(99)));
+        assert!(!truthy(&serde_json::json!(0)));
     }
 
     #[tokio::test]
@@ -580,11 +619,166 @@ mod tests {
     }
 
     #[test]
+    fn falsy_frame_channels_are_not_stored() {
+        for value in [
+            serde_json::json!(0),
+            serde_json::json!(false),
+            serde_json::json!(null),
+            serde_json::json!(""),
+        ] {
+            let text = serde_json::json!({ "join": "r", "in": value, "out": value }).to_string();
+            let join = parse_join(&text).unwrap();
+            assert_eq!(join.inn, None, "{text}");
+            assert_eq!(join.out, None, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn falsy_out_routes_to_client_without_in() {
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+        let mut sender = connect(port, &serde_json::json!({ "join": "falsy-out", "out": 0 })).await;
+        let mut receiver = connect(port, &serde_json::json!({ "join": "falsy-out" })).await;
+        let raw = "{\"message\":\"falsy out\"}";
+        sender
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut receiver).await, raw);
+    }
+
+    #[tokio::test]
+    async fn falsy_in_routes_as_a_client_without_in() {
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+        let mut sender = connect(port, &serde_json::json!({ "join": "falsy-in" })).await;
+        let mut receiver = connect(port, &serde_json::json!({ "join": "falsy-in", "in": 0 })).await;
+        let raw = "{\"message\":\"falsy in\"}";
+        sender
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut receiver).await, raw);
+    }
+
+    #[tokio::test]
+    async fn float_channel_equals_integer_channel() {
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+        let mut sender = connect(port, &serde_json::json!({ "join": "float", "out": 4 })).await;
+        let mut receiver = connect(port, &serde_json::json!({ "join": "float", "in": 4.0 })).await;
+        let raw = "{\"message\":\"4.0 equals 4\"}";
+        sender
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut receiver).await, raw);
+    }
+
+    #[tokio::test]
+    async fn path_channel_uses_parse_int_and_request_url() {
+        let join = path_join("/join/path-room/4abc?x=1/3").unwrap();
+        assert_eq!(join.inn, Some(Channel::Num(4.0)));
+        assert_eq!(join.out, Some(Channel::Num(3.0)));
+
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+        let mut receiver = connect_path(port, "/join/path-room/4abc?x=1/3").await;
+        let mut sender = connect(port, &serde_json::json!({ "join": "path-room", "out": 4 })).await;
+        let raw = "{\"message\":\"path channel\"}";
+        sender
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut receiver).await, raw);
+    }
+
+    #[tokio::test]
+    async fn empty_join_frame_leaves_client_unjoined() {
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+        let mut client = connect(port, &serde_json::json!({ "join": "" })).await;
+        let mut receiver =
+            connect(port, &serde_json::json!({ "join": "empty-room", "in": 4 })).await;
+        client
+            .send(WsMessage::Text(
+                "{\"message\":\"not routed\"}".to_string().into(),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), receiver.next())
+                .await
+                .is_err()
+        );
+
+        client
+            .send(WsMessage::Text(
+                serde_json::json!({ "join": "empty-room", "out": 4 })
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let raw = "{\"message\":\"joined on the next frame\"}";
+        client
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut receiver).await, raw);
+    }
+
+    #[test]
     fn path_join_parses_in_and_out() {
         let join = path_join("/join/abc/4/3").unwrap();
         assert_eq!(join.room.as_deref(), Some("abc"));
-        assert_eq!(join.inn, Some(Channel::Num(4)));
-        assert_eq!(join.out, Some(Channel::Num(3)));
+        assert_eq!(join.inn, Some(Channel::Num(4.0)));
+        assert_eq!(join.out, Some(Channel::Num(3.0)));
         assert!(path_join("/other/abc").is_none());
     }
 }
