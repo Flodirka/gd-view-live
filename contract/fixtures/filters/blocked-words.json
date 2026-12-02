@@ -51,7 +51,8 @@
     {
       "expect_none": {
         "frame": {
-          "chatmessage": "badword here"
+          "chatname": "viewer_one",
+          "type": "twitch"
         },
         "listener": "window",
         "wait_ms": 900
