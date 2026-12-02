@@ -356,15 +356,15 @@ async fn on_connection(socket: TcpStream, id: u64, input: mpsc::UnboundedSender<
                 // `desktop/main.js:7642-7644` calls `message.toString()` on
                 // every message, and the `ws` (8.x) `message` event hands
                 // binary frames to the same handler, so a binary frame is
-                // decoded as UTF-8 and handled as text. Invalid UTF-8 is
-                // dropped, like invalid JSON.
+                // decoded as UTF-8 and handled as text. `ws` decodes with
+                // `Buffer.toString()`, which replaces each invalid sequence
+                // with U+FFFD instead of failing. A frame that is not JSON
+                // after decoding is dropped, like a text frame.
                 Message::Binary(bytes) => {
-                    let Ok(text) = String::from_utf8(bytes.to_vec()) else {
-                        continue;
+                    let text = match decoded_binary(&bytes) {
+                        Some(text) => text,
+                        None => continue,
                     };
-                    if serde_json::from_str::<Value>(&text).is_err() {
-                        continue;
-                    }
                     if reader_input.send(Input::Frame { id, text }).is_err() {
                         break;
                     }
@@ -384,6 +384,18 @@ async fn on_connection(socket: TcpStream, id: u64, input: mpsc::UnboundedSender<
         }
         let _ = sink.close().await;
     });
+}
+
+/// Decode a binary frame as JS does and keep it only if it is JSON.
+///
+/// `Buffer.toString("utf8")` never fails: each invalid sequence becomes
+/// U+FFFD (the Node check for `{"a":"\u{ff}"}` gives `{"a":"�"}`). The relay
+/// then handles the text exactly as it handles a text frame, so the check
+/// is the same JSON parse.
+fn decoded_binary(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    serde_json::from_str::<Value>(&text).ok()?;
+    Some(text)
 }
 
 fn parse_join(text: &str) -> Option<JoinInfo> {
@@ -606,11 +618,15 @@ mod tests {
         let received = next_text(&mut receiver).await;
         assert_eq!(received.as_bytes(), raw.as_bytes());
 
-        // Invalid UTF-8 and invalid JSON are dropped, not forwarded.
-        sender
-            .send(WsMessage::Binary(vec![0xff, 0xfe, 0x00].into()))
-            .await
-            .unwrap();
+        // An invalid byte inside a JSON string: Node decodes the bytes to
+        // `{"a":"�"}` and forwards it, so the receiver gets U+FFFD.
+        let mut broken = b"{\"a\":\"".to_vec();
+        broken.push(0xff);
+        broken.extend_from_slice(b"\"}");
+        sender.send(WsMessage::Binary(broken.into())).await.unwrap();
+        assert_eq!(next_text(&mut receiver).await, "{\"a\":\"\u{FFFD}\"}");
+
+        // A binary frame that is not JSON after decoding is dropped.
         sender
             .send(WsMessage::Binary(b"not json".to_vec().into()))
             .await
@@ -623,6 +639,19 @@ mod tests {
             .unwrap();
         let received = next_text(&mut receiver).await;
         assert_eq!(received.as_bytes(), raw.as_bytes());
+    }
+
+    #[test]
+    fn decoded_binary_replaces_invalid_bytes_like_node() {
+        // `Buffer.from([0x7b,0x22,0x61,0x22,0x3a,0x22,0xff,0x22,0x7d]).toString()`
+        // gives `{"a":"�"}` in Node.
+        let bytes = [0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d];
+        assert_eq!(
+            decoded_binary(&bytes).as_deref(),
+            Some("{\"a\":\"\u{FFFD}\"}")
+        );
+        assert_eq!(decoded_binary(&[0xff, 0xfe, 0x00]), None);
+        assert_eq!(decoded_binary(b"not json"), None);
     }
 
     #[tokio::test]
