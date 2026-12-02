@@ -4,6 +4,7 @@
 //! override it with `GDV_PROFILE_DIR`. The Electron profile is never read here.
 
 use crate::error::{CoreError, CoreErrorCode};
+use crate::js::lookup;
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
 use std::io::Write;
@@ -168,14 +169,6 @@ pub(crate) fn write_atomic(target: &Path, data: &Value, folder: &Path) -> Result
         let _ = fs::remove_file(&temp);
     }
     result
-}
-
-fn lookup<'a>(data: &'a Value, key: &str) -> Option<&'a Value> {
-    let mut current = data;
-    for part in key.split('.') {
-        current = current.get(part)?;
-    }
-    Some(current)
 }
 
 fn insert(data: &mut Value, key: &str, value: Value) {

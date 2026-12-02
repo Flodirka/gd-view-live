@@ -7,6 +7,7 @@
 pub mod error;
 pub mod guard;
 pub mod handle;
+pub(crate) mod js;
 pub mod logging;
 pub mod overlay;
 pub mod relay;

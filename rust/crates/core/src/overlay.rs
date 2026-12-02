@@ -7,6 +7,7 @@
 
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, OverlayStatus};
+use crate::js::js_parse_int;
 use crate::settings::SettingsStore;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
@@ -82,33 +83,13 @@ impl Default for OverlayConfig {
 pub fn normalize_port(value: &Value) -> u16 {
     let parsed = match value {
         Value::Number(number) => number.as_f64().map(f64::trunc),
-        Value::String(text) => parse_leading_int(text),
+        Value::String(text) => js_parse_int(text),
         _ => None,
     };
     match parsed {
         Some(port) if (1024.0..=65535.0).contains(&port) => port as u16,
         _ => DEFAULT_PORT,
     }
-}
-
-fn parse_leading_int(text: &str) -> Option<f64> {
-    let text = text.trim_start();
-    let (sign, digits) = match text.as_bytes().first() {
-        Some(b'+') => (1.0, &text[1..]),
-        Some(b'-') => (-1.0, &text[1..]),
-        _ => (1.0, text),
-    };
-    let length = digits
-        .bytes()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if length == 0 {
-        return None;
-    }
-    digits[..length]
-        .parse::<f64>()
-        .ok()
-        .map(|value| value * sign)
 }
 
 /// Stored port from `localMediaLibrary.port`. Environment and CLI ports are

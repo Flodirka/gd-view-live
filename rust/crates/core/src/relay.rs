@@ -6,6 +6,7 @@
 
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, RelayStatus};
+use crate::js::{js_parse_int, lookup};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -60,14 +61,6 @@ pub fn resolve_port(settings: &Value, env_port: Option<u16>) -> u16 {
     DEFAULT_PORT
 }
 
-fn lookup<'a>(data: &'a Value, key: &str) -> Option<&'a Value> {
-    let mut current = data;
-    for part in key.split('.') {
-        current = current.get(part)?;
-    }
-    Some(current)
-}
-
 /// A channel value. The JS relay uses loose equality (`client.inn == outChannel`),
 /// so numeric strings and numbers compare equal, including floats.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,23 +85,10 @@ impl Channel {
         })
     }
 
-    /// `parseInt(part, 10)` from `desktop/main.js:7628-7637`: read the leading
-    /// decimal integer and ignore the rest, including a query string.
+    /// `parseInt(part, 10)` from `desktop/main.js:7628-7637`, plus the JS
+    /// falsy rule: a parsed zero is not stored as a channel.
     fn from_path(value: &str) -> Option<Self> {
-        let text = value.trim_start();
-        let (sign, digits) = match text.as_bytes().first() {
-            Some(b'+') => (1.0, &text[1..]),
-            Some(b'-') => (-1.0, &text[1..]),
-            _ => (1.0, text),
-        };
-        let length = digits
-            .bytes()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        if length == 0 {
-            return None;
-        }
-        let number = digits[..length].parse::<f64>().ok()? * sign;
+        let number = js_parse_int(value)?;
         if number == 0.0 {
             return None;
         }
