@@ -44,7 +44,7 @@ pub async fn start(
 ) -> Result<TestControlHandle, CoreError> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
-        .map_err(|error| CoreError::from(error))?;
+        .map_err(CoreError::from)?;
     let (stop, mut stop_rx) = mpsc::unbounded_channel::<()>();
     let room = new_room();
     let snapshot = Arc::new(std::sync::RwLock::new(settings.snapshot()));

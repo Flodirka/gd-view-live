@@ -83,7 +83,7 @@ pub fn normalize_port(value: &Value) -> u16 {
         _ => None,
     };
     match parsed {
-        Some(port) if port >= 1024.0 && port <= 65535.0 => port as u16,
+        Some(port) if (1024.0..=65535.0).contains(&port) => port as u16,
         _ => DEFAULT_PORT,
     }
 }
@@ -180,9 +180,9 @@ fn token_matches(candidate: &str, expected: &str) -> bool {
     let left = candidate.as_bytes();
     let right = expected.as_bytes();
     let mut difference = left.len() ^ right.len();
-    for index in 0..right.len() {
+    for (index, expected) in right.iter().enumerate() {
         let byte = left.get(index).copied().unwrap_or_default();
-        difference |= (byte ^ right[index]) as usize;
+        difference |= (byte ^ *expected) as usize;
     }
     difference == 0
 }
