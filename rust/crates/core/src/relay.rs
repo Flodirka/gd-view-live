@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::http::Request;
@@ -198,8 +199,6 @@ pub async fn start(
 
     tokio::spawn({
         let clients = Arc::clone(&clients);
-        let events = events.clone();
-        let config = config.clone();
         async move {
             let mut next_id = 1u64;
             loop {
@@ -209,14 +208,10 @@ pub async fn start(
                 };
                 let id = next_id;
                 next_id += 1;
-                on_connection(socket, id, input.clone(), Arc::clone(&clients)).await;
-                let _ = events.send(CoreEvent::RelayStatus {
-                    status: RelayStatus {
-                        running: true,
-                        host: config.host.to_string(),
-                        port: config.port,
-                        clients: clients.lock().await.len(),
-                    },
+                let connection_input = input.clone();
+                let connection_clients = Arc::clone(&clients);
+                tokio::spawn(async move {
+                    on_connection(socket, id, connection_input, connection_clients).await;
                 });
             }
         }
@@ -285,17 +280,16 @@ async fn on_connection(
     clients: Arc<Mutex<HashMap<u64, Client>>>,
 ) {
     let mut upgrade_join: Option<JoinInfo> = None;
-    let stream = match tokio_tungstenite::accept_hdr_async(
+    let handshake = tokio_tungstenite::accept_hdr_async(
         socket,
         |request: &Request<()>, response: tokio_tungstenite::tungstenite::http::Response<()>| {
             upgrade_join = path_join(request.uri().path());
             Ok::<_, tokio_tungstenite::tungstenite::http::Response<Option<String>>>(response)
         },
-    )
-    .await
-    {
-        Ok(stream) => stream,
-        Err(_) => return,
+    );
+    let stream = match tokio::time::timeout(Duration::from_secs(10), handshake).await {
+        Ok(Ok(stream)) => stream,
+        _ => return,
     };
     let (mut sink, mut source) = stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
@@ -552,6 +546,37 @@ mod tests {
         // A successful connect is enough; reading would wait for data.
         let _stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         drop(listener);
+    }
+
+    #[tokio::test]
+    async fn idle_tcp_socket_does_not_block_a_second_ws_client() {
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+
+        // This socket completes TCP but never sends a WebSocket handshake.
+        let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+
+        let mut sender = connect(port, &serde_json::json!({ "join": "idle-room", "out": 4 })).await;
+        let mut receiver =
+            connect(port, &serde_json::json!({ "join": "idle-room", "in": 4 })).await;
+        let raw = "{\"message\":\"routed despite idle socket\"}";
+        sender
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(2), next_text(&mut receiver))
+            .await
+            .expect("second client did not receive a routed frame");
+        assert_eq!(received, raw);
     }
 
     #[test]
