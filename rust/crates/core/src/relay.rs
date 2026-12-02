@@ -313,20 +313,23 @@ pub async fn start(
 }
 
 /// Parse `/join/<room>/<in>/<out>` from a WebSocket upgrade request.
+/// `desktop/main.js:7620-7639` splits without filtering, so empty segments
+/// keep their positions: an empty room leaves the client unjoined, and an
+/// empty channel is ignored while later positions are still read.
 fn path_join(path: &str) -> Option<JoinInfo> {
-    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.len() < 2 || parts[0] != "join" || parts[1].is_empty() {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 3 || parts[1] != "join" {
         return None;
     }
-    let mut join = JoinInfo {
-        room: Some(parts[1].to_string()),
-        ..JoinInfo::default()
-    };
-    if parts.len() >= 3 {
-        join.inn = Channel::from_path(parts[2]);
+    let mut join = JoinInfo::default();
+    if !parts[2].is_empty() {
+        join.room = Some(parts[2].to_string());
     }
     if parts.len() >= 4 {
-        join.out = Channel::from_path(parts[3]);
+        join.inn = Channel::from_path(parts[3]);
+    }
+    if parts.len() >= 5 {
+        join.out = Channel::from_path(parts[4]);
     }
     Some(join)
 }
@@ -845,5 +848,18 @@ mod tests {
         assert_eq!(join.inn, Some(Channel::Num(4.0)));
         assert_eq!(join.out, Some(Channel::Num(3.0)));
         assert!(path_join("/other/abc").is_none());
+    }
+
+    #[test]
+    fn empty_path_segments_keep_their_positions() {
+        let join = path_join("/join//4/3").unwrap();
+        assert_eq!(join.room, None);
+        assert_eq!(join.inn, Some(Channel::Num(4.0)));
+        assert_eq!(join.out, Some(Channel::Num(3.0)));
+
+        let join = path_join("/join/room//3").unwrap();
+        assert_eq!(join.room.as_deref(), Some("room"));
+        assert_eq!(join.inn, None);
+        assert_eq!(join.out, Some(Channel::Num(3.0)));
     }
 }
