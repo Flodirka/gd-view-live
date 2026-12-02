@@ -173,6 +173,20 @@ fn new_token() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Constant-time comparison, matching `safeEqual` in
+/// `electron-local-media-server.js:133-137`. The loop covers the expected
+/// length regardless of where a candidate differs.
+fn token_matches(candidate: &str, expected: &str) -> bool {
+    let left = candidate.as_bytes();
+    let right = expected.as_bytes();
+    let mut difference = left.len() ^ right.len();
+    for index in 0..right.len() {
+        let byte = left.get(index).copied().unwrap_or_default();
+        difference |= (byte ^ right[index]) as usize;
+    }
+    difference == 0
+}
+
 /// Start the file server. The token comes from settings; a new one is created
 /// and persisted on first run.
 pub async fn start(
@@ -186,7 +200,9 @@ pub async fn start(
             .as_str()
             .unwrap_or_default()
             .to_string();
-        if existing.is_empty() {
+        // JS replaces a stored token shorter than 32 characters
+        // (`electron-local-media-server.js:159-162`).
+        if existing.len() < TOKEN_BYTES {
             let token = new_token();
             settings.set(TOKEN_KEY, json!(token))?;
             token
@@ -342,7 +358,7 @@ async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<Full
     };
     let token = shared.token.read().expect("token lock poisoned").clone();
     let mut segments = segments;
-    if segments.is_empty() || segments.remove(0) != token {
+    if segments.is_empty() || !token_matches(&segments.remove(0), &token) {
         return with_common_headers(text(StatusCode::NOT_FOUND, "Not found."));
     }
 
@@ -479,6 +495,53 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         (status, body)
+    }
+
+    #[test]
+    fn token_matches_checks_every_byte() {
+        let expected = "a".repeat(64);
+        let mut wrong = expected.clone();
+        wrong.replace_range(0..1, "b");
+        assert!(token_matches(&expected, &expected));
+        assert!(!token_matches(&wrong, &expected));
+        assert!(!token_matches("short", &expected));
+        assert!(!token_matches(&expected, "short"));
+    }
+
+    #[tokio::test]
+    async fn short_stored_token_is_replaced_and_persisted() {
+        let dir = crate::settings::temp_profile("overlay-short-token");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            json!({ "schema_version": 1, "localMediaLibrary": { "token": "short" } }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("probe.html"), b"<html>probe</html>").unwrap();
+        let settings = SettingsStore::open(&dir).unwrap();
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let config = OverlayConfig {
+            host: DEFAULT_HOST,
+            port,
+            root: dir.clone(),
+        };
+        let handle = start(&config, &settings, events).await.unwrap();
+        let token = settings.get(TOKEN_KEY).as_str().unwrap().to_string();
+        assert_eq!(token.len(), 64);
+        assert_eq!(
+            get(port, "/short/probe.html").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(port, &format!("/{token}/probe.html")).await.0,
+            StatusCode::OK
+        );
+        let reopened = SettingsStore::open(&dir).unwrap();
+        assert_eq!(reopened.get(TOKEN_KEY), json!(token));
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
