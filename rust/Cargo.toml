@@ -1,8 +1,7 @@
-# T146 workspace: contract types and the fixture runner only.
-# The core, adapters and app crates join in T147+ (docs/tasks/T147-rust-core-skeleton.md).
+# Rust workspace: boundary contract, fixture runner and the GD View Live core.
 [workspace]
 resolver = "2"
-members = ["crates/contract", "crates/fixtures"]
+members = ["crates/contract", "crates/core", "crates/fixtures"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,3 +10,11 @@ edition = "2021"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+log = { version = "0.4.35", features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

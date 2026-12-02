@@ -1,0 +1,199 @@
+//! Test-control WebSocket (T146 Design). Compiled only with `--features test-control`.
+//!
+//! Wire protocol: one JSON request per frame with `id`, `method`, `params`;
+//! one JSON response with the same `id` and `result` or `error`.
+//! Methods: `reset`, `inject_capture`, `command`, `state`, `send_log`.
+
+use crate::error::{CoreError, CoreErrorCode};
+use crate::handle::CoreEvent;
+use crate::settings::SettingsStore;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc};
+use tokio_tungstenite::tungstenite::Message;
+
+/// Random room for one core process. Fixtures resolve `$room` from `state`.
+fn new_room() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 8];
+    rand::rng().fill_bytes(&mut bytes);
+    format!(
+        "gdv-test-{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
+}
+
+#[derive(Clone)]
+pub struct TestControlHandle {
+    stop: mpsc::UnboundedSender<()>,
+}
+
+impl TestControlHandle {
+    pub fn stop(&self) {
+        let _ = self.stop.send(());
+    }
+}
+
+/// Start the test-control port. The feature is off in every release build.
+pub async fn start(
+    port: u16,
+    settings: Arc<SettingsStore>,
+    events: broadcast::Sender<CoreEvent>,
+) -> Result<TestControlHandle, CoreError> {
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|error| CoreError::from(error))?;
+    let (stop, mut stop_rx) = mpsc::unbounded_channel::<()>();
+    let room = new_room();
+    let snapshot = Arc::new(std::sync::RwLock::new(settings.snapshot()));
+    let sends: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    tokio::spawn(async move {
+        let _ = events.send(CoreEvent::TestControlReady { port });
+        loop {
+            let accept = listener.accept();
+            let stop = stop_rx.recv();
+            tokio::select! {
+                _ = stop => break,
+                accepted = accept => {
+                    let (socket, _peer) = match accepted {
+                        Ok(pair) => pair,
+                        Err(_) => break,
+                    };
+                    let settings = Arc::clone(&settings);
+                    let snapshot = Arc::clone(&snapshot);
+                    let sends = Arc::clone(&sends);
+                    let room = room.clone();
+                    tokio::spawn(async move {
+                        serve(socket, settings, snapshot, sends, room).await;
+                    });
+                }
+            }
+        }
+    });
+    Ok(TestControlHandle { stop })
+}
+
+async fn serve(
+    socket: TcpStream,
+    settings: Arc<SettingsStore>,
+    snapshot: Arc<std::sync::RwLock<Value>>,
+    sends: Arc<std::sync::Mutex<Vec<Value>>>,
+    room: String,
+) {
+    let stream = match tokio_tungstenite::accept_async(socket).await {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    let (mut sink, mut source) = stream.split();
+    while let Some(Ok(message)) = source.next().await {
+        let text = match message {
+            Message::Text(text) => text.to_string(),
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        let request: Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let response = dispatch(method, &params, &settings, &snapshot, &sends, &room);
+        let reply = match response {
+            Ok(result) => json!({ "id": id, "result": result }),
+            Err(error) => json!({
+                "id": id,
+                "error": { "code": error.code.as_str(), "data": error.data }
+            }),
+        };
+        if sink
+            .send(Message::Text(reply.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+fn dispatch(
+    method: &str,
+    params: &Value,
+    settings: &SettingsStore,
+    snapshot: &std::sync::RwLock<Value>,
+    sends: &std::sync::Mutex<Vec<Value>>,
+    room: &str,
+) -> Result<Value, CoreError> {
+    match method {
+        "reset" => {
+            if let Some(saved) = params.get("settings") {
+                settings.replace(saved.clone())?;
+            } else {
+                let saved = snapshot.read().expect("snapshot lock poisoned").clone();
+                settings.replace(saved)?;
+            }
+            sends.lock().expect("send log lock poisoned").clear();
+            Ok(json!({ "state": true }))
+        }
+        "inject_capture" => {
+            // The message hub is T148. T147 records the call and returns a
+            // typed code; no chat frame is generated.
+            let payload = params.get("payload").cloned().unwrap_or(Value::Null);
+            log::info!(
+                "test_control method=inject_capture type={}",
+                payload
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+            );
+            Ok(json!({ "state": false, "code": CoreErrorCode::NotImplemented.as_str() }))
+        }
+        "command" => {
+            let request = params.get("request").cloned().unwrap_or(Value::Null);
+            if request.get("getSettings") == Some(&Value::Bool(true)) {
+                return Ok(json!({ "state": true, "streamID": room, "socket": 1 }));
+            }
+            if request.get("cmd").and_then(Value::as_str) == Some("saveSetting") {
+                let key = request
+                    .get("setting")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let value = request.get("value").cloned().unwrap_or(Value::Null);
+                settings.set(key, value)?;
+                return Ok(json!({ "state": true }));
+            }
+            if request.get("cmd").and_then(Value::as_str) == Some("getSettings") {
+                return Ok(settings.snapshot());
+            }
+            Ok(json!({ "state": false, "code": CoreErrorCode::NotImplemented.as_str() }))
+        }
+        "state" => Ok(json!({
+            "state": false,
+            "room": room,
+            "loadedFirst": true,
+            "needs_hub": true,
+        })),
+        "send_log" => {
+            let drained: Vec<Value> =
+                std::mem::take(&mut *sends.lock().expect("send log lock poisoned"));
+            Ok(Value::Array(drained))
+        }
+        other => Err(CoreError::with_data(
+            CoreErrorCode::NotImplemented,
+            json!({ "method": other }),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_has_a_stable_prefix() {
+        assert!(new_room().starts_with("gdv-test-"));
+    }
+}

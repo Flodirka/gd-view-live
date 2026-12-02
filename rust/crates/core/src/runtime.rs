@@ -1,0 +1,268 @@
+//! Core runtime: one current-thread Tokio runtime on one background thread.
+
+use crate::error::{CoreError, CoreErrorCode};
+use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
+use crate::overlay::{self, OverlayConfig, OverlayHandle};
+use crate::relay::{self, RelayConfig, RelayHandle};
+use crate::settings::{self, SettingsStore};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+/// All startup inputs. Tests and fixture runs pass explicit ports and roots;
+/// the headless binary reads the same names from the environment.
+#[derive(Debug, Clone, Default)]
+pub struct CoreConfig {
+    pub profile: Option<PathBuf>,
+    pub relay_port: Option<u16>,
+    pub overlay_port: Option<u16>,
+    pub overlay_root: Option<PathBuf>,
+    pub test_control_port: Option<u16>,
+}
+
+impl CoreConfig {
+    pub fn from_env() -> Self {
+        let port =
+            |name: &str| -> Option<u16> { std::env::var(name).ok().and_then(|v| v.parse().ok()) };
+        Self {
+            profile: None,
+            relay_port: port("GDV_RELAY_PORT")
+                .or_else(|| port("SSAPP_LOCAL_SERVER_PORT"))
+                .or_else(|| port("SSAPP_WS_PORT")),
+            overlay_port: port("GDV_OVERLAY_PORT"),
+            overlay_root: std::env::var_os("GDV_OVERLAY_ROOT").map(PathBuf::from),
+            #[cfg(feature = "test-control")]
+            test_control_port: port("GDV_TEST_CONTROL_PORT"),
+            #[cfg(not(feature = "test-control"))]
+            test_control_port: None,
+        }
+    }
+}
+
+fn stopped_relay(port: u16) -> RelayStatus {
+    RelayStatus {
+        running: false,
+        host: relay::DEFAULT_HOST.to_string(),
+        port,
+        clients: 0,
+    }
+}
+
+fn stopped_overlay() -> OverlayStatus {
+    OverlayStatus {
+        running: false,
+        host: overlay::DEFAULT_HOST.to_string(),
+        port: 0,
+        has_token: false,
+    }
+}
+
+/// Start the core and return its one public handle.
+pub fn start(config: CoreConfig) -> Result<CoreHandle, CoreError> {
+    let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
+    let settings = Arc::new(SettingsStore::open(&profile)?);
+    let (events, _) = broadcast::channel(256);
+    let (handle, commands) = CoreHandle::new(events.clone());
+
+    std::thread::Builder::new()
+        .name("gdv-core".into())
+        .spawn({
+            let handle = handle.clone();
+            let events = events.clone();
+            move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        log::error!("code=runtime_start data={error}");
+                        let _ = events.send(CoreEvent::Shutdown);
+                        return;
+                    }
+                };
+                runtime.block_on(run(config, settings, handle, events, commands));
+            }
+        })
+        .map_err(|_| CoreError::new(CoreErrorCode::Internal))?;
+    Ok(handle)
+}
+
+async fn run(
+    config: CoreConfig,
+    settings: Arc<SettingsStore>,
+    handle: CoreHandle,
+    events: broadcast::Sender<CoreEvent>,
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<CoreCommand>,
+) {
+    let initial = settings.snapshot();
+    let relay_config = RelayConfig {
+        host: relay::DEFAULT_HOST,
+        port: relay::resolve_port(&initial, config.relay_port),
+    };
+    let mut relay: Option<RelayHandle> = match relay::start(&relay_config, events.clone()).await {
+        Ok(server) => {
+            let _ = events.send(CoreEvent::RelayStatus {
+                status: RelayStatus {
+                    running: true,
+                    host: relay_config.host.to_string(),
+                    port: relay_config.port,
+                    clients: 0,
+                },
+            });
+            Some(server)
+        }
+        Err(error) => {
+            log::error!("code={} port={}", error.code.as_str(), relay_config.port);
+            None
+        }
+    };
+
+    let mut overlay_config = OverlayConfig::default();
+    if let Some(root) = config.overlay_root {
+        overlay_config.root = root;
+    }
+    if let Some(port) = config.overlay_port {
+        overlay_config.port = port;
+    }
+    let mut overlay: Option<OverlayHandle> =
+        match overlay::start(&overlay_config, &settings, events.clone()).await {
+            Ok(server) => Some(server),
+            Err(error) => {
+                log::error!("code={} port={}", error.code.as_str(), overlay_config.port);
+                None
+            }
+        };
+
+    #[cfg(feature = "test-control")]
+    let mut control = {
+        match crate::test_control::start(
+            config.test_control_port.unwrap_or(13003),
+            Arc::clone(&settings),
+            events.clone(),
+        )
+        .await
+        {
+            Ok(control) => Some(control),
+            Err(error) => {
+                log::error!("code={}", error.code.as_str());
+                None
+            }
+        }
+    };
+    #[cfg(not(feature = "test-control"))]
+    let control: Option<()> = None;
+
+    // Ctrl+C is a development-binary convenience. It sends a normal command.
+    let ctrl_handle = handle.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = ctrl_handle.shutdown().await;
+    });
+
+    while let Some(command) = commands.recv().await {
+        match command {
+            CoreCommand::RelayStatus { reply } => {
+                let status = match &relay {
+                    Some(server) => server.status().await,
+                    None => stopped_relay(relay_config.port),
+                };
+                let _ = reply.send(Ok(status));
+            }
+            CoreCommand::OverlayStatus { reply } => {
+                let status = match &overlay {
+                    Some(server) => server.status().await,
+                    None => stopped_overlay(),
+                };
+                let _ = reply.send(Ok(status));
+            }
+            CoreCommand::OverlayStart { reply } => {
+                if overlay.is_none() {
+                    overlay = match overlay::start(&overlay_config, &settings, events.clone()).await
+                    {
+                        Ok(server) => Some(server),
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                            continue;
+                        }
+                    };
+                }
+                let status = match &overlay {
+                    Some(server) => server.status().await,
+                    None => stopped_overlay(),
+                };
+                let _ = reply.send(Ok(status));
+            }
+            CoreCommand::OverlayRotateToken { reply } => {
+                let result = match &overlay {
+                    Some(server) => server.rotate_token(&settings).await,
+                    None => Err(CoreError::new(CoreErrorCode::NotRunning)),
+                };
+                let _ = reply.send(result);
+            }
+            CoreCommand::SettingsGet { key, reply } => {
+                let _ = reply.send(Ok(settings.get(&key)));
+            }
+            CoreCommand::SettingsSet { key, value, reply } => {
+                let result = settings
+                    .set(&key, value)
+                    .map(|()| events.send(CoreEvent::SettingsChanged { key: key.clone() }));
+                let _ = reply.send(result.map(|_| ()));
+            }
+            CoreCommand::Shutdown { reply } => {
+                let _ = reply.send(Ok(()));
+                if let Some(server) = relay.take() {
+                    server.stop();
+                }
+                if let Some(server) = overlay.take() {
+                    server.stop();
+                }
+                #[cfg(feature = "test-control")]
+                if let Some(server) = control.take() {
+                    server.stop();
+                }
+                #[cfg(not(feature = "test-control"))]
+                let _ = control;
+                break;
+            }
+        }
+    }
+    let _ = events.send(CoreEvent::Shutdown);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn handle_reports_real_service_status() {
+        let dir = settings::temp_profile("runtime-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let overlay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let handle = start(CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(port),
+            overlay_port: Some(overlay_port),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        })
+        .unwrap();
+        let status = handle.relay_status().await.unwrap();
+        assert!(status.running);
+        assert_eq!(status.port, port);
+        handle.settings_set("probe", json!(true)).await.unwrap();
+        assert_eq!(handle.settings_get("probe").await.unwrap(), json!(true));
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
