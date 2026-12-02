@@ -28,6 +28,31 @@ pub(crate) fn js_parse_int(text: &str) -> Option<f64> {
         .map(|value| value * sign)
 }
 
+/// `value + ""` for a parsed JSON value: how JS prints a number, a flag, null
+/// or an array element. An integer-valued number loses `.0` (`1.0` -> `"1"`),
+/// booleans and null become words, and an array joins its items with `,`.
+/// An object prints `[object Object]` in JS but stays JSON here; the relay
+/// report lists that difference.
+pub(crate) fn js_to_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => js_number(number),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(js_to_string).collect::<Vec<_>>().join(","),
+        other => other.to_string(),
+    }
+}
+
+fn js_number(number: &serde_json::Number) -> String {
+    if let Some(value) = number.as_f64() {
+        if value.fract() == 0.0 && value.abs() < 1e21 {
+            return format!("{value:.0}");
+        }
+    }
+    number.to_string()
+}
+
 /// Read a dotted key from nested JSON objects.
 pub(crate) fn lookup<'a>(data: &'a Value, key: &str) -> Option<&'a Value> {
     let mut current = data;
@@ -48,6 +73,18 @@ mod tests {
         assert_eq!(js_parse_int("-3x"), Some(-3.0));
         assert_eq!(js_parse_int("+2"), Some(2.0));
         assert_eq!(js_parse_int("abc"), None);
+    }
+
+    #[test]
+    fn to_string_follows_js_concatenation() {
+        assert_eq!(js_to_string(&json!(1.0)), "1");
+        assert_eq!(js_to_string(&json!([1, 2])), "1,2");
+        assert_eq!(js_to_string(&json!(true)), "true");
+        assert_eq!(js_to_string(&json!(false)), "false");
+        assert_eq!(js_to_string(&json!(null)), "null");
+        assert_eq!(js_to_string(&json!("room")), "room");
+        assert_eq!(js_to_string(&json!(["a", [1.0, null]])), "a,1,null");
+        assert_eq!(js_to_string(&json!(1.5)), "1.5");
     }
 
     #[test]

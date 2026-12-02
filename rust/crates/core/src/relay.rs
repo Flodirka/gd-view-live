@@ -6,7 +6,7 @@
 
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, RelayStatus};
-use crate::js::{js_parse_int, lookup};
+use crate::js::{js_parse_int, js_to_string, lookup};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -412,14 +412,10 @@ async fn on_connection(socket: TcpStream, id: u64, input: mpsc::UnboundedSender<
 fn parse_join(text: &str) -> Option<JoinInfo> {
     let value: Value = serde_json::from_str(text).ok()?;
     let room = value.get("join")?;
-    let name = match room {
-        Value::String(name) => name.clone(),
-        Value::Null => "null".into(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.to_string(),
-        other => other.to_string(),
-    };
+    // `msg.join + ""` at `desktop/main.js:7650`.
+    let name = js_to_string(room);
     // JS keeps an empty room falsy, so the next frame is another join attempt.
+    // This is the only rule on top of the shared JS string conversion.
     if name.is_empty() {
         return None;
     }
@@ -646,6 +642,23 @@ mod tests {
             .unwrap();
         let received = next_text(&mut receiver).await;
         assert_eq!(received.as_bytes(), raw.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn join_room_follows_js_string_conversion() {
+        assert_eq!(
+            parse_join(r#"{"join":1.0}"#).unwrap().room.as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            parse_join(r#"{"join":[1,2]}"#).unwrap().room.as_deref(),
+            Some("1,2")
+        );
+        assert_eq!(
+            parse_join(r#"{"join":true}"#).unwrap().room.as_deref(),
+            Some("true")
+        );
+        assert!(parse_join(r#"{"join":""}"#).is_none());
     }
 
     #[tokio::test]
