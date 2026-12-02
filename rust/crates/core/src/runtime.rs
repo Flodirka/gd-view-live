@@ -275,6 +275,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A port that is free right now for the test to bind.
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
     #[tokio::test]
     async fn explicit_overlay_port_wins_over_the_stored_port() {
         let dir = settings::temp_profile("runtime-overlay-port");
@@ -284,16 +293,8 @@ mod tests {
         store.set("localMediaLibrary.port", json!(31450)).unwrap();
         drop(store);
 
-        let relay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let overlay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let relay_port = free_port();
+        let overlay_port = free_port();
         assert_ne!(overlay_port, 31450);
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
@@ -317,16 +318,8 @@ mod tests {
     async fn nested_reset_emits_its_top_level_key() {
         let dir = settings::temp_profile("runtime-reset-key");
         let _ = std::fs::remove_dir_all(&dir);
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let overlay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
+        let overlay_port = free_port();
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
             relay_port: Some(port),
@@ -368,16 +361,9 @@ mod tests {
     #[tokio::test]
     async fn handle_reports_real_service_status() {
         let dir = settings::temp_profile("runtime-test");
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let overlay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let _ = std::fs::remove_dir_all(&dir);
+        let port = free_port();
+        let overlay_port = free_port();
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
             relay_port: Some(port),
