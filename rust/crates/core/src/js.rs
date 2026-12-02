@@ -41,15 +41,24 @@ pub(crate) fn js_parse_int(text: &str) -> Option<f64> {
 /// `value + ""` for a parsed JSON value: how JS prints a number, a flag, null
 /// or an array element. An integer-valued number loses `.0` (`1.0` -> `"1"`),
 /// booleans and null become words, and an array joins its items with `,`.
-/// An object prints `[object Object]` in JS but stays JSON here; the relay
-/// report lists that difference.
+/// An array item that is null prints nothing, at any depth, because JS
+/// `Array.prototype.join` turns a null or undefined item into an empty
+/// string. An object prints `[object Object]` in JS but stays JSON here; the
+/// relay report lists that difference.
 pub(crate) fn js_to_string(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
         Value::Bool(flag) => flag.to_string(),
         Value::Number(number) => js_number(number),
         Value::String(text) => text.clone(),
-        Value::Array(items) => items.iter().map(js_to_string).collect::<Vec<_>>().join(","),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => js_to_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
         other => other.to_string(),
     }
 }
@@ -57,6 +66,10 @@ pub(crate) fn js_to_string(value: &Value) -> String {
 fn js_number(number: &serde_json::Number) -> String {
     if let Some(value) = number.as_f64() {
         if value.fract() == 0.0 && value.abs() < 1e21 {
+            // `{value:.0}` keeps the sign of negative zero; JS prints `0`.
+            if value == 0.0 {
+                return "0".into();
+            }
             return format!("{value:.0}");
         }
     }
@@ -101,8 +114,20 @@ mod tests {
         assert_eq!(js_to_string(&json!(false)), "false");
         assert_eq!(js_to_string(&json!(null)), "null");
         assert_eq!(js_to_string(&json!("room")), "room");
-        assert_eq!(js_to_string(&json!(["a", [1.0, null]])), "a,1,null");
+        assert_eq!(js_to_string(&json!(["a", [1.0, null]])), "a,1,");
+        assert_eq!(js_to_string(&json!([null])), "");
         assert_eq!(js_to_string(&json!(1.5)), "1.5");
+    }
+
+    #[test]
+    fn to_string_prints_negative_zero_as_zero() {
+        // `parse_join` keeps the number form when it reads `join` from a frame.
+        let zero: Value = serde_json::from_str("{\"join\":-0.0}").unwrap();
+        let join = zero.get("join").unwrap();
+        assert!(join.is_f64(), "the fixture must keep -0.0 as a float");
+        assert_eq!(js_to_string(join), "0");
+        let integer_zero: Value = serde_json::from_str("{\"join\":-0}").unwrap();
+        assert_eq!(js_to_string(integer_zero.get("join").unwrap()), "0");
     }
 
     #[test]

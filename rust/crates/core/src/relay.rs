@@ -640,6 +640,9 @@ mod tests {
             Some("true")
         );
         assert!(parse_join(r#"{"join":""}"#).is_none());
+        // A null item inside an array joins as an empty string, so `[null]`
+        // is an empty room and the client stays unjoined, as in JS.
+        assert!(parse_join(r#"{"join":[null]}"#).is_none());
     }
 
     #[tokio::test]
