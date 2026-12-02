@@ -46,6 +46,47 @@ fn log_tail(path: &Path) -> String {
 /// The fixed capture sender tab id the test control presents to the hub.
 pub const FAKE_TAB_ID: i64 = 71;
 
+/// The two black-box ports every fixture target exposes. The Electron target
+/// implements it through CDP, the Rust target through the test-control
+/// WebSocket. `fixture::run` uses only these methods.
+pub trait FixtureTarget {
+    fn room(&self) -> String;
+    fn relay_port(&self) -> u16;
+    fn apply_setting(&mut self, key: &str, value: &Value) -> Result<(), String>;
+    fn inject_capture(&mut self, payload: &Value) -> Result<Value, String>;
+    fn command(&mut self, request: &Value) -> Result<Value, String>;
+    fn take_send_log(&mut self) -> Result<Vec<Value>, String>;
+    fn reset_settings(&mut self, keys: &[String]) -> Result<(), String>;
+    fn state(&mut self) -> Result<Value, String>;
+}
+
+impl FixtureTarget for ElectronTarget {
+    fn room(&self) -> String {
+        self.room.clone()
+    }
+    fn relay_port(&self) -> u16 {
+        self.relay_port
+    }
+    fn apply_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        ElectronTarget::apply_setting(self, key, value)
+    }
+    fn inject_capture(&mut self, payload: &Value) -> Result<Value, String> {
+        ElectronTarget::inject_capture(self, payload)
+    }
+    fn command(&mut self, request: &Value) -> Result<Value, String> {
+        ElectronTarget::command(self, request)
+    }
+    fn take_send_log(&mut self) -> Result<Vec<Value>, String> {
+        ElectronTarget::take_send_log(self)
+    }
+    fn reset_settings(&mut self, keys: &[String]) -> Result<(), String> {
+        ElectronTarget::reset_settings(self, keys)
+    }
+    fn state(&mut self) -> Result<Value, String> {
+        ElectronTarget::state(self)
+    }
+}
+
 impl ElectronTarget {
     /// Launch the app and attach. `app_dir` is the Electron project root
     /// (the directory with package.json); `electron_exe` defaults to

@@ -14,6 +14,7 @@
 mod cdp;
 mod fixture;
 mod relay;
+mod rust_target;
 mod schema;
 mod target;
 
@@ -31,7 +32,9 @@ struct Args {
     target: Option<String>,
     app: Option<PathBuf>,
     electron: Option<PathBuf>,
+    core: Option<PathBuf>,
     cdp_port: u16,
+    test_control_port: Option<u16>,
     relay_port: u16,
     schema_dir: PathBuf,
     fixtures_dir: PathBuf,
@@ -47,7 +50,9 @@ fn parse_args() -> Result<Args, String> {
         target: None,
         app: None,
         electron: None,
+        core: None,
         cdp_port: DEFAULT_CDP_PORT,
+        test_control_port: None,
         relay_port: DEFAULT_RELAY_PORT,
         schema_dir: PathBuf::from(DEFAULT_SCHEMA_DIR),
         fixtures_dir: PathBuf::from(DEFAULT_FIXTURES_DIR),
@@ -62,6 +67,14 @@ fn parse_args() -> Result<Args, String> {
             "--target" => parsed.target = Some(take("--target")?),
             "--app" => parsed.app = Some(PathBuf::from(take("--app")?)),
             "--electron" => parsed.electron = Some(PathBuf::from(take("--electron")?)),
+            "--core" => parsed.core = Some(PathBuf::from(take("--core")?)),
+            "--test-control-port" => {
+                parsed.test_control_port = Some(
+                    take("--test-control-port")?
+                        .parse()
+                        .map_err(|e| format!("--test-control-port: {e}"))?,
+                )
+            }
             "--cdp-port" => {
                 parsed.cdp_port = take("--cdp-port")?
                     .parse()
@@ -83,7 +96,7 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn usage() -> String {
-    "usage: gdv-fixtures <validate|run|record> [--target electron|rust] --app <dir>\n       [--electron <exe>] [--cdp-port N] [--relay-port N] [--schema-dir <dir>]\n       [--fixtures <dir>] [--filter <name>] [--keep-profile]"
+    "usage: gdv-fixtures <validate|run|record> [--target electron|rust] --app <dir>\n       [--electron <exe>] [--core <exe>] [--cdp-port N] [--test-control-port N]\n       [--relay-port N] [--schema-dir <dir>] [--fixtures <dir>] [--filter <name>]\n       [--keep-profile]"
         .to_string()
 }
 
@@ -187,16 +200,7 @@ fn run_suite(args: &Args, recording: bool) -> i32 {
 
     match args.target.as_deref() {
         Some("electron") => run_electron_suite(args, fixtures, recording),
-        Some("rust") => {
-            // Out of scope for T146: the Rust core arrives with T147.
-            for fx in &fixtures {
-                target::println_now(&format!("FAIL {} (target not implemented)", fx.name));
-            }
-            target::println_now(
-                "rust target is a stub: every fixture fails with 'target not implemented'",
-            );
-            1
-        }
+        Some("rust") => run_rust_suite(args, fixtures, recording),
         other => {
             eprintln!(
                 "--target must be 'electron' or 'rust', got '{}'\n{}",
@@ -265,7 +269,7 @@ fn run_electron_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recordin
     let mut passed = 0usize;
     let mut failed = 0usize;
     for fx in fixtures.iter_mut() {
-        let result = match fixture::run_electron(fx, &mut target_app, recording) {
+        let result = match fixture::run(fx, &mut target_app, recording) {
             Ok(result) => result,
             Err(error) => {
                 target::println_now(&format!("FAIL {} (runner error: {error})", fx.name));
@@ -304,6 +308,100 @@ fn run_electron_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recordin
     }
     let cleanup = target_app.cleanup(args.keep_profile);
     if let Err(error) = cleanup {
+        eprintln!("cleanup: {error}");
+    }
+    if failed == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+fn run_rust_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recording: bool) -> i32 {
+    use crate::target::FixtureTarget;
+    let started = Instant::now();
+    let core = match rust_target::locate_core(args.core.as_deref()) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let app_dir = match &args.app {
+        Some(dir) => dir.clone(),
+        None => PathBuf::from("app"),
+    };
+    let control_port = args.test_control_port.unwrap_or(args.cdp_port);
+    target::println_now(&format!(
+        "launching gdv-core (rust target): {} cdp-port={} relay-port={}",
+        core.display(),
+        control_port,
+        args.relay_port
+    ));
+    let mut target_app = match rust_target::RustTarget::launch(
+        &core,
+        &app_dir,
+        args.relay_port,
+        control_port,
+        args.keep_profile,
+    ) {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let state = match target_app.state() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("{error}");
+            let _ = target_app.cleanup(args.keep_profile);
+            return 1;
+        }
+    };
+    let room = target_app.room.clone();
+    target::println_now(&format!(
+        "core ready: room={room} state={state} profile={}",
+        target_app.profile_dir.display()
+    ));
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for fx in fixtures.iter_mut() {
+        let result = match fixture::run(fx, &mut target_app, recording) {
+            Ok(result) => result,
+            Err(error) => {
+                target::println_now(&format!("FAIL {} (runner error: {error})", fx.name));
+                failed += 1;
+                continue;
+            }
+        };
+        fixture::print_result(&fx.name, &result);
+        if result.passed {
+            passed += 1;
+        } else {
+            failed += 1;
+        }
+        if recording && result.passed {
+            if let Err(error) = fixture::write_fixture(fx) {
+                target::println_now(&format!(
+                    "record: could not write {}: {error}",
+                    fx.path.display()
+                ));
+            }
+        }
+    }
+
+    let elapsed = started.elapsed();
+    let verdict = if failed == 0 { "OK" } else { "FAILURES" };
+    target::println_now(&format!(
+        "summary: {}/{} fixtures pass ({}), suite took {:.1}s",
+        passed,
+        passed + failed,
+        verdict,
+        elapsed.as_secs_f64()
+    ));
+    if let Err(error) = target_app.cleanup(args.keep_profile) {
         eprintln!("cleanup: {error}");
     }
     if failed == 0 {

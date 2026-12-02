@@ -6,7 +6,7 @@
 //! listed but do not fail; `ignore` JSON-pointer paths are not compared.
 
 use crate::relay::{FrameRecord, Listener, ListenerSpec};
-use crate::target::{println_now, ElectronTarget};
+use crate::target::{println_now, FixtureTarget};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -451,15 +451,15 @@ fn frame_value(record: &FrameRecord) -> Value {
         .unwrap_or_else(|| Value::String(record.text.clone()))
 }
 
-/// Run one fixture against the Electron target.
-pub fn run_electron(
+/// Run one fixture against a target through the two black-box ports.
+pub fn run(
     fixture: &mut Fixture,
-    target: &mut ElectronTarget,
+    target: &mut dyn FixtureTarget,
     recording: bool,
 ) -> Result<RunResult, String> {
     let start = Instant::now();
     let mut details = Vec::new();
-    let room = target.room.clone();
+    let room = target.room();
     let room2 = format!("{room}-fx2");
 
     // Apply fixture settings through the real command route.
@@ -474,7 +474,7 @@ pub fn run_electron(
         resolve_placeholders(&mut resolved, &room, &room2);
         let spec: ListenerSpec =
             serde_json::from_value(resolved).map_err(|e| fail("restore spec", e))?;
-        let listener = match Listener::connect(target.relay_port, spec) {
+        let listener = match Listener::connect(target.relay_port(), spec) {
             Ok(listener) => listener,
             Err(e) => {
                 let _ = reset(fixture, target);
@@ -817,7 +817,7 @@ pub fn run_electron(
 }
 
 /// Restore fixture-set settings from the startup snapshot.
-fn reset(fixture: &Fixture, target: &mut ElectronTarget) -> Result<(), String> {
+fn reset(fixture: &Fixture, target: &mut dyn FixtureTarget) -> Result<(), String> {
     let keys: Vec<String> = fixture.settings.keys().cloned().collect();
     target.reset_settings(&keys)
 }
