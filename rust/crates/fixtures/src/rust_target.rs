@@ -2,7 +2,7 @@
 //! temporary profile and drives it through the T146 test-control WebSocket.
 //! The relay side is the same real WebSocket client as the Electron target.
 
-use crate::target::{println_now, FixtureTarget};
+use crate::target::{log_tail, println_now, FixtureTarget};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::net::{TcpListener, TcpStream};
@@ -35,14 +35,39 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn wait_for_port(port: u16, label: &str, timeout: Duration) -> Result<(), String> {
+fn wait_for_port(
+    port: u16,
+    label: &str,
+    timeout: Duration,
+    child: &mut Child,
+    stderr_path: &Path,
+) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status
+                    .code()
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "unknown".into());
+                return Err(format!(
+                    "{label}: core exited with exit code {code}; stderr log: {}; tail: {}",
+                    stderr_path.display(),
+                    log_tail(stderr_path)
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(format!("{label}: try_wait failed: {error}")),
+        }
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return Ok(());
         }
         if Instant::now() > deadline {
-            return Err(format!("{label} port {port} never listened"));
+            return Err(format!(
+                "{label} port {port} never listened; stderr log: {}; tail: {}",
+                stderr_path.display(),
+                log_tail(stderr_path)
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -55,8 +80,9 @@ fn workspace_root() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("../.."))
 }
 
-/// Locate the test-control binary. An explicit `--core` wins; otherwise a
-/// previously built binary is reused, and a missing one is built once.
+/// Locate the test-control binary. An explicit `--core` or `GDV_CORE_EXE`
+/// wins; otherwise the runner always builds the current source with the
+/// `test-control` feature, so a plain debug build cannot be reused.
 pub fn locate_core(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         if !path.is_file() {
@@ -76,9 +102,6 @@ pub fn locate_core(explicit: Option<&Path>) -> Result<PathBuf, String> {
     } else {
         root.join("target/debug/gdv-core")
     };
-    if binary.is_file() {
-        return Ok(binary);
-    }
     println_now("building gdv-core with test-control feature...");
     let status = Command::new("cargo")
         .args(["build", "-p", "gdv-core", "--features", "test-control"])
@@ -182,11 +205,24 @@ impl RustTarget {
             control_port,
             room: String::new(),
         };
-        if let Err(error) = wait_for_port(control_port, "test control", Duration::from_secs(60)) {
+        let stderr_path = target.profile_dir.join("fixtures-stderr.log");
+        if let Err(error) = wait_for_port(
+            control_port,
+            "test control",
+            Duration::from_secs(60),
+            &mut target.child,
+            &stderr_path,
+        ) {
             let _ = target.cleanup(keep_profile);
             return Err(error);
         }
-        if let Err(error) = wait_for_port(relay_port, "relay", Duration::from_secs(60)) {
+        if let Err(error) = wait_for_port(
+            relay_port,
+            "relay",
+            Duration::from_secs(60),
+            &mut target.child,
+            &stderr_path,
+        ) {
             let _ = target.cleanup(keep_profile);
             return Err(error);
         }

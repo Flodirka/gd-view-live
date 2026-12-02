@@ -36,7 +36,7 @@ fn fail<E: std::fmt::Display>(context: &str, error: E) -> String {
 }
 
 /// Last lines of a child log, for a launch failure report.
-fn log_tail(path: &Path) -> String {
+pub(crate) fn log_tail(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(20);
