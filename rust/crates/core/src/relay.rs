@@ -100,11 +100,24 @@ impl Channel {
             (Self::Num(a), Self::Num(b)) => a == b,
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::Num(a), Self::Str(b)) | (Self::Str(b), Self::Num(a)) => {
-                b.parse::<f64>().map(|number| number == *a).unwrap_or(false)
+                // Loose `==` applies ToNumber, which trims JS white space:
+                // `4 == " 4 "` is true (`desktop/main.js:7700`).
+                b.trim_matches(JS_SPACE)
+                    .parse::<f64>()
+                    .map(|number| number == *a)
+                    .unwrap_or(false)
             }
         }
     }
 }
+
+/// The WhiteSpace and LineTerminator set that JS trims in `ToNumber`.
+const JS_SPACE: &[char] = &[
+    '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{00A0}', '\u{1680}',
+    '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}',
+    '\u{2008}', '\u{2009}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}', '\u{3000}',
+    '\u{FEFF}',
+];
 
 /// JavaScript truthiness of `msg.out || out` (`desktop/main.js:7688`).
 fn truthy(value: &Value) -> bool {
@@ -562,6 +575,16 @@ mod tests {
             3100
         );
         assert_eq!(resolve_port(&serde_json::json!({}), Some(13003)), 13003);
+    }
+
+    #[test]
+    fn loose_channel_equality_trims_js_space() {
+        let four = Channel::Num(4.0);
+        assert!(four.same(&Channel::Str(" 4 ".into())));
+        assert!(four.same(&Channel::Str("\t4\n".into())));
+        assert!(four.same(&Channel::Str("\u{00A0}4\u{3000}".into())));
+        assert!(!four.same(&Channel::Str(" 5 ".into())));
+        assert!(!four.same(&Channel::Str(" 4x".into())));
     }
 
     #[tokio::test]
