@@ -16,7 +16,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use rand::RngCore;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -28,6 +28,7 @@ pub const DEFAULT_PORT: u16 = 3001;
 pub const DEFAULT_HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const TOKEN_BYTES: usize = 32;
 const TOKEN_KEY: &str = "localMediaLibrary.token";
+const PORT_KEY: &str = "localMediaLibrary.port";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayConfig {
@@ -71,6 +72,46 @@ impl Default for OverlayConfig {
             root: Self::default_root(),
         }
     }
+}
+
+/// `normalizePort` in `electron-local-media-server.js:61-64`: parse a leading
+/// decimal integer, keep it only in 1024..=65535, otherwise use 3001.
+pub fn normalize_port(value: &Value) -> u16 {
+    let parsed = match value {
+        Value::Number(number) => number.as_f64().map(f64::trunc),
+        Value::String(text) => parse_leading_int(text),
+        _ => None,
+    };
+    match parsed {
+        Some(port) if port >= 1024.0 && port <= 65535.0 => port as u16,
+        _ => DEFAULT_PORT,
+    }
+}
+
+fn parse_leading_int(text: &str) -> Option<f64> {
+    let text = text.trim_start();
+    let (sign, digits) = match text.as_bytes().first() {
+        Some(b'+') => (1.0, &text[1..]),
+        Some(b'-') => (-1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    let length = digits
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if length == 0 {
+        return None;
+    }
+    digits[..length]
+        .parse::<f64>()
+        .ok()
+        .map(|value| value * sign)
+}
+
+/// Stored port from `localMediaLibrary.port`. Environment and CLI ports are
+/// resolved before this and are not passed to this function.
+pub fn port_from_settings(settings: &SettingsStore) -> u16 {
+    normalize_port(&settings.get(PORT_KEY))
 }
 
 struct Shared {
@@ -438,6 +479,25 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         (status, body)
+    }
+
+    #[test]
+    fn stored_overlay_port_is_normalized() {
+        let dir = crate::settings::temp_profile("overlay-port");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = SettingsStore::open(&dir).unwrap();
+        assert_eq!(port_from_settings(&settings), DEFAULT_PORT);
+
+        settings.set(PORT_KEY, json!("3045abc")).unwrap();
+        assert_eq!(port_from_settings(&settings), 3045);
+        settings.set(PORT_KEY, json!(999)).unwrap();
+        assert_eq!(port_from_settings(&settings), DEFAULT_PORT);
+        settings.set(PORT_KEY, json!(3055.9)).unwrap();
+        assert_eq!(port_from_settings(&settings), 3055);
+        settings.set(PORT_KEY, json!("not a port")).unwrap();
+        assert_eq!(port_from_settings(&settings), DEFAULT_PORT);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

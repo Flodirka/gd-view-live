@@ -122,9 +122,11 @@ async fn run(
     if let Some(root) = config.overlay_root {
         overlay_config.root = root;
     }
-    if let Some(port) = config.overlay_port {
-        overlay_config.port = port;
-    }
+    // Explicit environment or CLI port wins; otherwise the stored
+    // localMediaLibrary.port survives profile import (4b).
+    overlay_config.port = config
+        .overlay_port
+        .unwrap_or_else(|| overlay::port_from_settings(&settings));
     let mut overlay: Option<OverlayHandle> =
         match overlay::start(&overlay_config, &settings, events.clone()).await {
             Ok(server) => Some(server),
@@ -234,6 +236,40 @@ async fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn explicit_overlay_port_wins_over_the_stored_port() {
+        let dir = settings::temp_profile("runtime-overlay-port");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::open(&dir).unwrap();
+        store.set("localMediaLibrary.port", json!(31450)).unwrap();
+        drop(store);
+
+        let relay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let overlay_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert_ne!(overlay_port, 31450);
+        let handle = start(CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(relay_port),
+            overlay_port: Some(overlay_port),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        })
+        .unwrap();
+        let status = handle.overlay_status().await.unwrap();
+        assert_eq!(status.port, overlay_port);
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn handle_reports_real_service_status() {
