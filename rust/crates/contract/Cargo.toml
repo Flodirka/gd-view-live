@@ -1,0 +1,9 @@
+[package]
+name = "gdv-contract"
+version.workspace = true
+edition.workspace = true
+description = "Message, command and event types for the GD View Live boundary contract (docs/CONTRACT.md)."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,49 @@
+{
+  "covers": [
+    "B3:saveSetting:textsetting"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "save-setting-text",
+  "steps": [
+    {
+      "command": {
+        "cmd": "saveSetting",
+        "setting": "gdvfixturetext",
+        "type": "textsetting",
+        "value": "sample"
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "saved": true,
+          "state": true
+        }
+      }
+    },
+    {
+      "command": {
+        "getSettings": true
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "settings": {
+            "gdvfixturetext": {
+              "textsetting": "sample"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

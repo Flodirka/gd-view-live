@@ -1,0 +1,48 @@
+{
+  "covers": [
+    "B2:capture-message",
+    "B1:message"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-chat-plain",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "hello",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "hello",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {}
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

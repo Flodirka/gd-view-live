@@ -1,0 +1,83 @@
+{
+  "covers": [
+    "B2:capture-events"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "youtube-events",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatname": "viewer_two",
+        "event": "sponsorship",
+        "hasDonation": "$2.00",
+        "type": "youtube"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatname": "viewer_two",
+          "event": "sponsorship",
+          "hasDonation": "$2.00",
+          "tid": 71,
+          "type": "youtube"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatname": "viewer_two",
+        "event": "milestone",
+        "meta": 12,
+        "type": "youtube"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatname": "viewer_two",
+          "event": "milestone",
+          "meta": 12,
+          "tid": 71,
+          "type": "youtube"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatname": "viewer_two",
+        "event": "giftpurchase",
+        "giftName": "gift",
+        "jewelsAmount": 10,
+        "type": "youtube"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatname": "viewer_two",
+          "event": "giftpurchase",
+          "giftName": "gift",
+          "jewelsAmount": 10,
+          "tid": 71,
+          "type": "youtube"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000,
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ]
+}

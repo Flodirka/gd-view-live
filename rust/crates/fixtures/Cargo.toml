@@ -1,0 +1,16 @@
+[package]
+name = "gdv-fixtures"
+version.workspace = true
+edition.workspace = true
+description = "Fixture runner for the GD View Live boundary contract: plays contract/fixtures against a target engine."
+
+[dependencies]
+gdv-contract = { path = "../contract" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jsonschema = { version = "0.30", default-features = false, features = ["resolve-file"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+
+[[bin]]
+name = "gdv-fixtures"
+path = "src/main.rs"

@@ -1,0 +1,36 @@
+{
+  "covers": [
+    "B1:relay-viewers-update"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "viewer-update",
+  "steps": [
+    {
+      "inject_capture": {
+        "event": "viewer_update",
+        "meta": 12,
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "event": "viewer_updates",
+          "meta": {
+            "twitch": 12
+          }
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

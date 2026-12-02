@@ -1,0 +1,38 @@
+{
+  "covers": [
+    "B1:join-by-path"
+  ],
+  "listeners": [
+    {
+      "id": "path",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    },
+    {
+      "id": "sender",
+      "join": "$room",
+      "out": 4
+    }
+  ],
+  "name": "join-by-path",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "probe": "path-join"
+        },
+        "listener": "sender"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "path-join"
+        },
+        "listener": "path"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

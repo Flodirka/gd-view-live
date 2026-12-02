@@ -1,0 +1,30 @@
+{
+  "covers": [
+    "B1:join-by-frame"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "join-by-frame",
+  "steps": [
+    {
+      "command": {
+        "getSettings": true
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "state": true,
+          "streamID": "$room"
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

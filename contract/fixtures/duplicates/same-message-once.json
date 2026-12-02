@@ -1,0 +1,62 @@
+{
+  "covers": [
+    "B2:duplicate-window"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "same-message-once",
+  "settings": {
+    "noduplicates": true
+  },
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "same text",
+        "chatname": "viewer_two",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "same text",
+        "chatname": "viewer_two",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "sleep": 300
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "same text",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 900
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

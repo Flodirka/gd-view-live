@@ -1,0 +1,37 @@
+{
+  "covers": [
+    "B1:room-isolation"
+  ],
+  "listeners": [
+    {
+      "id": "one",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    },
+    {
+      "id": "two",
+      "in": 4,
+      "join": "$room2",
+      "out": 3
+    }
+  ],
+  "name": "room-isolation",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "probe": "isolated"
+        },
+        "listener": "one"
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "two",
+        "wait_ms": 900
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

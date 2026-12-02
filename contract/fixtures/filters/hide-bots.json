@@ -1,0 +1,60 @@
+{
+  "covers": [
+    "B2:filter-bots"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "hide-bots",
+  "settings": {
+    "gdvhidebots": true
+  },
+  "steps": [
+    {
+      "inject_capture": {
+        "bot": true,
+        "chatmessage": "bot text",
+        "chatname": "gdv_bot",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "human text",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "human text",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 900
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

@@ -1,0 +1,34 @@
+{
+  "covers": [
+    "B1:featured-clear"
+  ],
+  "listeners": [
+    {
+      "id": "sender",
+      "in": 99,
+      "join": "$room",
+      "out": 2
+    },
+    {
+      "id": "featured",
+      "in": 2,
+      "join": "$room"
+    }
+  ],
+  "name": "false-clears",
+  "steps": [
+    {
+      "send_text": {
+        "listener": "sender",
+        "text": "false"
+      }
+    },
+    {
+      "expect": {
+        "frame": false,
+        "listener": "featured"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

@@ -1,0 +1,35 @@
+{
+  "covers": [
+    "B3:fakemsg"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "fake-msg",
+  "steps": [
+    {
+      "command": {
+        "cmd": "fakemsg",
+        "value": {
+          "chatmessage": "fake alert",
+          "chatname": "viewer_one",
+          "textonly": true,
+          "type": "twitch"
+        }
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "state": true
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

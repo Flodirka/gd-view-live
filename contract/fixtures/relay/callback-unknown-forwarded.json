@@ -1,0 +1,45 @@
+{
+  "covers": [
+    "B1:callback-unknown-fallback"
+  ],
+  "listeners": [
+    {
+      "id": "sender",
+      "join": "$room",
+      "out": 1
+    },
+    {
+      "id": "receiver",
+      "in": 1,
+      "join": "$room"
+    }
+  ],
+  "name": "callback-unknown-forwarded",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "callback": {
+            "get": "fixture-unknown-get",
+            "result": "ok"
+          },
+          "probe": "callback-fallback"
+        },
+        "listener": "sender"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "callback": {
+            "get": "fixture-unknown-get",
+            "result": "ok"
+          },
+          "probe": "callback-fallback"
+        },
+        "listener": "receiver"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

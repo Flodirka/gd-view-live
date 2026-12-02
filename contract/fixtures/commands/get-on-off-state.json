@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "B3:getOnOffState"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "get-on-off-state",
+  "steps": [
+    {
+      "command": {
+        "cmd": "getOnOffState"
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "state": true
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

@@ -1,0 +1,48 @@
+{
+  "covers": [
+    "B2:capture-badges"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-chat-badges",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatbadges": [
+          "<img class=\"badge\">"
+        ],
+        "chatmessage": "badge hi",
+        "chatname": "viewer_two",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatbadges": [
+            "<img class=\"badge\">"
+          ],
+          "chatmessage": "badge hi",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

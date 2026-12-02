@@ -1,0 +1,59 @@
+{
+  "covers": [
+    "B2:filter-muted-users"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "muted-users",
+  "settings": {
+    "gdvmutedusers": "viewer_blocked"
+  },
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "muted text",
+        "chatname": "viewer_blocked",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "open text",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "open text",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 900
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

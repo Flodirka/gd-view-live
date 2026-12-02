@@ -1,0 +1,30 @@
+{
+  "covers": [
+    "B3:getSettings"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "get-settings",
+  "steps": [
+    {
+      "command": {
+        "cmd": "getSettings"
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "state": true,
+          "streamID": "$room"
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

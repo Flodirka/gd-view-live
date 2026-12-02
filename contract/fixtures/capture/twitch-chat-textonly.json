@@ -1,0 +1,42 @@
+{
+  "covers": [
+    "B2:capture-textonly"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-chat-textonly",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "<b>literal</b>",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "<b>literal</b>",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

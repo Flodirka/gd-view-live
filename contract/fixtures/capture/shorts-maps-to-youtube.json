@@ -1,0 +1,42 @@
+{
+  "covers": [
+    "B2:capture-shorts"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "shorts-maps-to-youtube",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "short chat",
+        "chatname": "viewer_two",
+        "textonly": true,
+        "type": "youtubeshorts"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "short chat",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "youtubeshorts"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

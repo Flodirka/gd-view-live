@@ -1,0 +1,32 @@
+{
+  "covers": [
+    "B3:setOnOffState"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "set-on-off-state",
+  "steps": [
+    {
+      "command": {
+        "cmd": "setOnOffState",
+        "data": {
+          "value": true
+        }
+      }
+    },
+    {
+      "expect_response": {
+        "frame": {
+          "state": true
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

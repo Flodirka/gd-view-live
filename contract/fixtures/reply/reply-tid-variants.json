@@ -1,0 +1,71 @@
+{
+  "covers": [
+    "B1:relay-reply-tid"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "reply-tid-variants",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "tid number",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_send": {
+        "frame": {
+          "response": "tid number"
+        }
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "tid string",
+          "tid": "all"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_send": {
+        "frame": {
+          "response": "tid string"
+        }
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "tid array",
+          "tid": [
+            71,
+            72
+          ]
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_send": {
+        "frame": {
+          "response": "tid array"
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

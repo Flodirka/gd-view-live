@@ -1,0 +1,43 @@
+{
+  "covers": [
+    "B2:id-preserved"
+  ],
+  "ignore": [
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "keeps-capture-id",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "mine",
+        "chatname": "viewer_one",
+        "id": 4242,
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "mine",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "id": 4242,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

@@ -1,0 +1,42 @@
+{
+  "covers": [
+    "B1:featured-message"
+  ],
+  "listeners": [
+    {
+      "id": "sender",
+      "in": 99,
+      "join": "$room",
+      "out": 2
+    },
+    {
+      "id": "featured",
+      "in": 2,
+      "join": "$room"
+    }
+  ],
+  "name": "raw-payload",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "chatmessage": "featured",
+          "chatname": "viewer_one",
+          "type": "twitch"
+        },
+        "listener": "sender"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "featured",
+          "chatname": "viewer_one",
+          "type": "twitch"
+        },
+        "listener": "featured"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

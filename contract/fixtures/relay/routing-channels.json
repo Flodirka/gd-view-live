@@ -1,0 +1,145 @@
+{
+  "covers": [
+    "B1:routing-1",
+    "B1:routing-2",
+    "B1:routing-3",
+    "B1:routing-4",
+    "B1:routing-99"
+  ],
+  "listeners": [
+    {
+      "id": "s1",
+      "join": "$room",
+      "out": 1
+    },
+    {
+      "id": "r1",
+      "in": 1,
+      "join": "$room"
+    },
+    {
+      "id": "s2",
+      "join": "$room",
+      "out": 2
+    },
+    {
+      "id": "r2",
+      "in": 2,
+      "join": "$room"
+    },
+    {
+      "id": "s3",
+      "join": "$room",
+      "out": 3
+    },
+    {
+      "id": "r3",
+      "in": 3,
+      "join": "$room"
+    },
+    {
+      "id": "s4",
+      "join": "$room",
+      "out": 4
+    },
+    {
+      "id": "r4",
+      "in": 4,
+      "join": "$room"
+    },
+    {
+      "id": "s99",
+      "join": "$room",
+      "out": 99
+    },
+    {
+      "id": "r99",
+      "in": 99,
+      "join": "$room"
+    }
+  ],
+  "name": "routing-channels",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "probe": "ch1"
+        },
+        "listener": "s1"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "ch1"
+        },
+        "listener": "r1"
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "probe": "ch2"
+        },
+        "listener": "s2"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "ch2"
+        },
+        "listener": "r2"
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "probe": "ch3"
+        },
+        "listener": "s3"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "ch3"
+        },
+        "listener": "r3"
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "probe": "ch4"
+        },
+        "listener": "s4"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "ch4"
+        },
+        "listener": "r4"
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "probe": "ch99"
+        },
+        "listener": "s99"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "ch99"
+        },
+        "listener": "r99"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

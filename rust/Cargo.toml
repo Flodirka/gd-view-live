@@ -1,0 +1,13 @@
+# T146 workspace: contract types and the fixture runner only.
+# The core, adapters and app crates join in T147+ (docs/tasks/T147-rust-core-skeleton.md).
+[workspace]
+resolver = "2"
+members = ["crates/contract", "crates/fixtures"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

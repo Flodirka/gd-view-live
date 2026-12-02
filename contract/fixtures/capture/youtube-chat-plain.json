@@ -1,0 +1,42 @@
+{
+  "covers": [
+    "B2:capture-message"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "youtube-chat-plain",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "nice stream",
+        "chatname": "viewer_two",
+        "textonly": true,
+        "type": "youtube"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "nice stream",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "youtube"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

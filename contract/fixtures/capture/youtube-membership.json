@@ -1,0 +1,46 @@
+{
+  "covers": [
+    "B2:capture-membership"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "youtube-membership",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "joined",
+        "chatname": "viewer_two",
+        "event": "member",
+        "membership": "member",
+        "textonly": true,
+        "type": "youtube"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "joined",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "event": "member",
+          "membership": "member",
+          "textonly": true,
+          "tid": 71,
+          "type": "youtube"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

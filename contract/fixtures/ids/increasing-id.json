@@ -1,0 +1,39 @@
+{
+  "covers": [
+    "B2:id-allocation"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "increasing-id",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "first",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "second",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect_increasing_id": {
+        "count": 2,
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

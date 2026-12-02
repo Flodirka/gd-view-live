@@ -1,0 +1,36 @@
+{
+  "covers": [
+    "B1:relay-bot",
+    "B7:send-route-bot"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "bot-flag-on-send",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "bot": true,
+          "response": "bot reply",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_send": {
+        "frame": {
+          "bot": true,
+          "response": "bot reply"
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

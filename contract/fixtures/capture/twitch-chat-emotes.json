@@ -1,0 +1,42 @@
+{
+  "covers": [
+    "B2:capture-html"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-chat-emotes",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "hi <img src=\"emote.png\">",
+        "chatname": "viewer_one",
+        "textonly": false,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "hi <img>",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "textonly": false,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

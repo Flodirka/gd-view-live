@@ -1,0 +1,35 @@
+{
+  "covers": [
+    "B1:no-in-client"
+  ],
+  "listeners": [
+    {
+      "id": "sender",
+      "join": "$room"
+    },
+    {
+      "id": "receiver",
+      "join": "$room"
+    }
+  ],
+  "name": "no-in-client",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "probe": "no-in"
+        },
+        "listener": "sender"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "probe": "no-in"
+        },
+        "listener": "receiver"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

@@ -1,0 +1,46 @@
+{
+  "covers": [
+    "B2:capture-donation"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "youtube-superchat",
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "great",
+        "chatname": "viewer_two",
+        "event": "superchat",
+        "hasDonation": "$5.00",
+        "textonly": true,
+        "type": "youtube"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "great",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "event": "superchat",
+          "hasDonation": "$5.00",
+          "textonly": true,
+          "tid": 71,
+          "type": "youtube"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

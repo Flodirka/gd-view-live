@@ -1,0 +1,35 @@
+{
+  "covers": [
+    "B1:relay-reply",
+    "B7:send-route"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "dock-reply-route",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "reply one",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_send": {
+        "frame": {
+          "response": "reply one"
+        }
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

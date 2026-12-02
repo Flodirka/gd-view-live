@@ -1,0 +1,59 @@
+{
+  "covers": [
+    "B2:filter-blocked-words"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "blocked-words",
+  "settings": {
+    "gdvblockedwords": "badword"
+  },
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "badword here",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "allowed here",
+        "chatname": "viewer_one",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "allowed here",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 900
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

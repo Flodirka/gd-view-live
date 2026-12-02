@@ -1,0 +1,42 @@
+{
+  "covers": [
+    "B1:relay-viewers-update"
+  ],
+  "listeners": [
+    {
+      "id": "feed",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    },
+    {
+      "id": "source",
+      "join": "$room",
+      "out": 4
+    }
+  ],
+  "name": "viewer-update-frame",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "event": "viewer_update",
+          "meta": 12,
+          "type": "twitch"
+        },
+        "listener": "source"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "event": "viewer_update",
+          "meta": 12,
+          "type": "twitch"
+        },
+        "listener": "feed"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

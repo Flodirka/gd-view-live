@@ -1,0 +1,168 @@
+{
+  "covers": [
+    "B2:capture-events"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-events",
+  "settings": {
+    "excludeAlertsDock": false
+  },
+  "steps": [
+    {
+      "inject_capture": {
+        "chatmessage": "follows viewer_one",
+        "chatname": "viewer_one",
+        "event": "follower_update",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "follows viewer_one",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "event": "follower_update",
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "subscribes viewer_two",
+        "chatname": "viewer_two",
+        "event": "subscriber_update",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "subscribes viewer_two",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "event": "subscriber_update",
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "resubs viewer_one",
+        "chatname": "viewer_one",
+        "event": "resub",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "resubs viewer_one",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "event": "resub",
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "raids viewer_two",
+        "chatname": "viewer_two",
+        "event": "raid",
+        "meta": 3,
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "raids viewer_two",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "event": "raid",
+          "meta": 3,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "cheers viewer_one",
+        "chatname": "viewer_one",
+        "event": "cheer",
+        "hasDonation": "100",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "cheers viewer_one",
+          "chatname": "viewer_one",
+          "containsBadWords": false,
+          "event": "cheer",
+          "hasDonation": "100",
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "gifts subs",
+        "chatname": "viewer_two",
+        "event": "subscription_gift",
+        "meta": 5,
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "gifts subs",
+          "chatname": "viewer_two",
+          "containsBadWords": false,
+          "event": "subscription_gift",
+          "meta": 5,
+          "textonly": true,
+          "tid": 71,
+          "type": "twitch"
+        },
+        "listener": "window"
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}
