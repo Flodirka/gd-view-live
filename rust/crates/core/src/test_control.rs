@@ -5,7 +5,7 @@
 //! Methods: `reset`, `inject_capture`, `command`, `state`, `send_log`.
 
 use crate::error::{CoreError, CoreErrorCode};
-use crate::handle::CoreEvent;
+use crate::handle::{CoreEvent, CoreHandle};
 use crate::settings::SettingsStore;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -39,6 +39,7 @@ impl TestControlHandle {
 /// Start the test-control port. The feature is off in every release build.
 pub async fn start(
     port: u16,
+    handle: CoreHandle,
     settings: Arc<SettingsStore>,
     events: broadcast::Sender<CoreEvent>,
 ) -> Result<TestControlHandle, CoreError> {
@@ -62,12 +63,13 @@ pub async fn start(
                         Ok(pair) => pair,
                         Err(_) => break,
                     };
+                    let handle = handle.clone();
                     let settings = Arc::clone(&settings);
                     let snapshot = Arc::clone(&snapshot);
                     let sends = Arc::clone(&sends);
                     let room = room.clone();
                     tokio::spawn(async move {
-                        serve(socket, settings, snapshot, sends, room).await;
+                        serve(socket, handle, settings, snapshot, sends, room).await;
                     });
                 }
             }
@@ -78,6 +80,7 @@ pub async fn start(
 
 async fn serve(
     socket: TcpStream,
+    handle: CoreHandle,
     settings: Arc<SettingsStore>,
     snapshot: Arc<std::sync::RwLock<Value>>,
     sends: Arc<std::sync::Mutex<Vec<Value>>>,
@@ -101,7 +104,10 @@ async fn serve(
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let params = request.get("params").cloned().unwrap_or(Value::Null);
-        let response = dispatch(method, &params, &settings, &snapshot, &sends, &room);
+        let response = dispatch(
+            method, &params, &handle, &settings, &snapshot, &sends, &room,
+        )
+        .await;
         let reply = match response {
             Ok(result) => json!({ "id": id, "result": result }),
             Err(error) => json!({
@@ -119,9 +125,10 @@ async fn serve(
     }
 }
 
-fn dispatch(
+async fn dispatch(
     method: &str,
     params: &Value,
+    handle: &CoreHandle,
     settings: &SettingsStore,
     snapshot: &std::sync::RwLock<Value>,
     sends: &std::sync::Mutex<Vec<Value>>,
@@ -129,12 +136,12 @@ fn dispatch(
 ) -> Result<Value, CoreError> {
     match method {
         "reset" => {
-            if let Some(saved) = params.get("settings") {
-                settings.replace(saved.clone())?;
-            } else {
-                let saved = snapshot.read().expect("snapshot lock poisoned").clone();
-                settings.replace(saved)?;
-            }
+            let saved = match params.get("settings") {
+                Some(saved) => saved.clone(),
+                None => snapshot.read().expect("snapshot lock poisoned").clone(),
+            };
+            // The core command emits SettingsChanged for restored keys.
+            handle.settings_reset(&saved).await?;
             sends.lock().expect("send log lock poisoned").clear();
             Ok(json!({ "state": true }))
         }
@@ -162,7 +169,7 @@ fn dispatch(
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                settings.set(key, value)?;
+                handle.settings_set(key, value).await?;
                 return Ok(json!({ "state": true }));
             }
             if request.get("cmd").and_then(Value::as_str) == Some("getSettings") {
@@ -191,9 +198,147 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{self, CoreConfig};
+    use futures_util::StreamExt;
+    use std::net::TcpListener;
+    use std::time::Duration;
+    use tokio::time::timeout;
+    use tokio_tungstenite::{client_async, tungstenite::Message as WsMessage};
+
+    fn free_port() -> u16 {
+        TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    async fn control_call(port: u16, method: &str, params: Value) -> Value {
+        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut ws, _) = client_async(format!("ws://127.0.0.1:{port}"), stream)
+            .await
+            .unwrap();
+        let request = json!({ "id": 1, "method": method, "params": params });
+        ws.send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMessage::Text(text) => {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if let Some(error) = value.get("error") {
+                        panic!("control error: {error}");
+                    }
+                    return value.get("result").cloned().unwrap_or(Value::Null);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn next_settings_changed(events: &mut broadcast::Receiver<CoreEvent>, key: &str) {
+        loop {
+            let event = timeout(Duration::from_secs(2), events.recv())
+                .await
+                .expect("SettingsChanged did not arrive")
+                .unwrap();
+            if let CoreEvent::SettingsChanged { key: changed } = event {
+                assert_eq!(changed, key);
+                return;
+            }
+        }
+    }
 
     #[test]
     fn room_has_a_stable_prefix() {
         assert!(new_room().starts_with("gdv-test-"));
+    }
+
+    #[tokio::test]
+    async fn save_setting_uses_core_handle_and_emits_event() {
+        let dir = crate::settings::temp_profile("test-control-save");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let control_port = free_port();
+        let handle = runtime::start(CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(free_port()),
+            overlay_port: Some(free_port()),
+            overlay_root: Some(dir.clone()),
+            test_control_port: Some(control_port),
+        })
+        .unwrap();
+        let mut events = handle.subscribe();
+
+        let result = timeout(
+            Duration::from_secs(3),
+            control_call(
+                control_port,
+                "command",
+                json!({ "request": {
+                    "cmd": "saveSetting",
+                    "type": "setting",
+                    "setting": "probe",
+                    "value": true
+                }}),
+            ),
+        )
+        .await
+        .expect("saveSetting did not answer");
+        assert_eq!(result["state"], json!(true));
+        assert_eq!(handle.settings_get("probe").await.unwrap(), json!(true));
+        next_settings_changed(&mut events, "probe").await;
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reset_emits_settings_changed_for_restored_keys() {
+        let dir = crate::settings::temp_profile("test-control-reset");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::open(&dir).unwrap();
+        store.set("probe", json!(true)).unwrap();
+        drop(store);
+        let control_port = free_port();
+        let handle = runtime::start(CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(free_port()),
+            overlay_port: Some(free_port()),
+            overlay_root: Some(dir.clone()),
+            test_control_port: Some(control_port),
+        })
+        .unwrap();
+        let mut events = handle.subscribe();
+
+        let saved = timeout(
+            Duration::from_secs(3),
+            control_call(
+                control_port,
+                "command",
+                json!({ "request": {
+                    "cmd": "saveSetting",
+                    "type": "setting",
+                    "setting": "probe",
+                    "value": false
+                }}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["state"], json!(true));
+        next_settings_changed(&mut events, "probe").await;
+
+        let reset = timeout(
+            Duration::from_secs(3),
+            control_call(control_port, "reset", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reset["state"], json!(true));
+        next_settings_changed(&mut events, "probe").await;
+        assert_eq!(handle.settings_get("probe").await.unwrap(), json!(true));
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

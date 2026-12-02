@@ -5,6 +5,7 @@ use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStat
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::relay::{self, RelayConfig, RelayHandle};
 use crate::settings::{self, SettingsStore};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -140,6 +141,7 @@ async fn run(
     let mut control = {
         match crate::test_control::start(
             config.test_control_port.unwrap_or(13003),
+            handle.clone(),
             Arc::clone(&settings),
             events.clone(),
         )
@@ -210,6 +212,31 @@ async fn run(
                     .set(&key, value)
                     .map(|()| events.send(CoreEvent::SettingsChanged { key: key.clone() }));
                 let _ = reply.send(result.map(|_| ()));
+            }
+            CoreCommand::SettingsReset { snapshot, reply } => {
+                let before = settings.snapshot();
+                match settings.replace(snapshot) {
+                    Ok(()) => {
+                        let after = settings.snapshot();
+                        let mut keys = BTreeSet::new();
+                        if let Some(object) = before.as_object() {
+                            keys.extend(object.keys().cloned());
+                        }
+                        if let Some(object) = after.as_object() {
+                            keys.extend(object.keys().cloned());
+                        }
+                        for key in keys {
+                            if before.get(&key) != after.get(&key) {
+                                let _ =
+                                    events.send(CoreEvent::SettingsChanged { key: key.clone() });
+                            }
+                        }
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             CoreCommand::Shutdown { reply } => {
                 let _ = reply.send(Ok(()));

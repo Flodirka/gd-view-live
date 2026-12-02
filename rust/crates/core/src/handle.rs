@@ -63,6 +63,10 @@ pub enum CoreCommand {
         value: Value,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    SettingsReset {
+        snapshot: Value,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
     Shutdown {
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
@@ -148,6 +152,12 @@ impl CoreHandle {
             .await
     }
 
+    pub async fn settings_reset(&self, snapshot: &Value) -> Result<(), CoreError> {
+        let snapshot = snapshot.clone();
+        self.request(|reply| CoreCommand::SettingsReset { snapshot, reply })
+            .await
+    }
+
     pub async fn shutdown(&self) -> Result<(), CoreError> {
         self.request(|reply| CoreCommand::Shutdown { reply }).await
     }
@@ -161,6 +171,7 @@ fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::OverlayRotateToken { .. } => "overlay.rotate_token",
         CoreCommand::SettingsGet { .. } => "settings.get",
         CoreCommand::SettingsSet { .. } => "settings.set",
+        CoreCommand::SettingsReset { .. } => "settings.reset",
         CoreCommand::Shutdown { .. } => "shutdown",
     }
 }
