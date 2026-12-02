@@ -167,7 +167,8 @@ enum Input {
     Shutdown,
 }
 
-/// A running relay. Dropping it stops accepting and disconnects clients.
+/// A handle to a running relay. `stop` sends a shutdown command; dropping the
+/// handle does not close the listener. The background runtime owns the server.
 #[derive(Debug, Clone)]
 pub struct RelayHandle {
     input: mpsc::UnboundedSender<Input>,
@@ -206,7 +207,10 @@ pub async fn start(
     let listener = TcpListener::bind((config.host, config.port))
         .await
         .map_err(|error| {
-            let mapped = CoreError::from(error);
+            let mut mapped = CoreError::from(error);
+            if let Some(object) = mapped.data.as_object_mut() {
+                object.insert("port".into(), serde_json::json!(config.port));
+            }
             if mapped.is_port_in_use() {
                 let _ = events.send(CoreEvent::RelayError {
                     code: CoreErrorCode::PortInUse,

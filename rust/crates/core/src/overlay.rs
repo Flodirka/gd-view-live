@@ -22,7 +22,7 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, mpsc};
 
 pub const DEFAULT_PORT: u16 = 3001;
 pub const DEFAULT_HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
@@ -127,15 +127,8 @@ struct Shared {
 /// A running overlay server.
 #[derive(Clone)]
 pub struct OverlayHandle {
-    control: tokio::sync::mpsc::UnboundedSender<Control>,
+    control: mpsc::UnboundedSender<()>,
     shared: Arc<Shared>,
-}
-
-enum Control {
-    Rotate {
-        reply: oneshot::Sender<Result<OverlayStatus, CoreError>>,
-    },
-    Stop,
 }
 
 impl OverlayHandle {
@@ -147,17 +140,11 @@ impl OverlayHandle {
         let token = new_token();
         settings.set(TOKEN_KEY, json!(token))?;
         *self.shared.token.write().expect("token lock poisoned") = token;
-        let status = status_of(&self.shared);
-        let (reply, receiver) = oneshot::channel();
-        let _ = self.control.send(Control::Rotate { reply });
-        if let Ok(Ok(status)) = receiver.await {
-            return Ok(status);
-        }
-        Ok(status)
+        Ok(status_of(&self.shared))
     }
 
     pub fn stop(&self) {
-        let _ = self.control.send(Control::Stop);
+        let _ = self.control.send(());
     }
 }
 
@@ -242,7 +229,7 @@ pub async fn start(
         host: config.host,
         port: config.port,
     });
-    let (control, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Control>();
+    let (control, mut receiver) = mpsc::unbounded_channel::<()>();
     let handle = OverlayHandle {
         control,
         shared: Arc::clone(&shared),
@@ -277,14 +264,7 @@ pub async fn start(
     });
 
     tokio::spawn(async move {
-        while let Some(message) = receiver.recv().await {
-            match message {
-                Control::Rotate { reply } => {
-                    let _ = reply.send(Ok(status_of(&shared)));
-                }
-                Control::Stop => break,
-            }
-        }
+        let _ = receiver.recv().await;
     });
 
     Ok(handle)
@@ -422,6 +402,7 @@ async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<Full
             .split('&')
             .any(|pair| pair.split('=').next().unwrap_or_default() == "js")
     {
+        // HTTP body kept for compatibility with the Electron local media server.
         return with_common_headers(text(
             StatusCode::BAD_REQUEST,
             "Custom JavaScript is disabled on Local Flow Actions.",

@@ -101,6 +101,7 @@ async fn run(
         host: relay::DEFAULT_HOST,
         port: relay::resolve_port(&initial, config.relay_port),
     };
+    let mut relay_error: Option<CoreError> = None;
     let mut relay: Option<RelayHandle> = match relay::start(&relay_config, events.clone()).await {
         Ok(server) => {
             let _ = events.send(CoreEvent::RelayStatus {
@@ -114,6 +115,7 @@ async fn run(
             Some(server)
         }
         Err(error) => {
+            relay_error = Some(error.clone());
             log::error!("code={} port={}", error.code.as_str(), relay_config.port);
             None
         }
@@ -171,7 +173,14 @@ async fn run(
                     Some(server) => server.status().await,
                     None => stopped_relay(relay_config.port),
                 };
-                let _ = reply.send(Ok(status));
+                let result = if status.running {
+                    Ok(status)
+                } else {
+                    Err(relay_error
+                        .clone()
+                        .unwrap_or_else(|| CoreError::new(CoreErrorCode::NotRunning)))
+                };
+                let _ = reply.send(result);
             }
             CoreCommand::OverlayStatus { reply } => {
                 let status = match &overlay {

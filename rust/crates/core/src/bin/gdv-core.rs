@@ -50,20 +50,34 @@ fn main() {
 
     log::info!("code=core_started profile={}", profile.display());
 
-    let relay = runtime
-        .block_on(handle.relay_status())
-        .unwrap_or_else(|_| gdv_core::RelayStatus {
-            running: false,
-            host: "127.0.0.1".into(),
-            port: 0,
-            clients: 0,
-        });
-    if !relay.running {
-        // The acceptance check looks for this exact condition. The core keeps
-        // running so the overlay server and the command channel stay usable.
-        eprintln!("port in use: relay {}", relay.port);
-        log::error!("port in use: relay {} code=port_in_use", relay.port);
-    } else {
+    let relay = match runtime.block_on(handle.relay_status()) {
+        Ok(status) => status,
+        Err(error) => {
+            log::error!(
+                "relay status code={} data={}",
+                error.code.as_str(),
+                error.data
+            );
+            if error.code == gdv_core::CoreErrorCode::PortInUse {
+                let port = error
+                    .data
+                    .get("port")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0);
+                // The acceptance check looks for this exact line. The core
+                // keeps running so the overlay and command channel stay usable.
+                eprintln!("port in use: relay {port}");
+                log::error!("relay error code=port_in_use port={port}");
+            }
+            gdv_core::RelayStatus {
+                running: false,
+                host: "127.0.0.1".into(),
+                port: 0,
+                clients: 0,
+            }
+        }
+    };
+    if relay.running {
         log::info!("code=relay_started port={}", relay.port);
     }
 
@@ -71,9 +85,6 @@ fn main() {
         match runtime.block_on(events.recv()) {
             Ok(CoreEvent::RelayError { code, port }) => {
                 log::error!("relay error code={} port={}", code.as_str(), port);
-                if code == gdv_core::CoreErrorCode::PortInUse {
-                    eprintln!("port in use: relay {port}");
-                }
             }
             Ok(CoreEvent::OverlayError { code, port }) => {
                 log::error!("overlay error code={} port={}", code.as_str(), port);

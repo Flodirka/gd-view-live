@@ -3,7 +3,7 @@
 //! The logger writes codes, numbers and paths. It never writes tokens or
 //! message text from real users.
 
-use log::{Level, LevelFilter, Log, Metadata, Record};
+use log::{LevelFilter, Log, Metadata, Record};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -59,11 +59,6 @@ pub fn init(profile: &Path) -> Result<(), std::io::Error> {
     let _ = log::set_boxed_logger(Box::new(logger));
     log::set_max_level(LevelFilter::Info);
     Ok(())
-}
-
-/// Codes and numbers only; used by the headless binary for bind failures.
-pub fn log_error_code(code: &str, data: &serde_json::Value, level: Level) {
-    log::log!(level, "code={code} data={data}");
 }
 
 #[cfg(test)]
