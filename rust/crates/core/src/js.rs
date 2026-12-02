@@ -5,11 +5,21 @@
 
 use serde_json::Value;
 
+/// The WhiteSpace and LineTerminator set that JS trims in `ToNumber` and at
+/// the start of `parseInt`. It is not Rust's `White_Space` set: it holds
+/// U+FEFF and not U+0085.
+pub(crate) const JS_SPACE: &[char] = &[
+    '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{00A0}', '\u{1680}',
+    '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}',
+    '\u{2008}', '\u{2009}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}', '\u{3000}',
+    '\u{FEFF}',
+];
+
 /// `parseInt(text, 10)`: skip leading white space, read an optional sign and
 /// leading decimal digits, then parse them. A query string is ignored by the
 /// digit scan, as in `desktop/main.js:7628-7637`.
 pub(crate) fn js_parse_int(text: &str) -> Option<f64> {
-    let text = text.trim_start();
+    let text = text.trim_start_matches(JS_SPACE);
     let (sign, digits) = match text.as_bytes().first() {
         Some(b'+') => (1.0, &text[1..]),
         Some(b'-') => (-1.0, &text[1..]),
@@ -73,6 +83,14 @@ mod tests {
         assert_eq!(js_parse_int("-3x"), Some(-3.0));
         assert_eq!(js_parse_int("+2"), Some(2.0));
         assert_eq!(js_parse_int("abc"), None);
+    }
+
+    #[test]
+    fn parse_int_trims_js_space_not_rust_white_space() {
+        // JS trims a byte-order mark; Rust's `trim_start` does not.
+        assert_eq!(js_parse_int("\u{FEFF}4"), Some(4.0));
+        // JS does not trim U+0085 (NEL); Rust's `trim_start` does.
+        assert_eq!(js_parse_int("\u{0085}4"), None);
     }
 
     #[test]
