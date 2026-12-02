@@ -273,7 +273,7 @@ pub async fn start(
                         // JS returns after the first frame of an unjoined client.
                         continue;
                     }
-                    route(&mut clients, id, &text, &mut pending_callbacks);
+                    route(&clients, id, &text, &mut pending_callbacks);
                 }
                 Input::Status { reply } => {
                     let _ = reply.send(status_from(&config, clients.len()));
