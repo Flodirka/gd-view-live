@@ -376,6 +376,22 @@ async fn on_connection(socket: TcpStream, id: u64, input: mpsc::UnboundedSender<
                         break;
                     }
                 }
+                // `desktop/main.js:7642-7644` calls `message.toString()` on
+                // every message, and the `ws` (8.x) `message` event hands
+                // binary frames to the same handler, so a binary frame is
+                // decoded as UTF-8 and handled as text. Invalid UTF-8 is
+                // dropped, like invalid JSON.
+                Message::Binary(bytes) => {
+                    let Ok(text) = String::from_utf8(bytes.to_vec()) else {
+                        continue;
+                    };
+                    if serde_json::from_str::<Value>(&text).is_err() {
+                        continue;
+                    }
+                    if reader_input.send(Input::Frame { id, text }).is_err() {
+                        break;
+                    }
+                }
                 Message::Close(_) => break,
                 _ => {}
             }
@@ -581,6 +597,51 @@ mod tests {
         let raw = "{\"z\"  :  \"😀 Привет\", \"a\":1,   \"spacing\" : \"  x  \"}";
         sender
             .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        let received = next_text(&mut receiver).await;
+        assert_eq!(received.as_bytes(), raw.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn binary_frame_is_handled_and_forwarded_as_text() {
+        let port = free_port().await;
+        let (events, _) = broadcast::channel(8);
+        let _relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+
+        let mut sender = connect_path(port, "/join/bin-room/5/5").await;
+        let mut receiver = connect_path(port, "/join/bin-room/5").await;
+
+        // A binary frame carrying JSON, unusual spacing and Unicode.
+        let raw = "{\"z\"  :  \"😀\", \"n\": 2 }";
+        sender
+            .send(WsMessage::Binary(raw.as_bytes().to_vec().into()))
+            .await
+            .unwrap();
+        let received = next_text(&mut receiver).await;
+        assert_eq!(received.as_bytes(), raw.as_bytes());
+
+        // Invalid UTF-8 and invalid JSON are dropped, not forwarded.
+        sender
+            .send(WsMessage::Binary(vec![0xff, 0xfe, 0x00].into()))
+            .await
+            .unwrap();
+        sender
+            .send(WsMessage::Binary(b"not json".to_vec().into()))
+            .await
+            .unwrap();
+
+        let raw = "{\"after\":true}";
+        sender
+            .send(WsMessage::Binary(raw.as_bytes().to_vec().into()))
             .await
             .unwrap();
         let received = next_text(&mut receiver).await;
