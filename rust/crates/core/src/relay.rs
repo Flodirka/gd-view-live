@@ -222,40 +222,91 @@ pub async fn start(
     let clients: Arc<Mutex<HashMap<u64, Client>>> = Arc::new(Mutex::new(HashMap::new()));
     let config = config.clone();
 
-    tokio::spawn({
-        let clients = Arc::clone(&clients);
-        async move {
-            let mut next_id = 1u64;
-            loop {
-                let (socket, _peer) = match listener.accept().await {
-                    Ok(pair) => pair,
-                    Err(_) => break,
-                };
-                let id = next_id;
-                next_id += 1;
-                let connection_input = input.clone();
-                let connection_clients = Arc::clone(&clients);
-                tokio::spawn(async move {
-                    on_connection(socket, id, connection_input, connection_clients).await;
-                });
-            }
+    tokio::spawn(async move {
+        let mut next_id = 1u64;
+        loop {
+            let (socket, _peer) = match listener.accept().await {
+                Ok(pair) => pair,
+                Err(_) => break,
+            };
+            let id = next_id;
+            next_id += 1;
+            let connection_input = input.clone();
+            tokio::spawn(async move {
+                on_connection(socket, id, connection_input).await;
+            });
         }
     });
 
     tokio::spawn({
         let clients = Arc::clone(&clients);
+        let events = events.clone();
         async move {
             let mut pending_callbacks: HashMap<String, oneshot::Sender<String>> = HashMap::new();
             let mut receiver = receiver;
             while let Some(input) = receiver.recv().await {
                 match input {
                     Input::Connected { id, join, tx } => {
-                        clients.lock().await.insert(id, Client { join, tx });
+                        let count = {
+                            let mut map = clients.lock().await;
+                            map.insert(id, Client { join, tx });
+                            map.len()
+                        };
+                        let _ = events.send(CoreEvent::RelayStatus {
+                            status: RelayStatus {
+                                running: true,
+                                host: config.host.to_string(),
+                                port: config.port,
+                                clients: count,
+                            },
+                        });
                     }
                     Input::Disconnected { id } => {
-                        clients.lock().await.remove(&id);
+                        let count = {
+                            let mut map = clients.lock().await;
+                            map.remove(&id);
+                            map.len()
+                        };
+                        let _ = events.send(CoreEvent::RelayStatus {
+                            status: RelayStatus {
+                                running: true,
+                                host: config.host.to_string(),
+                                port: config.port,
+                                clients: count,
+                            },
+                        });
                     }
                     Input::Frame { id, text } => {
+                        // The router is the only writer of client state. A
+                        // join frame sent right after the handshake follows
+                        // Connected in this channel, so it cannot be lost.
+                        let needs_join = {
+                            let map = clients.lock().await;
+                            map.get(&id)
+                                .map(|client| client.join.room.is_none())
+                                .unwrap_or(false)
+                        };
+                        if needs_join {
+                            if let Some(join) = parse_join(&text) {
+                                let count = {
+                                    let mut map = clients.lock().await;
+                                    if let Some(client) = map.get_mut(&id) {
+                                        client.join = join;
+                                    }
+                                    map.len()
+                                };
+                                let _ = events.send(CoreEvent::RelayStatus {
+                                    status: RelayStatus {
+                                        running: true,
+                                        host: config.host.to_string(),
+                                        port: config.port,
+                                        clients: count,
+                                    },
+                                });
+                            }
+                            // JS returns after the first frame of an unjoined client.
+                            continue;
+                        }
                         route(&clients, id, &text, &mut pending_callbacks).await;
                     }
                     Input::Status { reply } => {
@@ -298,12 +349,7 @@ fn path_join(path: &str) -> Option<JoinInfo> {
 
 /// Accept one client, then split it into a reader and a writer task.
 #[allow(clippy::result_large_err)]
-async fn on_connection(
-    socket: TcpStream,
-    id: u64,
-    input: mpsc::UnboundedSender<Input>,
-    clients: Arc<Mutex<HashMap<u64, Client>>>,
-) {
+async fn on_connection(socket: TcpStream, id: u64, input: mpsc::UnboundedSender<Input>) {
     let mut upgrade_join: Option<JoinInfo> = None;
     let handshake = tokio_tungstenite::accept_hdr_async(
         socket,
@@ -331,29 +377,11 @@ async fn on_connection(
     });
 
     let reader_input = input.clone();
-    let reader_clients = Arc::clone(&clients);
     tokio::spawn(async move {
         while let Some(Ok(message)) = source.next().await {
             match message {
                 Message::Text(text) => {
                     let text = text.to_string();
-                    // A client without a room sends its join frame here.
-                    let needs_join = reader_clients
-                        .lock()
-                        .await
-                        .get(&id)
-                        .map(|client| client.join.room.is_none())
-                        .unwrap_or(false);
-                    if needs_join {
-                        if let Some(join) = parse_join(&text) {
-                            if let Some(client) = reader_clients.lock().await.get_mut(&id) {
-                                client.join = join;
-                            }
-                            continue;
-                        }
-                        // JS returns on a parse failure before routing.
-                        continue;
-                    }
                     if serde_json::from_str::<Value>(&text).is_err() {
                         continue;
                     }
@@ -503,6 +531,20 @@ mod tests {
         }
     }
 
+    async fn wait_for_client_count(events: &mut broadcast::Receiver<CoreEvent>, count: usize) {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .expect("relay status event did not arrive")
+                .expect("relay status channel closed");
+            if let CoreEvent::RelayStatus { status } = event {
+                if status.clients == count {
+                    return;
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn port_resolution_follows_the_legacy_rule() {
         assert_eq!(resolve_port(&serde_json::json!({}), None), 3003);
@@ -545,9 +587,8 @@ mod tests {
         .await
         .unwrap();
 
-        let room = "byte-room";
-        let mut sender = connect(port, &serde_json::json!({ "join": room, "out": 4 })).await;
-        let mut receiver = connect(port, &serde_json::json!({ "join": room, "in": 4 })).await;
+        let mut sender = connect_path(port, "/join/byte-room/4/4").await;
+        let mut receiver = connect_path(port, "/join/byte-room/4").await;
 
         // Unusual spacing, key order and Unicode. The relay must not rewrite it.
         let raw = "{\"z\"  :  \"😀 Привет\", \"a\":1,   \"spacing\" : \"  x  \"}";
@@ -604,9 +645,8 @@ mod tests {
         // This socket completes TCP but never sends a WebSocket handshake.
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
 
-        let mut sender = connect(port, &serde_json::json!({ "join": "idle-room", "out": 4 })).await;
-        let mut receiver =
-            connect(port, &serde_json::json!({ "join": "idle-room", "in": 4 })).await;
+        let mut sender = connect_path(port, "/join/idle-room/4/4").await;
+        let mut receiver = connect_path(port, "/join/idle-room/4").await;
         let raw = "{\"message\":\"routed despite idle socket\"}";
         sender
             .send(WsMessage::Text(raw.to_string().into()))
@@ -616,6 +656,41 @@ mod tests {
             .await
             .expect("second client did not receive a routed frame");
         assert_eq!(received, raw);
+    }
+
+    #[tokio::test]
+    async fn immediate_join_frame_is_joined_and_status_tracks_clients() {
+        let port = free_port().await;
+        let (events, mut status_rx) = broadcast::channel(32);
+        let relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+
+        let mut sender = connect(port, &serde_json::json!({ "join": "immediate", "out": 4 })).await;
+        // First event follows the insert; the second follows the frame join.
+        wait_for_client_count(&mut status_rx, 1).await;
+        wait_for_client_count(&mut status_rx, 1).await;
+        let mut receiver =
+            connect(port, &serde_json::json!({ "join": "immediate", "in": 4 })).await;
+        wait_for_client_count(&mut status_rx, 2).await;
+        wait_for_client_count(&mut status_rx, 2).await;
+
+        let raw = "{\"message\":\"joined immediately\"}";
+        sender
+            .send(WsMessage::Text(raw.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut receiver).await, raw);
+
+        receiver.close(None).await.unwrap();
+        wait_for_client_count(&mut status_rx, 1).await;
+        drop(relay);
     }
 
     #[test]
@@ -646,8 +721,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut sender = connect(port, &serde_json::json!({ "join": "falsy-out", "out": 0 })).await;
-        let mut receiver = connect(port, &serde_json::json!({ "join": "falsy-out" })).await;
+        let mut sender = connect_path(port, "/join/falsy-out/0/0").await;
+        let mut receiver = connect_path(port, "/join/falsy-out").await;
         let raw = "{\"message\":\"falsy out\"}";
         sender
             .send(WsMessage::Text(raw.to_string().into()))
@@ -669,8 +744,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut sender = connect(port, &serde_json::json!({ "join": "falsy-in" })).await;
-        let mut receiver = connect(port, &serde_json::json!({ "join": "falsy-in", "in": 0 })).await;
+        let mut sender = connect_path(port, "/join/falsy-in/4").await;
+        let mut receiver = connect_path(port, "/join/falsy-in/0").await;
         let raw = "{\"message\":\"falsy in\"}";
         sender
             .send(WsMessage::Text(raw.to_string().into()))
@@ -681,6 +756,10 @@ mod tests {
 
     #[tokio::test]
     async fn float_channel_equals_integer_channel() {
+        let float = Channel::from_value(&serde_json::json!(4.0)).unwrap();
+        let integer = Channel::from_value(&serde_json::json!(4)).unwrap();
+        assert!(float.same(&integer));
+
         let port = free_port().await;
         let (events, _) = broadcast::channel(8);
         let _relay = start(
@@ -692,8 +771,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut sender = connect(port, &serde_json::json!({ "join": "float", "out": 4 })).await;
-        let mut receiver = connect(port, &serde_json::json!({ "join": "float", "in": 4.0 })).await;
+        let mut sender = connect_path(port, "/join/float/4/4").await;
+        let mut receiver = connect_path(port, "/join/float/4.0").await;
         let raw = "{\"message\":\"4.0 equals 4\"}";
         sender
             .send(WsMessage::Text(raw.to_string().into()))
@@ -720,7 +799,7 @@ mod tests {
         .await
         .unwrap();
         let mut receiver = connect_path(port, "/join/path-room/4abc?x=1/3").await;
-        let mut sender = connect(port, &serde_json::json!({ "join": "path-room", "out": 4 })).await;
+        let mut sender = connect_path(port, "/join/path-room/4/4").await;
         let raw = "{\"message\":\"path channel\"}";
         sender
             .send(WsMessage::Text(raw.to_string().into()))
@@ -732,7 +811,7 @@ mod tests {
     #[tokio::test]
     async fn empty_join_frame_leaves_client_unjoined() {
         let port = free_port().await;
-        let (events, _) = broadcast::channel(8);
+        let (events, mut status_rx) = broadcast::channel(32);
         let _relay = start(
             &RelayConfig {
                 host: DEFAULT_HOST,
@@ -743,8 +822,9 @@ mod tests {
         .await
         .unwrap();
         let mut client = connect(port, &serde_json::json!({ "join": "" })).await;
-        let mut receiver =
-            connect(port, &serde_json::json!({ "join": "empty-room", "in": 4 })).await;
+        wait_for_client_count(&mut status_rx, 1).await;
+        let mut receiver = connect_path(port, "/join/empty-room/4").await;
+        wait_for_client_count(&mut status_rx, 2).await;
         client
             .send(WsMessage::Text(
                 "{\"message\":\"not routed\"}".to_string().into(),
@@ -765,6 +845,7 @@ mod tests {
             ))
             .await
             .unwrap();
+        wait_for_client_count(&mut status_rx, 2).await;
         let raw = "{\"message\":\"joined on the next frame\"}";
         client
             .send(WsMessage::Text(raw.to_string().into()))
