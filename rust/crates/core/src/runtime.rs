@@ -274,7 +274,6 @@ async fn run(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn explicit_overlay_port_wins_over_the_stored_port() {
@@ -343,7 +342,8 @@ mod tests {
         handle.settings_reset(&snapshot).await.unwrap();
 
         let mut keys = Vec::new();
-        while let Ok(event) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await
+        while let Ok(event) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await
         {
             if let Ok(CoreEvent::SettingsChanged { key }) = event {
                 keys.push(key);

@@ -223,15 +223,12 @@ mod tests {
             .await
             .unwrap();
         loop {
-            match ws.next().await.unwrap().unwrap() {
-                WsMessage::Text(text) => {
-                    let value: Value = serde_json::from_str(&text).unwrap();
-                    if let Some(error) = value.get("error") {
-                        panic!("control error: {error}");
-                    }
-                    return value.get("result").cloned().unwrap_or(Value::Null);
+            if let WsMessage::Text(text) = ws.next().await.unwrap().unwrap() {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if let Some(error) = value.get("error") {
+                    panic!("control error: {error}");
                 }
-                _ => {}
+                return value.get("result").cloned().unwrap_or(Value::Null);
             }
         }
     }
