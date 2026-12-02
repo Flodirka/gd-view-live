@@ -54,11 +54,14 @@ impl OverlayConfig {
         if beside.is_dir() {
             return beside;
         }
-        let from_source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("app");
-        if from_source.is_dir() {
-            return from_source;
+        #[cfg(debug_assertions)]
+        {
+            let from_source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("app");
+            if from_source.is_dir() {
+                return from_source;
+            }
         }
         exe_dir.join("app")
     }
@@ -194,6 +197,17 @@ pub async fn start(
     settings: &SettingsStore,
     events: broadcast::Sender<CoreEvent>,
 ) -> Result<OverlayHandle, CoreError> {
+    if !config.root.is_dir() {
+        let error = CoreError::with_data(
+            CoreErrorCode::NotRunning,
+            json!({ "reason": "overlay_root_missing" }),
+        );
+        let _ = events.send(CoreEvent::OverlayError {
+            code: CoreErrorCode::NotRunning,
+            port: config.port,
+        });
+        return Err(error);
+    }
     let token = {
         let existing = settings
             .get(TOKEN_KEY)
@@ -495,6 +509,34 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         (status, body)
+    }
+
+    #[tokio::test]
+    async fn missing_root_returns_a_coded_not_running_error() {
+        let dir = crate::settings::temp_profile("overlay-missing-root");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = SettingsStore::open(&dir).unwrap();
+        let (events, mut rx) = broadcast::channel(8);
+        let config = OverlayConfig {
+            host: DEFAULT_HOST,
+            port: free_port().await,
+            root: dir.join("absent"),
+        };
+        let error = match start(&config, &settings, events).await {
+            Ok(_) => panic!("missing root must refuse to start"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, CoreErrorCode::NotRunning);
+        assert_eq!(error.data["reason"], json!("overlay_root_missing"));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CoreEvent::OverlayError {
+                code: CoreErrorCode::NotRunning,
+                ..
+            })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
