@@ -11,10 +11,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::http::Request;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -216,7 +215,6 @@ pub async fn start(
     let handle = RelayHandle {
         input: input.clone(),
     };
-    let clients: Arc<Mutex<HashMap<u64, Client>>> = Arc::new(Mutex::new(HashMap::new()));
     let config = config.clone();
 
     tokio::spawn(async move {
@@ -235,94 +233,68 @@ pub async fn start(
         }
     });
 
-    tokio::spawn({
-        let clients = Arc::clone(&clients);
-        let events = events.clone();
-        async move {
-            let mut pending_callbacks: HashMap<String, oneshot::Sender<String>> = HashMap::new();
-            let mut receiver = receiver;
-            while let Some(input) = receiver.recv().await {
-                match input {
-                    Input::Connected { id, join, tx } => {
-                        let count = {
-                            let mut map = clients.lock().await;
-                            map.insert(id, Client { join, tx });
-                            map.len()
-                        };
-                        let _ = events.send(CoreEvent::RelayStatus {
-                            status: RelayStatus {
-                                running: true,
-                                host: config.host.to_string(),
-                                port: config.port,
-                                clients: count,
-                            },
-                        });
-                    }
-                    Input::Disconnected { id } => {
-                        let count = {
-                            let mut map = clients.lock().await;
-                            map.remove(&id);
-                            map.len()
-                        };
-                        let _ = events.send(CoreEvent::RelayStatus {
-                            status: RelayStatus {
-                                running: true,
-                                host: config.host.to_string(),
-                                port: config.port,
-                                clients: count,
-                            },
-                        });
-                    }
-                    Input::Frame { id, text } => {
-                        // The router is the only writer of client state. A
-                        // join frame sent right after the handshake follows
-                        // Connected in this channel, so it cannot be lost.
-                        let needs_join = {
-                            let map = clients.lock().await;
-                            map.get(&id)
-                                .map(|client| client.join.room.is_none())
-                                .unwrap_or(false)
-                        };
-                        if needs_join {
-                            if let Some(join) = parse_join(&text) {
-                                let count = {
-                                    let mut map = clients.lock().await;
-                                    if let Some(client) = map.get_mut(&id) {
-                                        client.join = join;
-                                    }
-                                    map.len()
-                                };
-                                let _ = events.send(CoreEvent::RelayStatus {
-                                    status: RelayStatus {
-                                        running: true,
-                                        host: config.host.to_string(),
-                                        port: config.port,
-                                        clients: count,
-                                    },
-                                });
-                            }
-                            // JS returns after the first frame of an unjoined client.
-                            continue;
-                        }
-                        route(&clients, id, &text, &mut pending_callbacks).await;
-                    }
-                    Input::Status { reply } => {
-                        let _ = reply.send(RelayStatus {
-                            running: true,
-                            host: config.host.to_string(),
-                            port: config.port,
-                            clients: clients.lock().await.len(),
-                        });
-                    }
-                    Input::Shutdown => break,
+    tokio::spawn(async move {
+        // The router owns the clients. Only this task reads or writes them,
+        // so a plain map needs no lock.
+        let mut clients: HashMap<u64, Client> = HashMap::new();
+        let mut pending_callbacks: HashMap<String, oneshot::Sender<String>> = HashMap::new();
+        let mut receiver = receiver;
+        while let Some(input) = receiver.recv().await {
+            match input {
+                Input::Connected { id, join, tx } => {
+                    clients.insert(id, Client { join, tx });
+                    let _ = events.send(CoreEvent::RelayStatus {
+                        status: status_from(&config, clients.len()),
+                    });
                 }
+                Input::Disconnected { id } => {
+                    clients.remove(&id);
+                    let _ = events.send(CoreEvent::RelayStatus {
+                        status: status_from(&config, clients.len()),
+                    });
+                }
+                Input::Frame { id, text } => {
+                    // The router is the only writer of client state. A join
+                    // frame sent right after the handshake follows Connected
+                    // in this channel, so it cannot be lost.
+                    let needs_join = clients
+                        .get(&id)
+                        .map(|client| client.join.room.is_none())
+                        .unwrap_or(false);
+                    if needs_join {
+                        if let Some(join) = parse_join(&text) {
+                            if let Some(client) = clients.get_mut(&id) {
+                                client.join = join;
+                            }
+                            let _ = events.send(CoreEvent::RelayStatus {
+                                status: status_from(&config, clients.len()),
+                            });
+                        }
+                        // JS returns after the first frame of an unjoined client.
+                        continue;
+                    }
+                    route(&mut clients, id, &text, &mut pending_callbacks);
+                }
+                Input::Status { reply } => {
+                    let _ = reply.send(status_from(&config, clients.len()));
+                }
+                Input::Shutdown => break,
             }
-            let mut map = clients.lock().await;
-            map.clear();
         }
+        clients.clear();
     });
 
     Ok(handle)
+}
+
+/// One place that builds a running relay status from the client count.
+fn status_from(config: &RelayConfig, clients: usize) -> RelayStatus {
+    RelayStatus {
+        running: true,
+        host: config.host.to_string(),
+        port: config.port,
+        clients,
+    }
 }
 
 /// Parse `/join/<room>/<in>/<out>` from a WebSocket upgrade request.
@@ -439,9 +411,10 @@ fn parse_join(text: &str) -> Option<JoinInfo> {
     })
 }
 
-/// Apply the three delivery cases of `desktop/main.js:7699-7710`.
-async fn route(
-    clients: &Arc<Mutex<HashMap<u64, Client>>>,
+/// Apply the three delivery cases of `desktop/main.js:7699-7710`. The map is
+/// borrowed from the router task, which is its only owner.
+fn route(
+    clients: &HashMap<u64, Client>,
     sender_id: u64,
     text: &str,
     pending: &mut HashMap<String, oneshot::Sender<String>>,
@@ -469,38 +442,31 @@ async fn route(
         }
     }
 
-    let sender_out = clients
-        .lock()
-        .await
-        .get(&sender_id)
-        .and_then(|c| c.join.out.clone());
+    let sender_out = clients.get(&sender_id).and_then(|c| c.join.out.clone());
     let out_channel = value
         .get("out")
         .and_then(Channel::from_value)
         .or(sender_out);
 
     let mut targets = Vec::new();
-    {
-        let map = clients.lock().await;
-        let Some(sender) = map.get(&sender_id) else {
-            return;
-        };
-        let Some(room) = sender.join.room.as_ref() else {
-            return;
-        };
-        for (id, client) in map.iter() {
-            if *id == sender_id || client.join.room.as_ref() != Some(room) {
-                continue;
-            }
-            match (&client.join.inn, &out_channel) {
-                (Some(inn), Some(channel)) => {
-                    if inn.same(channel) {
-                        targets.push(client.tx.clone());
-                    }
+    let Some(sender) = clients.get(&sender_id) else {
+        return;
+    };
+    let Some(room) = sender.join.room.as_ref() else {
+        return;
+    };
+    for (id, client) in clients.iter() {
+        if *id == sender_id || client.join.room.as_ref() != Some(room) {
+            continue;
+        }
+        match (&client.join.inn, &out_channel) {
+            (Some(inn), Some(channel)) => {
+                if inn.same(channel) {
+                    targets.push(client.tx.clone());
                 }
-                (Some(_), None) | (None, Some(_)) => {}
-                (None, None) => targets.push(client.tx.clone()),
             }
+            (Some(_), None) | (None, Some(_)) => {}
+            (None, None) => targets.push(client.tx.clone()),
         }
     }
     for tx in targets {
