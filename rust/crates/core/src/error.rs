@@ -18,6 +18,11 @@ pub enum CoreErrorCode {
     SettingsFormat,
     /// A setting key was unknown or the value had the wrong type.
     InvalidSetting,
+    /// The source field is not a channel this adapter accepts
+    /// (`docs/PLATFORMS.md`, Adapter contract).
+    InputNotAChannel,
+    /// The command needs an adapter that is not registered.
+    AdapterMissing,
     /// A URL was refused by the upstream guard.
     UpstreamBlocked,
     /// The requested service was not running.
@@ -41,6 +46,8 @@ impl CoreErrorCode {
             Self::SettingsIo => "settings_io",
             Self::SettingsFormat => "settings_format",
             Self::InvalidSetting => "invalid_setting",
+            Self::InputNotAChannel => "input.not_a_channel",
+            Self::AdapterMissing => "adapter.missing",
             Self::UpstreamBlocked => "upstream_blocked",
             Self::NotRunning => "not_running",
             Self::AlreadyRunning => "already_running",

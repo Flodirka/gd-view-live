@@ -2,11 +2,17 @@
 
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
+use crate::hub;
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
+use crate::registry::Registry;
 use crate::relay::{self, RelayConfig, RelayHandle};
 use crate::settings::{self, SettingsStore};
 #[cfg(feature = "test-control")]
+use crate::adapter::{Adapter, Capabilities, InputKind, SendCapabilities, SendFlags, SigninCapabilities, SourceInput, SourceMode, SourceSink, Support};
+#[cfg(feature = "test-control")]
 use std::collections::BTreeSet;
+#[cfg(feature = "test-control")]
+use tokio::sync::{mpsc, oneshot};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -38,6 +44,97 @@ impl CoreConfig {
             #[cfg(not(feature = "test-control"))]
             test_control_port: None,
         }
+    }
+}
+
+/// Test adapter for fixture runs. Declares the ids and types that fixtures use.
+/// Implements API mode only and records each send.
+#[cfg(feature = "test-control")]
+struct TestAdapter {
+    id: String,
+    types: Vec<&'static str>,
+    modes: Vec<SourceMode>,
+    capabilities_map: std::collections::HashMap<SourceMode, Capabilities>,
+}
+
+#[cfg(feature = "test-control")]
+impl TestAdapter {
+    fn new() -> Self {
+        let mut capabilities_map = std::collections::HashMap::new();
+        capabilities_map.insert(SourceMode::Api, Capabilities {
+            capture: Default::default(),
+            send: Some(SendCapabilities { max_length: Some(500) }),
+            signin: SigninCapabilities { website: false, api: true },
+        });
+        capabilities_map.insert(SourceMode::Website, Capabilities {
+            capture: Default::default(),
+            send: Some(SendCapabilities { max_length: Some(500) }),
+            signin: SigninCapabilities { website: true, api: false },
+        });
+        Self {
+            id: "test".into(),
+            types: vec!["test", "twitch", "youtube", "youtubeshorts"],
+            modes: vec![SourceMode::Api, SourceMode::Website],
+            capabilities_map,
+        }
+    }
+}
+
+#[cfg(feature = "test-control")]
+impl Adapter for TestAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn support(&self) -> Support {
+        Support::Tested
+    }
+    fn types(&self) -> &[&str] {
+        &self.types
+    }
+    fn input_kind(&self) -> InputKind {
+        InputKind::Handle
+    }
+    fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> {
+        Ok(SourceInput::Username("test_channel".into()))
+    }
+    fn modes(&self) -> &[SourceMode] {
+        &self.modes
+    }
+    fn capabilities(&self, mode: SourceMode) -> Capabilities {
+        self.capabilities_map.get(&mode).cloned().unwrap_or_default()
+    }
+    fn start(
+        &self,
+        mode: SourceMode,
+        _input: SourceInput,
+        sink: SourceSink,
+    ) -> Result<Box<dyn crate::adapter::Source>, CoreError> {
+        // Create a source that records sends for test_control
+        let (send_tx, mut send_rx) = mpsc::unbounded_channel::<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>();
+        let source_id = sink.source_id();
+        let adapter_id = self.id.clone();
+        let adapter_id_for_closure = adapter_id.clone();
+
+        // Spawn a task to handle send requests and record them
+        tokio::spawn(async move {
+            while let Some((text, flags, reply_tx)) = send_rx.recv().await {
+                // Record the send for test_control via the sink
+                sink.push(serde_json::json!({
+                    "source": adapter_id_for_closure,
+                    "text": text,
+                    "flags": { "bot": flags.bot }
+                }));
+                let _ = reply_tx.send(Ok(()));
+            }
+        });
+
+        let source = crate::adapter::SourceHandle::new(
+            source_id,
+            adapter_id,
+            mode,
+            send_tx,
+        );
+        Ok(Box::new(source))
     }
 }
 
@@ -140,6 +237,28 @@ async fn run(
             }
         };
 
+    // Create registry (empty; adapters register themselves later)
+    let mut registry = Registry::new();
+
+    // Register test adapter when test-control feature is enabled
+    #[cfg(feature = "test-control")]
+    {
+        let test_adapter = Arc::new(TestAdapter::new());
+        registry.register(test_adapter);
+    }
+
+    let registry = Arc::new(registry);
+
+    // Start hub
+    let (hub_events, _) = broadcast::channel(256);
+    let hub = hub::start_hub(
+        Arc::clone(&registry),
+        Arc::clone(&settings),
+        relay.as_ref().unwrap().clone(),
+        hub_events,
+    )
+    .await;
+
     #[cfg(feature = "test-control")]
     let mut control = {
         match crate::test_control::start(
@@ -147,6 +266,7 @@ async fn run(
             handle.clone(),
             Arc::clone(&settings),
             events.clone(),
+            hub,
         )
         .await
         {
