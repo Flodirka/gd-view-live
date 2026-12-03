@@ -4,6 +4,7 @@ use crate::adapter::Adapter;
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
 use crate::hub::{self, HubConfig, HubHandle};
+use crate::logging;
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::registry::Registry;
 use crate::relay::{self, RelayConfig, RelayHandle};
@@ -80,6 +81,7 @@ pub fn start_with_adapters(
     adapters: Vec<Arc<dyn Adapter>>,
 ) -> Result<CoreHandle, CoreError> {
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
+    let profile_hint = profile.clone();
     let settings = Arc::new(SettingsStore::open(&profile)?);
     let (events, _) = broadcast::channel(256);
     let (handle, commands) = CoreHandle::new(events.clone());
@@ -101,7 +103,15 @@ pub fn start_with_adapters(
                         return;
                     }
                 };
-                runtime.block_on(run(config, adapters, settings, handle, events, commands));
+                runtime.block_on(run(
+                    config,
+                    adapters,
+                    settings,
+                    profile_hint,
+                    handle,
+                    events,
+                    commands,
+                ));
             }
         })
         .map_err(|_| CoreError::new(CoreErrorCode::Internal))?;
@@ -127,10 +137,24 @@ fn stream_id(settings: &SettingsStore) -> String {
     id
 }
 
+/// A command whose part is not built yet. The code names the part, so the
+/// interface shows the right text and the test reads the reason.
+fn not_implemented(part: &str) -> CoreError {
+    CoreError::with_data(
+        CoreErrorCode::NotImplemented,
+        serde_json::json!({ "part": part }),
+    )
+}
+
+fn no_hub() -> CoreError {
+    CoreError::new(CoreErrorCode::NotRunning)
+}
+
 async fn run(
     config: CoreConfig,
     adapters: Vec<Arc<dyn Adapter>>,
     settings: Arc<SettingsStore>,
+    profile: PathBuf,
     handle: CoreHandle,
     events: broadcast::Sender<CoreEvent>,
     mut commands: tokio::sync::mpsc::UnboundedReceiver<CoreCommand>,
@@ -184,7 +208,7 @@ async fn run(
     }
     #[cfg(feature = "test-control")]
     let test_adapter = {
-        let adapter = Arc::new(crate::test_control::TestAdapter::default());
+        let adapter = Arc::new(crate::testkit::TestAdapter::default());
         registry.register(adapter.clone());
         adapter
     };
@@ -305,8 +329,54 @@ async fn run(
             CoreCommand::SourceStop { id, reply } => {
                 let _ = match &hub {
                     Some(hub) => reply.send(hub.stop_source(id)),
-                    None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
+                    None => reply.send(Err(no_hub())),
                 };
+            }
+            CoreCommand::Sources { reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.sources().await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            CoreCommand::SourceState { id, reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.source_state(id).await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            CoreCommand::Send {
+                source_id,
+                text,
+                bot,
+                reply,
+            } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.send_text(source_id, &text, bot).await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            // The saved-source store and the credential store are the parts
+            // that own these commands; they answer with the part name until it
+            // lands, never with a silent success.
+            CoreCommand::SourceAdd { reply, .. } => {
+                let _ = reply.send(Err(not_implemented("source_store")));
+            }
+            CoreCommand::SourceEdit { reply, .. } => {
+                let _ = reply.send(Err(not_implemented("source_store")));
+            }
+            CoreCommand::SourceRemove { reply, .. } => {
+                let _ = reply.send(Err(not_implemented("source_store")));
+            }
+            CoreCommand::SigninStart { reply, .. }
+            | CoreCommand::SigninCancel { reply, .. }
+            | CoreCommand::Signout { reply, .. } => {
+                let _ = reply.send(Err(not_implemented("credentials")));
+            }
+            CoreCommand::Accounts { reply } => {
+                let _ = reply.send(Err(not_implemented("credentials")));
+            }
+            CoreCommand::LogTail { limit, reply } => {
+                let _ = reply.send(Ok(logging::tail(&profile, limit)));
             }
             CoreCommand::SettingsGet { key, reply } => {
                 let _ = reply.send(Ok(settings.get(&key)));
@@ -367,7 +437,84 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::{Engine, SourceInput, SourceMode, SourceState};
+    use crate::testkit::TestAdapter;
     use serde_json::json;
+
+    /// The test adapter proves every `CoreHandle` place of this slice: a source
+    /// starts on the preferred engine, the list and the state report it, a send
+    /// reaches the adapter, a stop clears it, and the parts that are not built
+    /// yet answer with the part name instead of pretending to work.
+    #[tokio::test]
+    async fn test_adapter_proves_the_core_handle_places() {
+        let dir = settings::temp_profile("runtime-places");
+        let _ = std::fs::remove_dir_all(&dir);
+        let adapter = Arc::new(TestAdapter::default());
+        let handle = start_with_adapters(
+            CoreConfig {
+                profile: Some(dir.clone()),
+                relay_port: Some(free_port()),
+                overlay_port: Some(free_port()),
+                overlay_root: Some(dir.clone()),
+                test_control_port: None,
+            },
+            vec![adapter.clone()],
+        )
+        .unwrap();
+
+        let id = handle
+            .source_start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("chan".into()),
+            )
+            .await
+            .unwrap();
+
+        let sources = handle.sources().await.unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, id);
+        assert_eq!(sources[0].adapter_id, "test");
+        assert_eq!(sources[0].mode, SourceMode::Website);
+        assert_eq!(sources[0].engine, Engine::SiteProtocol);
+        assert_eq!(sources[0].input, SourceInput::Username("chan".into()));
+        assert_eq!(
+            handle.source_state(id).await.unwrap(),
+            SourceState::Connected
+        );
+
+        handle.send_text(id, "hello", false).await.unwrap();
+        let sends = adapter.take_sends().await;
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["data"]["tid"], json!(id.0));
+        assert_eq!(sends[0]["data"]["response"], json!("hello"));
+
+        // The places whose store is not built yet name their part.
+        let error = handle
+            .source_add("test", SourceMode::Api, SourceInput::Username("x".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::NotImplemented);
+        assert_eq!(error.data["part"], json!("source_store"));
+        let error = handle
+            .signin_start("test", SourceMode::Api)
+            .await
+            .unwrap_err();
+        assert_eq!(error.data["part"], json!("credentials"));
+        let error = handle.accounts().await.unwrap_err();
+        assert_eq!(error.data["part"], json!("credentials"));
+
+        handle.source_stop(id).await.unwrap();
+        assert!(handle.sources().await.unwrap().is_empty());
+        assert_eq!(
+            handle.source_state(id).await.unwrap_err().code,
+            CoreErrorCode::SourceMissing
+        );
+        assert!(handle.log_tail(10).await.unwrap().is_empty());
+
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A port that is free right now for the test to bind.
     fn free_port() -> u16 {

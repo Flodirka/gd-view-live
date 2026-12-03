@@ -19,15 +19,23 @@ pub mod runtime;
 pub mod sanitize;
 pub mod settings;
 
+#[cfg(any(test, feature = "test-control"))]
+pub mod testkit;
+
 #[cfg(feature = "test-control")]
 pub mod test_control;
 
 pub use adapter::{
-    not_a_channel, Adapter, Capabilities, InputKind, SendFlags, SourceHandle, SourceInput,
-    SourceMode, Support,
+    engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, CaptureCapabilities,
+    Engine, InputKind, InsertInto, SendCapabilities, SendFlags, SigninCapabilities, SigninData,
+    SiteProtocolModule, Source, SourceHandle, SourceId, SourceInfo, SourceInput, SourceMode,
+    SourceSink, SourceState, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
 };
 pub use error::{CoreError, CoreErrorCode};
-pub use handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
+pub use handle::{
+    command_name, event_name, Account, CoreCommand, CoreEvent, CoreHandle, OverlayStatus,
+    RelayStatus, COMMAND_CATALOG, EVENT_CATALOG,
+};
 pub use hub::{HubEvent, HubHandle, HubMessage};
 pub use registry::{declared_for_mode, Registry};
 pub use runtime::{start, CoreConfig};

@@ -25,8 +25,12 @@ pub enum CoreErrorCode {
     AdapterMissing,
     /// A reply names a source that is not running.
     SourceMissing,
-    /// The source's adapter declares no `send` for the source's mode.
+    /// The source's adapter declares no `send` for the source's mode and
+    /// engine.
     SendNotDeclared,
+    /// The adapter does not offer the engine for the mode it was asked for
+    /// (`docs/PLATFORMS.md`, Website transport, Engines).
+    EngineNotDeclared,
     /// A URL was refused by the upstream guard.
     UpstreamBlocked,
     /// The requested service was not running.
@@ -54,6 +58,7 @@ impl CoreErrorCode {
             Self::AdapterMissing => "adapter.missing",
             Self::SourceMissing => "source.missing",
             Self::SendNotDeclared => "send.not_declared",
+            Self::EngineNotDeclared => "engine.not_declared",
             Self::UpstreamBlocked => "upstream_blocked",
             Self::NotRunning => "not_running",
             Self::AlreadyRunning => "already_running",

@@ -1,9 +1,14 @@
-//! The adapter contract from `docs/PLATFORMS.md` (Adapter contract, Registry).
+//! The adapter contract from `docs/PLATFORMS.md` (Adapter contract, Registry,
+//! Website transport).
 //!
-//! An adapter declares what its platform supports. A function reads the
-//! declaration through the registry and never compares a platform name.
+//! An adapter declares what its platform supports: modes, the engines of each
+//! mode in order of preference, capabilities per mode and engine, the Website
+//! platform data, the sign-in data, and a site-protocol module where the
+//! platform has one. A function reads the declaration through the registry and
+//! never compares a platform name.
 
 use crate::error::{CoreError, CoreErrorCode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
@@ -16,14 +21,16 @@ type SendChannel =
     mpsc::UnboundedSender<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>;
 
 /// Support level (`docs/PLATFORMS.md`, Support levels).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Support {
     Tested,
     Limited,
 }
 
 /// How the saved source field is read (`input.kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InputKind {
     Handle,
     Url,
@@ -31,22 +38,62 @@ pub enum InputKind {
 }
 
 /// A capture mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SourceMode {
     Website,
     Api,
 }
 
+/// A transport engine (`docs/PLATFORMS.md`, Website transport, Engines).
+///
+/// The core knows the engine kinds, because each one has a contract of its
+/// own. No engine implementation name appears here: an adapter declares which
+/// kinds it runs and in which order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    /// The platform's API, on the shared HTTP and WebSocket kit.
+    Api,
+    /// A hidden page runs the capture script; send inserts text in the page.
+    Page,
+    /// Rust speaks the website's own chat protocol with the website session.
+    SiteProtocol,
+}
+
+impl Engine {
+    /// Stable engine string for logs, events and the interface.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Api => "api",
+            Self::Page => "page",
+            Self::SiteProtocol => "site_protocol",
+        }
+    }
+}
+
 /// What `input.parse` returns (`docs/PLATFORMS.md`, Adapter contract).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SourceInput {
     Username(String),
     Url(String),
     VideoId(String),
 }
 
+/// The saved channel of a source, for display and for a restart. It holds data,
+/// never interface text.
+impl SourceInput {
+    /// The value as it was saved, without its kind.
+    pub fn value(&self) -> &str {
+        match self {
+            Self::Username(value) | Self::Url(value) | Self::VideoId(value) => value,
+        }
+    }
+}
+
 /// The chat an adapter captures.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaptureCapabilities {
     pub chat: bool,
     /// Event names the adapter captures. An empty list declares no events.
@@ -56,23 +103,23 @@ pub struct CaptureCapabilities {
 }
 
 /// Sending, with the platform length limit.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendCapabilities {
     pub max_length: Option<usize>,
 }
 
 /// Sign-in routes the adapter offers.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SigninCapabilities {
     pub website: bool,
     pub api: bool,
 }
 
-/// The declared capabilities of one adapter for a specific mode.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The declared capabilities of one adapter for a specific mode and engine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Capabilities {
     pub capture: CaptureCapabilities,
-    /// `send` is `None` when the adapter cannot post in this mode.
+    /// `send` is `None` when the adapter cannot post in this mode and engine.
     pub send: Option<SendCapabilities>,
     pub signin: SigninCapabilities,
 }
@@ -84,6 +131,63 @@ impl Capabilities {
     }
 }
 
+/// The chat page a Website-mode engine opens, as data (`docs/PLATFORMS.md`,
+/// Website transport).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebsiteChat {
+    /// Chat address with `{channel}` where the parsed input is inserted.
+    pub address: &'static str,
+    /// Capture script entry, relative to the app's capture scripts.
+    pub capture_script: &'static str,
+}
+
+/// How the page engine sends a message in the chat page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submit {
+    /// Press a key while the input is focused, for example `Enter`.
+    Key(&'static str),
+    /// Click the element that submits the input.
+    Click(&'static str),
+}
+
+/// Where and how the page engine inserts text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertInto {
+    /// Selector of the text input.
+    pub input_selector: &'static str,
+    pub submit: Submit,
+}
+
+/// Everything a Website-mode page engine needs from the platform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebsiteData {
+    pub chat: WebsiteChat,
+    pub insert: InsertInto,
+}
+
+/// Website sign-in data (`docs/PLATFORMS.md`, Website transport, Sign-in).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebsiteSignin {
+    pub signin_address: &'static str,
+    pub cookie_domain: &'static str,
+    pub account_check: &'static str,
+}
+
+/// API sign-in data for the OAuth loopback kit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApiSignin {
+    pub authorize_address: &'static str,
+    pub token_address: &'static str,
+    pub scopes: &'static [&'static str],
+}
+
+/// The sign-in data of one adapter, per mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SigninData {
+    pub website: Option<WebsiteSignin>,
+    pub api: Option<ApiSignin>,
+}
+
 /// What travels with an outgoing message beside its text.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SendFlags {
@@ -92,8 +196,38 @@ pub struct SendFlags {
 }
 
 /// A source identifier assigned by the hub when a source starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceId(pub u64);
+
+/// Where a running source stands. Coded data only: the interface maps the code
+/// to text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SourceState {
+    Connecting,
+    Connected,
+    /// The source moved to another engine of the same mode.
+    Switched {
+        from: Engine,
+        to: Engine,
+        code: CoreErrorCode,
+    },
+    /// The source stopped because no engine of the mode is available.
+    Error {
+        code: CoreErrorCode,
+    },
+}
+
+/// One running source as `CoreHandle` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceInfo {
+    pub id: SourceId,
+    pub adapter_id: String,
+    pub mode: SourceMode,
+    pub engine: Engine,
+    pub input: SourceInput,
+    pub state: SourceState,
+}
 
 /// The sink an adapter uses to push payloads to the hub.
 /// Carries the source id so the hub knows which source the payload came from.
@@ -126,6 +260,8 @@ pub trait Source: Send + Sync {
     fn id(&self) -> SourceId;
     fn adapter_id(&self) -> &str;
     fn mode(&self) -> SourceMode;
+    /// The engine the source runs on now, which can change after a switch.
+    fn engine(&self) -> Engine;
     fn send(
         &self,
         text: &str,
@@ -141,6 +277,7 @@ pub struct SourceHandle {
     source_id: SourceId,
     adapter_id: String,
     mode: SourceMode,
+    engine: Engine,
     /// Channel to send messages to the adapter for posting.
     send_tx: SendChannel,
 }
@@ -150,6 +287,7 @@ impl SourceHandle {
         source_id: SourceId,
         adapter_id: String,
         mode: SourceMode,
+        engine: Engine,
         send_tx: SendChannel,
     ) -> Self {
         Self {
@@ -157,6 +295,7 @@ impl SourceHandle {
             source_id,
             adapter_id,
             mode,
+            engine,
             send_tx,
         }
     }
@@ -187,6 +326,10 @@ impl Source for SourceHandle {
         self.mode
     }
 
+    fn engine(&self) -> Engine {
+        self.engine
+    }
+
     fn send(
         &self,
         text: &str,
@@ -210,6 +353,20 @@ impl Source for SourceHandle {
     }
 }
 
+/// A platform's site-protocol engine, registered by its adapter
+/// (`docs/PLATFORMS.md`, Website transport, Engines).
+///
+/// The site-protocol contract itself is T159; this is the place where an
+/// adapter hands its module to the core.
+pub trait SiteProtocolModule: Send + Sync {
+    /// Protocol id, for logs and the capability check.
+    fn id(&self) -> &str;
+
+    /// Start the engine for one source. The source reports
+    /// [`Engine::SiteProtocol`].
+    fn start(&self, input: SourceInput, sink: SourceSink) -> Result<Box<dyn Source>, CoreError>;
+}
+
 /// One platform, reached through the contract in `docs/PLATFORMS.md`.
 ///
 /// An adapter implements a method only for a capability it declares. Errors
@@ -231,14 +388,46 @@ pub trait Adapter: Send + Sync {
     /// Modes the adapter can run in.
     fn modes(&self) -> &[SourceMode];
 
-    /// Capabilities for a specific mode.
+    /// The engines of one mode, in order of preference. The source start tries
+    /// them in this order and the first entry is the preferred engine.
+    fn engines(&self, mode: SourceMode) -> &[Engine] {
+        match mode {
+            SourceMode::Api => &[Engine::Api],
+            SourceMode::Website => &[Engine::Page],
+        }
+    }
+
+    /// Capabilities for a specific mode: the preferred engine's declaration.
     fn capabilities(&self, mode: SourceMode) -> Capabilities;
 
-    /// Start capturing one source in the given mode.
-    /// Payloads reach the hub through `sink`.
+    /// Capabilities for a specific engine of a mode. An engine that declares
+    /// nothing different reads the mode's declaration.
+    fn engine_capabilities(&self, mode: SourceMode, _engine: Engine) -> Capabilities {
+        self.capabilities(mode)
+    }
+
+    /// Website platform data for the page engine, when the adapter runs one.
+    fn website(&self) -> Option<WebsiteData> {
+        None
+    }
+
+    /// Sign-in data per mode, when the adapter offers sign-in.
+    fn signin(&self) -> SigninData {
+        SigninData::default()
+    }
+
+    /// The adapter's site-protocol module, when it has one.
+    fn site_protocol(&self) -> Option<Arc<dyn SiteProtocolModule>> {
+        None
+    }
+
+    /// Start capturing one source on the chosen engine of the mode.
+    /// Payloads reach the hub through `sink`. An engine the adapter does not
+    /// declare returns `engine.not_declared`.
     fn start(
         &self,
         mode: SourceMode,
+        engine: Engine,
         input: SourceInput,
         sink: SourceSink,
     ) -> Result<Box<dyn Source>, CoreError>;
@@ -249,142 +438,134 @@ pub fn not_a_channel() -> CoreError {
     CoreError::new(CoreErrorCode::InputNotAChannel)
 }
 
+/// Build the code for an engine a mode does not offer.
+pub fn engine_not_declared(engine: Engine) -> CoreError {
+    CoreError::with_data(
+        CoreErrorCode::EngineNotDeclared,
+        serde_json::json!({ "engine": engine.as_str() }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use tokio::sync::mpsc;
-    use tokio::sync::oneshot;
+    use crate::testkit::TestAdapter;
 
-    #[expect(dead_code)]
-    #[allow(clippy::type_complexity)]
-    struct StubSource {
-        source_id: SourceId,
-        adapter_id: String,
-        mode: SourceMode,
-        send_tx: mpsc::UnboundedSender<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>,
-        running: Arc<AtomicBool>,
-    }
-
-    impl Source for StubSource {
-        fn id(&self) -> SourceId {
-            self.source_id
-        }
-        fn adapter_id(&self) -> &str {
-            &self.adapter_id
-        }
-        fn mode(&self) -> SourceMode {
-            self.mode
-        }
-        fn send(
-            &self,
-            _text: &str,
-            _flags: SendFlags,
-        ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn stop(&self) {
-            self.running.store(false, Ordering::SeqCst);
-        }
-    }
-
-    struct StubAdapter {
-        id: String,
-        types: Vec<&'static str>,
-        modes: Vec<SourceMode>,
-        capabilities_map: std::collections::HashMap<SourceMode, Capabilities>,
-    }
-
-    impl Adapter for StubAdapter {
-        fn id(&self) -> &str {
-            &self.id
-        }
-        fn support(&self) -> Support {
-            Support::Limited
-        }
-        fn types(&self) -> &[&str] {
-            &self.types
-        }
-        fn input_kind(&self) -> InputKind {
-            InputKind::Handle
-        }
-        fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> {
-            Ok(SourceInput::Username("test_channel".into()))
-        }
-        fn modes(&self) -> &[SourceMode] {
-            &self.modes
-        }
-        fn capabilities(&self, mode: SourceMode) -> Capabilities {
-            self.capabilities_map
-                .get(&mode)
-                .cloned()
-                .unwrap_or_default()
-        }
-        fn start(
-            &self,
-            mode: SourceMode,
-            _input: SourceInput,
-            sink: SourceSink,
-        ) -> Result<Box<dyn Source>, CoreError> {
-            let (send_tx, _send_rx) = mpsc::unbounded_channel();
-            let source = StubSource {
-                source_id: sink.source_id(),
-                adapter_id: self.id.clone(),
-                mode,
-                send_tx,
-                running: Arc::new(AtomicBool::new(true)),
-            };
-            Ok(Box::new(source))
-        }
+    #[test]
+    fn engine_order_is_data_and_differs_by_mode() {
+        let adapter = TestAdapter::default();
+        assert_eq!(adapter.engines(SourceMode::Api), &[Engine::Api]);
+        assert_eq!(
+            adapter.engines(SourceMode::Website),
+            &[Engine::SiteProtocol, Engine::Page]
+        );
+        assert_eq!(
+            adapter.engines(SourceMode::Website)[0],
+            Engine::SiteProtocol
+        );
     }
 
     #[test]
-    fn source_id_is_assigned_by_hub() {
-        let source_id = SourceId(71);
-        assert_eq!(source_id.0, 71);
+    fn capabilities_differ_by_engine_in_one_mode() {
+        let adapter = TestAdapter::default();
+        let site = adapter.engine_capabilities(SourceMode::Website, Engine::SiteProtocol);
+        let page = adapter.engine_capabilities(SourceMode::Website, Engine::Page);
+        assert!(site.capture.chat);
+        assert!(page.capture.chat);
+        assert_eq!(site.capture.user_id, vec![SourceMode::Website]);
+        assert!(page.capture.user_id.is_empty());
+        assert_eq!(site.max_length(), page.max_length());
     }
 
     #[test]
-    fn source_sink_carries_source_id() {
+    fn website_data_and_signin_data_are_declared_as_data() {
+        let adapter = TestAdapter::default();
+        let website = adapter.website().expect("test adapter runs a page engine");
+        assert!(website.chat.address.contains("{channel}"));
+        assert!(!website.insert.input_selector.is_empty());
+        assert!(matches!(website.insert.submit, Submit::Key(_)));
+
+        let signin = adapter.signin();
+        assert!(signin.website.is_some());
+        assert!(signin.api.is_some());
+        assert!(!signin.api.unwrap().scopes.is_empty());
+    }
+
+    #[test]
+    fn site_protocol_module_registers_itself() {
+        let adapter = TestAdapter::default();
+        let module = adapter
+            .site_protocol()
+            .expect("test adapter has a site-protocol module");
+        assert_eq!(module.id(), "test-protocol");
+    }
+
+    #[tokio::test]
+    async fn site_protocol_engine_starts_through_the_module() {
+        let adapter = TestAdapter::default();
         let (tx, _rx) = mpsc::unbounded_channel();
         let sink = SourceSink::new(SourceId(71), tx);
-        assert_eq!(sink.source_id().0, 71);
+        let source = adapter
+            .start(
+                SourceMode::Website,
+                Engine::SiteProtocol,
+                SourceInput::Username("test".into()),
+                sink,
+            )
+            .unwrap();
+        assert_eq!(source.engine(), Engine::SiteProtocol);
+        assert_eq!(source.mode(), SourceMode::Website);
+        assert_eq!(source.id(), SourceId(71));
+    }
+
+    #[tokio::test]
+    async fn an_engine_the_mode_does_not_offer_is_refused_with_a_code() {
+        let adapter = TestAdapter::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let sink = SourceSink::new(SourceId(71), tx);
+        let error = adapter
+            .start(
+                SourceMode::Api,
+                Engine::Page,
+                SourceInput::Username("test".into()),
+                sink,
+            )
+            .err()
+            .expect("an engine the mode does not offer is refused");
+        assert_eq!(error.code, CoreErrorCode::EngineNotDeclared);
+        assert_eq!(error.data["engine"], serde_json::json!("page"));
     }
 
     #[test]
-    fn adapter_capabilities_differ_by_mode() {
-        let adapter = StubAdapter {
-            id: "test".into(),
-            types: vec!["test"],
-            modes: vec![SourceMode::Api, SourceMode::Website],
-            capabilities_map: {
-                let mut m = std::collections::HashMap::new();
-                m.insert(
-                    SourceMode::Api,
-                    Capabilities {
-                        send: Some(SendCapabilities {
-                            max_length: Some(500),
-                        }),
-                        ..Default::default()
-                    },
-                );
-                m.insert(SourceMode::Website, Capabilities::default());
-                m
-            },
-        };
-        assert_eq!(
-            adapter.capabilities(SourceMode::Api).max_length(),
-            Some(500)
-        );
-        assert_eq!(adapter.capabilities(SourceMode::Website).max_length(), None);
+    fn source_input_keeps_its_kind_and_value() {
+        let input = SourceInput::Username("test_channel".into());
+        assert_eq!(input.value(), "test_channel");
+        let json = serde_json::to_value(&input).unwrap();
+        assert_eq!(json, serde_json::json!({ "username": "test_channel" }));
+        let back: SourceInput = serde_json::from_value(json).unwrap();
+        assert_eq!(back, input);
     }
 
     #[test]
-    fn two_sources_of_one_adapter_get_different_ids() {
-        let (tx1, _rx1) = mpsc::unbounded_channel();
-        let (tx2, _rx2) = mpsc::unbounded_channel();
-        let sink1 = SourceSink::new(SourceId(71), tx1);
-        let sink2 = SourceSink::new(SourceId(72), tx2);
-        assert_ne!(sink1.source_id().0, sink2.source_id().0);
+    fn adapter_declarations_hold_no_upstream_host() {
+        let adapter = TestAdapter::default();
+        let mut values = vec![];
+        if let Some(website) = adapter.website() {
+            values.push(website.chat.address);
+        }
+        if let Some(signin) = adapter.signin().website {
+            values.push(signin.signin_address);
+            values.push(signin.account_check);
+        }
+        if let Some(signin) = adapter.signin().api {
+            values.push(signin.authorize_address);
+            values.push(signin.token_address);
+        }
+        for value in values {
+            assert!(
+                !crate::guard::is_upstream_host(value),
+                "upstream host in adapter data: {value}"
+            );
+        }
     }
 }

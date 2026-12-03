@@ -5,7 +5,9 @@
 //! `SourceSink`, the only ingest path. The hub asks the registry for type
 //! ownership and capabilities; it never compares a platform name.
 
-use crate::adapter::{SendFlags, Source, SourceId, SourceInput, SourceMode, SourceSink};
+use crate::adapter::{
+    SendFlags, Source, SourceId, SourceInfo, SourceInput, SourceMode, SourceSink, SourceState,
+};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::CoreEvent;
 use crate::registry::Registry;
@@ -169,6 +171,42 @@ impl HubHandle {
         self.command(HubCommand::StopSource { id })
     }
 
+    /// Every running source, lowest id first.
+    pub async fn sources(&self) -> Result<Vec<SourceInfo>, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(HubCommand::ListSources { reply })?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err(CoreError::new(CoreErrorCode::NotRunning)))
+    }
+
+    /// The state of one running source. An unknown id answers
+    /// `source.missing`.
+    pub async fn source_state(&self, id: SourceId) -> Result<SourceState, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(HubCommand::SourceState { id, reply })?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err(CoreError::new(CoreErrorCode::NotRunning)))
+    }
+
+    /// Post text through one running source, cut to its engine's length limit.
+    /// A missing source or an undeclared send answers the caller at once; the
+    /// send itself reports through [`HubEvent::ReplyRouted`] or
+    /// [`HubEvent::SendRefused`].
+    pub async fn send_text(&self, id: SourceId, text: &str, bot: bool) -> Result<(), CoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(HubCommand::Send {
+            id,
+            text: text.to_string(),
+            bot,
+            reply,
+        })?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err(CoreError::new(CoreErrorCode::NotRunning)))
+    }
+
     /// Hand the hub a window frame: a reply or bot post (`response`) or a
     /// request (`cmd`, `getSettings`). A request returns its answer.
     pub async fn frame(&self, frame: Value) -> Result<Option<Value>, CoreError> {
@@ -208,6 +246,19 @@ enum HubCommand {
     },
     StopSource {
         id: SourceId,
+    },
+    ListSources {
+        reply: oneshot::Sender<Result<Vec<SourceInfo>, CoreError>>,
+    },
+    SourceState {
+        id: SourceId,
+        reply: oneshot::Sender<Result<SourceState, CoreError>>,
+    },
+    Send {
+        id: SourceId,
+        text: String,
+        bot: bool,
+        reply: oneshot::Sender<Result<(), CoreError>>,
     },
     Frame {
         frame: Value,
@@ -293,6 +344,12 @@ impl ReflectionWindow {
     }
 }
 
+/// One running source and the facts `CoreHandle` reports about it.
+struct RunningSource {
+    source: Box<dyn Source>,
+    info: SourceInfo,
+}
+
 /// The message hub runtime.
 struct HubRuntime {
     registry: Arc<Registry>,
@@ -312,7 +369,7 @@ struct HubRuntime {
     /// The id the next started source gets.
     next_source_id: u64,
     /// Running sources, started through `Adapter::start`.
-    sources: HashMap<SourceId, Box<dyn Source>>,
+    sources: HashMap<SourceId, RunningSource>,
 }
 
 impl HubRuntime {
@@ -328,17 +385,67 @@ impl HubRuntime {
                 json!({ "adapter": adapter_id }),
             )
         })?;
+        // The preferred engine of the mode is tried first (`docs/PLATFORMS.md`,
+        // Website transport, Fallback and switching). Engine switching inside a
+        // source is the source runner's job; it keeps this id.
+        let engine = *adapter.engines(mode).first().ok_or_else(|| {
+            CoreError::with_data(
+                CoreErrorCode::EngineNotDeclared,
+                json!({ "adapter": adapter_id, "mode": mode }),
+            )
+        })?;
         let id = SourceId(self.next_source_id);
-        let source = adapter.start(mode, input, SourceSink::new(id, self.ingest_tx.clone()))?;
+        let source = adapter.start(
+            mode,
+            engine,
+            input.clone(),
+            SourceSink::new(id, self.ingest_tx.clone()),
+        )?;
         self.next_source_id += 1;
-        self.sources.insert(id, source);
+        let info = SourceInfo {
+            id,
+            adapter_id: adapter.id().to_string(),
+            mode,
+            engine,
+            input,
+            state: SourceState::Connected,
+        };
+        self.sources.insert(
+            id,
+            RunningSource {
+                source,
+                info: info.clone(),
+            },
+        );
+        let _ = self.core_events.send(CoreEvent::SourceState { info });
+        let _ = self.core_events.send(CoreEvent::SourcesChanged);
         Ok(id)
     }
 
     fn stop_source(&mut self, id: SourceId) {
-        if let Some(source) = self.sources.remove(&id) {
-            source.stop();
+        if let Some(entry) = self.sources.remove(&id) {
+            entry.source.stop();
+            let _ = self.core_events.send(CoreEvent::SourcesChanged);
         }
+    }
+
+    fn source_list(&self) -> Vec<SourceInfo> {
+        let mut list: Vec<SourceInfo> = self
+            .sources
+            .values()
+            .map(|entry| entry.info.clone())
+            .collect();
+        list.sort_by_key(|info| info.id.0);
+        list
+    }
+
+    fn source_state(&self, id: SourceId) -> Result<SourceState, CoreError> {
+        self.sources
+            .get(&id)
+            .map(|entry| entry.info.state.clone())
+            .ok_or_else(|| {
+                CoreError::with_data(CoreErrorCode::SourceMissing, json!({ "source": id.0 }))
+            })
     }
 
     /// The on/off state (`isExtensionOn`). A profile with no stored state is on,
@@ -370,7 +477,7 @@ impl HubRuntime {
             .or_else(|| {
                 source_tid
                     .and_then(|tid| self.sources.get(&SourceId(tid)))
-                    .map(|source| source.adapter_id().to_string())
+                    .map(|entry| entry.info.adapter_id.clone())
             })
             .unwrap_or_else(|| "unknown".to_string());
 
@@ -607,7 +714,7 @@ impl HubRuntime {
             self.publish(echo, "", None);
         }
         for id in self.reply_targets(frame.get("tid")) {
-            self.send_to_source(id, response, bot);
+            let _ = self.send_to_source(id, response, bot);
         }
     }
 
@@ -627,27 +734,31 @@ impl HubRuntime {
 
     /// Send through one source, cut to its `send.maxLength`. The send runs off
     /// the hub task, so a slow platform never holds ingest.
-    fn send_to_source(&mut self, id: u64, response: &str, bot: bool) {
-        let Some(source) = self.sources.get(&SourceId(id)) else {
+    fn send_to_source(&mut self, id: u64, response: &str, bot: bool) -> Result<(), CoreError> {
+        let Some(entry) = self.sources.get(&SourceId(id)) else {
             let _ = self.events.send(HubEvent::SendRefused {
                 source_id: id,
                 code: CoreErrorCode::SourceMissing,
             });
-            return;
+            return Err(CoreError::with_data(
+                CoreErrorCode::SourceMissing,
+                json!({ "source": id }),
+            ));
         };
-        let adapter_id = source.adapter_id().to_string();
-        let mode = source.mode();
-        if !self.registry.can(&adapter_id, mode, "send") {
+        let adapter_id = entry.info.adapter_id.clone();
+        let mode = entry.info.mode;
+        let engine = entry.info.engine;
+        if !self.registry.can_on(&adapter_id, mode, engine, "send") {
             let _ = self.events.send(HubEvent::SendRefused {
                 source_id: id,
                 code: CoreErrorCode::SendNotDeclared,
             });
-            return;
+            return Err(CoreError::with_data(
+                CoreErrorCode::SendNotDeclared,
+                json!({ "adapter": adapter_id, "engine": engine.as_str() }),
+            ));
         }
-        let max_length = self
-            .registry
-            .get(&adapter_id)
-            .and_then(|adapter| adapter.capabilities(mode).max_length());
+        let max_length = self.registry.max_length_on(&adapter_id, mode, engine);
         let text = match max_length {
             Some(max) => limit_string_utf16(response, max),
             None => response.to_string(),
@@ -655,7 +766,7 @@ impl HubRuntime {
         if !bot {
             self.reflection_window.record_send(id, &text, true);
         }
-        let sending = source.send(&text, SendFlags { bot });
+        let sending = entry.source.send(&text, SendFlags { bot });
         let events = self.events.clone();
         tokio::spawn(async move {
             let event = match sending.await {
@@ -672,6 +783,7 @@ impl HubRuntime {
             };
             let _ = events.send(event);
         });
+        Ok(())
     }
 
     /// The answer the engine gives to the window's requests
@@ -928,6 +1040,20 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             let _ = reply.send(runtime.start_source(&adapter_id, mode, input));
                         }
                         HubCommand::StopSource { id } => runtime.stop_source(id),
+                        HubCommand::ListSources { reply } => {
+                            let _ = reply.send(Ok(runtime.source_list()));
+                        }
+                        HubCommand::SourceState { id, reply } => {
+                            let _ = reply.send(runtime.source_state(id));
+                        }
+                        HubCommand::Send {
+                            id,
+                            text,
+                            bot,
+                            reply,
+                        } => {
+                            let _ = reply.send(runtime.send_to_source(id.0, &text, bot));
+                        }
                         HubCommand::Frame { frame, reply } => {
                             let _ = reply.send(runtime.handle_frame(&frame).await);
                         }
@@ -936,8 +1062,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 else => break,
             }
         }
-        for (_, source) in runtime.sources.drain() {
-            source.stop();
+        for (_, entry) in runtime.sources.drain() {
+            entry.source.stop();
         }
     });
 
@@ -948,7 +1074,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
 mod tests {
     use super::*;
     use crate::adapter::{
-        Adapter, Capabilities, InputKind, SendCapabilities, SourceHandle, Support,
+        Adapter, Capabilities, Engine, InputKind, SendCapabilities, SourceHandle, Support,
     };
     use crate::relay::RelayConfig;
     use crate::settings::temp_profile;
@@ -995,6 +1121,7 @@ mod tests {
         fn start(
             &self,
             mode: SourceMode,
+            engine: Engine,
             _input: SourceInput,
             sink: SourceSink,
         ) -> Result<Box<dyn Source>, CoreError> {
@@ -1011,7 +1138,13 @@ mod tests {
                     let _ = reply.send(Ok(()));
                 }
             });
-            Ok(Box::new(SourceHandle::new(id, self.id.clone(), mode, tx)))
+            Ok(Box::new(SourceHandle::new(
+                id,
+                self.id.clone(),
+                mode,
+                engine,
+                tx,
+            )))
         }
     }
 
