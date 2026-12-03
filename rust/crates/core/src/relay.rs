@@ -11,11 +11,15 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::http::Request;
 use tokio_tungstenite::tungstenite::Message;
+
+/// Type alias for the hub handler to reduce type complexity.
+type HubHandler = Arc<Mutex<dyn Fn(&Value) -> bool + Send + Sync>>;
 
 /// New-install default from `desktop/resources/local-websocket-config.js:7`.
 pub const DEFAULT_PORT: u16 = 3003;
@@ -142,6 +146,10 @@ enum Input {
         id: u64,
         text: String,
     },
+    /// Hub publishing a frame directly (sender_id = 0 for hub).
+    HubPublish {
+        text: String,
+    },
     Disconnected {
         id: u64,
     },
@@ -149,6 +157,10 @@ enum Input {
         reply: oneshot::Sender<RelayStatus>,
     },
     Shutdown,
+    /// Register a hub handler that receives frames before routing.
+    RegisterHubHandler {
+        handler: HubHandler,
+    },
 }
 
 /// A handle to a running relay. `stop` sends a shutdown command; dropping the
@@ -179,6 +191,30 @@ impl RelayHandle {
 
     pub fn stop(&self) {
         let _ = self.input.send(Input::Shutdown);
+    }
+
+    /// Publish a frame from the hub directly to the relay router.
+    /// The frame is routed as if sent by sender_id = 0 (hub).
+    pub fn publish(&self, text: String) -> Result<(), CoreError> {
+        self.input.send(Input::HubPublish { text }).map_err(|_| {
+            CoreError::with_data(
+                CoreErrorCode::NotRunning,
+                serde_json::json!({ "operation": "publish" }),
+            )
+        })
+    }
+
+    /// Register a handler that intercepts frames before routing.
+    /// Used by the hub to process replies/bot messages.
+    pub fn register_hub_handler(&self, handler: HubHandler) -> Result<(), CoreError> {
+        self.input
+            .send(Input::RegisterHubHandler { handler })
+            .map_err(|_| {
+                CoreError::with_data(
+                    CoreErrorCode::NotRunning,
+                    serde_json::json!({ "operation": "register_hub_handler" }),
+                )
+            })
     }
 }
 
@@ -230,6 +266,7 @@ pub async fn start(
         // so a plain map needs no lock.
         let mut clients: HashMap<u64, Client> = HashMap::new();
         let mut pending_callbacks: HashMap<String, oneshot::Sender<String>> = HashMap::new();
+        let mut hub_handler: Option<HubHandler> = None;
         let mut receiver = receiver;
         while let Some(input) = receiver.recv().await {
             match input {
@@ -238,6 +275,9 @@ pub async fn start(
                     let _ = events.send(CoreEvent::RelayStatus {
                         status: status_from(&config, clients.len()),
                     });
+                }
+                Input::RegisterHubHandler { handler } => {
+                    hub_handler = Some(handler);
                 }
                 Input::Disconnected { id } => {
                     clients.remove(&id);
@@ -266,6 +306,21 @@ pub async fn start(
                         continue;
                     }
                     route(&clients, id, &text, &mut pending_callbacks);
+                }
+                Input::HubPublish { text } => {
+                    // Hub publishes with sender_id = 0. Route to clients with in:4.
+                    let value: Value = match serde_json::from_str(&text) {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    };
+                    // Let hub handler intercept first
+                    if let Some(handler) = &hub_handler {
+                        let h = handler.lock().await;
+                        if h(&value) {
+                            continue; // Handler consumed the frame
+                        }
+                    }
+                    route(&clients, 0, &text, &mut pending_callbacks);
                 }
                 Input::Status { reply } => {
                     let _ = reply.send(status_from(&config, clients.len()));
@@ -453,24 +508,42 @@ fn route(
         .or(sender_out);
 
     let mut targets = Vec::new();
-    let Some(sender) = clients.get(&sender_id) else {
-        return;
-    };
-    let Some(room) = sender.join.room.as_ref() else {
-        return;
-    };
-    for (id, client) in clients.iter() {
-        if *id == sender_id || client.join.room.as_ref() != Some(room) {
-            continue;
-        }
-        match (&client.join.inn, &out_channel) {
-            (Some(inn), Some(channel)) => {
-                if inn.same(channel) {
-                    targets.push(client.tx.clone());
+
+    // Special case: hub publishes (sender_id = 0) route to all clients
+    // with matching in channel, regardless of room.
+    if sender_id == 0 {
+        for (_, client) in clients.iter() {
+            match (&client.join.inn, &out_channel) {
+                (Some(inn), Some(channel)) => {
+                    if inn.same(channel) {
+                        targets.push(client.tx.clone());
+                    }
                 }
+                (Some(_), None) | (None, Some(_)) => {}
+                (None, None) => targets.push(client.tx.clone()),
             }
-            (Some(_), None) | (None, Some(_)) => {}
-            (None, None) => targets.push(client.tx.clone()),
+        }
+    } else {
+        // Normal client: must be registered and in a room
+        let Some(sender) = clients.get(&sender_id) else {
+            return;
+        };
+        let Some(room) = sender.join.room.as_ref() else {
+            return;
+        };
+        for (id, client) in clients.iter() {
+            if *id == sender_id || client.join.room.as_ref() != Some(room) {
+                continue;
+            }
+            match (&client.join.inn, &out_channel) {
+                (Some(inn), Some(channel)) => {
+                    if inn.same(channel) {
+                        targets.push(client.tx.clone());
+                    }
+                }
+                (Some(_), None) | (None, Some(_)) => {}
+                (None, None) => targets.push(client.tx.clone()),
+            }
         }
     }
     for tx in targets {
