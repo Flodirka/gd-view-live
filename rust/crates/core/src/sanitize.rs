@@ -17,7 +17,6 @@
 
 use crate::htmltag::{get_attrs, get_tag_name, parse_attr, remove_ranges, slice_chars};
 use crate::js::JS_SPACE;
-use url::Url;
 
 /// SVG attributes every SVG tag in the white list may carry.
 const SVG_GLOBAL_ATTRS: &[&str] = &[
@@ -263,10 +262,222 @@ pub fn sanitize_url(value: &str, allow_data_image: bool) -> String {
     if has_unsafe_url_characters(raw) {
         return String::new();
     }
-    match Url::parse(raw) {
-        Ok(parsed) if parsed.scheme() == "http" || parsed.scheme() == "https" => parsed.to_string(),
-        _ => String::new(),
+    web_url_href(raw).unwrap_or_default()
+}
+
+/// `new URL(raw).href` for an absolute `http:` or `https:` address, by the
+/// WHATWG URL rules. `None` for any other scheme or an invalid address.
+///
+/// Callers have removed controls, spaces and `<>"'\``. Two differences from
+/// a browser: a host with a non-ASCII letter (an IDN host, which a browser
+/// writes in punycode) and an IPv6 host give `None`, so the link is dropped.
+fn web_url_href(raw: &str) -> Option<String> {
+    let colon = raw.find(':')?;
+    let scheme = raw[..colon].to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let rest = raw[colon + 1..].trim_start_matches(['/', '\\']);
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+
+    let (userinfo, host_port) = match authority.rfind('@') {
+        Some(at) => (Some(&authority[..at]), &authority[at + 1..]),
+        None => (None, authority),
+    };
+    let (host, port) = match host_port.rfind(':') {
+        Some(at) => (&host_port[..at], Some(&host_port[at + 1..])),
+        None => (host_port, None),
+    };
+    let mut href = format!("{scheme}://");
+    if let Some(userinfo) = userinfo {
+        let (user, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+        push_encoded(&mut href, user, USERINFO_SET);
+        if !password.is_empty() {
+            href.push(':');
+            push_encoded(&mut href, password, USERINFO_SET);
+        }
+        if !user.is_empty() || !password.is_empty() {
+            href.push('@');
+        }
     }
+    href.push_str(&web_host(host)?);
+    if let Some(port) = port.filter(|port| !port.is_empty()) {
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number: u32 = port.trim_start_matches('0').parse().unwrap_or(0);
+        if number > 65535 {
+            return None;
+        }
+        if number != default_port {
+            href.push_str(&format!(":{number}"));
+        }
+    }
+
+    let (before_fragment, fragment) = match tail.split_once('#') {
+        Some((head, fragment)) => (head, Some(fragment)),
+        None => (tail, None),
+    };
+    let (path, query) = match before_fragment.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (before_fragment, None),
+    };
+    href.push_str(&web_path(path));
+    if let Some(query) = query {
+        href.push('?');
+        push_encoded(&mut href, query, "");
+    }
+    if let Some(fragment) = fragment {
+        href.push('#');
+        push_encoded(&mut href, fragment, "");
+    }
+    Some(href)
+}
+
+/// ASCII characters a browser percent-encodes in the user name and password,
+/// beside the characters that callers have already removed.
+const USERINFO_SET: &str = "/:;=@[\\]^|{}";
+
+/// ASCII characters a browser percent-encodes in a path segment.
+const PATH_SET: &str = "^{}";
+
+/// Append `value`, percent-encoding non-ASCII bytes and the ASCII in `set`.
+fn push_encoded(out: &mut String, value: &str, set: &str) {
+    for ch in value.chars() {
+        if ch.is_ascii() && !set.contains(ch) {
+            out.push(ch);
+        } else {
+            let mut bytes = [0u8; 4];
+            for byte in ch.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+}
+
+/// The serialized host: percent-decoded, ASCII-lowercased; an IPv4 address
+/// in any form the WHATWG parser accepts becomes dotted decimal.
+fn web_host(host: &str) -> Option<String> {
+    let bytes = percent_decode(host);
+    let host = String::from_utf8(bytes).ok()?;
+    if host.is_empty() || !host.is_ascii() {
+        return None;
+    }
+    if host
+        .chars()
+        .any(|ch| ch.is_ascii_control() || " #%/:<>?@[\\]^|".contains(ch))
+    {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    let last = host.strip_suffix('.').unwrap_or(&host);
+    let last = last.rsplit('.').next().unwrap_or("");
+    let numeric = !last.is_empty()
+        && (last.bytes().all(|b| b.is_ascii_digit())
+            || (last.starts_with("0x") && last[2..].bytes().all(|b| b.is_ascii_hexdigit())));
+    if numeric {
+        return ipv4(&host);
+    }
+    Some(host)
+}
+
+/// WHATWG IPv4 parser: 1 to 4 parts, each decimal, `0x` hex or `0` octal.
+fn ipv4(host: &str) -> Option<String> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 4 {
+        return None;
+    }
+    let mut numbers = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let (digits, radix) = if let Some(hex) = part.strip_prefix("0x").or(part.strip_prefix("0X"))
+        {
+            (hex, 16)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (&part[1..], 8)
+        } else {
+            (*part, 10)
+        };
+        let value = if digits.is_empty() {
+            if radix == 10 {
+                return None;
+            }
+            0
+        } else {
+            u64::from_str_radix(digits, radix).ok()?
+        };
+        numbers.push(value);
+    }
+    let (last, head) = numbers.split_last()?;
+    if head.iter().any(|&n| n > 255) || *last >= 256u64.pow(5 - numbers.len() as u32) {
+        return None;
+    }
+    let mut address = *last;
+    for (index, &n) in head.iter().enumerate() {
+        address += n << (8 * (3 - index));
+    }
+    Some(format!(
+        "{}.{}.{}.{}",
+        address >> 24,
+        (address >> 16) & 255,
+        (address >> 8) & 255,
+        address & 255
+    ))
+}
+
+/// The serialized path: `\\` is a separator, `.` and `..` segments
+/// (also as `%2e`) are resolved, an empty path is `/`.
+fn web_path(path: &str) -> String {
+    let mut segments: Vec<String> = Vec::new();
+    let raw: Vec<&str> = if path.is_empty() {
+        Vec::new()
+    } else {
+        path[1..].split(['/', '\\']).collect()
+    };
+    let count = raw.len();
+    for (index, segment) in raw.into_iter().enumerate() {
+        let lower = segment.to_ascii_lowercase();
+        let single = matches!(lower.as_str(), "." | "%2e");
+        let double = matches!(lower.as_str(), ".." | ".%2e" | "%2e." | "%2e%2e");
+        let last = index + 1 == count;
+        if double {
+            segments.pop();
+            if last {
+                segments.push(String::new());
+            }
+        } else if single {
+            if last {
+                segments.push(String::new());
+            }
+        } else {
+            let mut encoded = String::new();
+            push_encoded(&mut encoded, segment, PATH_SET);
+            segments.push(encoded);
+        }
+    }
+    format!("/{}", segments.join("/"))
+}
+
+fn percent_decode(value: &str) -> Vec<u8> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+        if bytes[index] == b'%' {
+            if let (Some(high), Some(low)) = (hex(index + 1), hex(index + 2)) {
+                out.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    out
 }
 
 /// `data:image/(png|jpe?g|gif|webp|avif);base64,<base64>`.
@@ -1021,6 +1232,84 @@ mod tests {
         let html = "<div>5 < 10</div>";
         let result = filter_xss(html);
         assert!(result.contains("5 &lt; 10"));
+    }
+
+    /// Expected values: `new URL(raw, "file:///app/background.html").href` in
+    /// Node 24 for an http(s) result, else "" (the rule of `sanitizeXSSUrl`
+    /// on a page that is not http).
+    #[test]
+    fn sanitize_url_matches_the_browser_url_parser() {
+        let cases = [
+            ("https://example.com", "https://example.com/"),
+            ("HTTP://Example.COM/A/B", "http://example.com/A/B"),
+            ("https://example.com:443/x", "https://example.com/x"),
+            ("http://example.com:80", "http://example.com/"),
+            ("http://example.com:8080/", "http://example.com:8080/"),
+            ("https://example.com:0080/", "https://example.com:80/"),
+            ("https://example.com:99999/", ""),
+            ("https://example.com:12a/", ""),
+            ("https://example.com:/p", "https://example.com/p"),
+            ("https:example.com/path", "https://example.com/path"),
+            ("https:///example.com", "https://example.com/"),
+            (r"http:\example.com\a\b", "http://example.com/a/b"),
+            ("https://a/b/../c", "https://a/c"),
+            ("https://a/b/./c/.", "https://a/b/c/"),
+            ("https://a/b/c/..", "https://a/b/"),
+            ("https://a/%2e%2E/x", "https://a/x"),
+            ("https://a/b/%2e", "https://a/b/"),
+            ("https://a/{x}|^", "https://a/%7Bx%7D|%5E"),
+            (
+                "https://a/p?q={1}|^&x=ü#frag{}ü",
+                "https://a/p?q={1}|^&x=%C3%BC#frag{}%C3%BC",
+            ),
+            ("https://a/ü/é", "https://a/%C3%BC/%C3%A9"),
+            ("https://user:pa:ss@host/", "https://user:pa%3Ass@host/"),
+            ("https://@host/", "https://host/"),
+            ("https://:pw@host/", "https://:pw@host/"),
+            ("https://us{er@ho@st/", "https://us%7Ber%40ho@st/"),
+            ("https://ex%41mple.com/", "https://example.com/"),
+            ("https://exa_mple.com/", "https://exa_mple.com/"),
+            ("https://0x7f.1/", "https://127.0.0.1/"),
+            ("https://127.0.0.1/", "https://127.0.0.1/"),
+            ("https://2130706433/", "https://127.0.0.1/"),
+            ("https://0177.0.0.01/", "https://127.0.0.1/"),
+            ("https://1.2.3.4.5/", ""),
+            ("https://256.1.1.1/", ""),
+            ("https://1.2.3.256/", ""),
+            ("https://example.com./", "https://example.com./"),
+            ("https://xn--nxasmq6b.com/", "https://xn--nxasmq6b.com/"),
+            ("https://exa%20mple.com/", ""),
+            ("https://a.b/c?", "https://a.b/c?"),
+            ("https://a.b/c#", "https://a.b/c#"),
+            ("https://a.b?x", "https://a.b/?x"),
+            ("https://a.b#y", "https://a.b/#y"),
+            ("javascript:alert(1)", ""),
+            ("mailto:a@b.c", ""),
+            ("emote.png", ""),
+            ("ftp://x/", ""),
+            ("https:", ""),
+            ("https://", ""),
+            ("HtTpS://A.B/C%41", "https://a.b/C%41"),
+            ("https://a.b/c%zz", "https://a.b/c%zz"),
+            ("https://a.b/%", "https://a.b/%"),
+            ("https://1.2.3/", "https://1.2.0.3/"),
+            ("https://0x/", "https://0.0.0.0/"),
+            ("https://foo.0x10/", ""),
+            ("https://foo.09/", ""),
+            ("https://a.b:65535/", "https://a.b:65535/"),
+            ("https://a.b:65536/", ""),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(sanitize_url(raw, false), expected, "input {raw}");
+        }
+    }
+
+    /// The two documented differences: a browser writes an IDN host in
+    /// punycode and keeps an IPv6 host; the core drops both links.
+    #[test]
+    fn sanitize_url_drops_idn_and_ipv6_hosts() {
+        assert_eq!(sanitize_url("https://ドメイン.jp/", false), "");
+        assert_eq!(sanitize_url("https://[::1]/", false), "");
     }
 
     #[test]
