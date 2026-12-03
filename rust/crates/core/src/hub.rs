@@ -7,9 +7,9 @@
 use crate::adapter::{SendFlags, Source, SourceHandle, SourceId, SourceMode};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::registry::Registry;
-use crate::settings::SettingsStore;
 use crate::relay::RelayHandle;
 use crate::sanitize::{filter_xss, sanitize_url};
+use crate::settings::SettingsStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -49,7 +49,12 @@ pub enum HubEvent {
     /// A message was published to the dock channel.
     Published { message: HubMessage },
     /// A reply was routed to an adapter.
-    ReplyRouted { adapter_id: String, source: String, text: String, bot: bool },
+    ReplyRouted {
+        adapter_id: String,
+        source: String,
+        text: String,
+        bot: bool,
+    },
     /// A send was refused (missing capability).
     SendRefused { adapter_id: String, reason: String },
 }
@@ -69,7 +74,11 @@ impl HubHandle {
     pub fn send_reply(&self, tids: Vec<u64>, response: String) -> Result<(), CoreError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
-            .send(HubCommand::Reply { tids, response, reply_sender: reply_tx })
+            .send(HubCommand::Reply {
+                tids,
+                response,
+                reply_sender: reply_tx,
+            })
             .map_err(|_| {
                 CoreError::with_data(
                     CoreErrorCode::NotRunning,
@@ -86,7 +95,11 @@ impl HubHandle {
     pub fn send_bot(&self, tid: u64, response: String) -> Result<(), CoreError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
-            .send(HubCommand::Bot { tid, response, reply_sender: reply_tx })
+            .send(HubCommand::Bot {
+                tid,
+                response,
+                reply_sender: reply_tx,
+            })
             .map_err(|_| {
                 CoreError::with_data(
                     CoreErrorCode::NotRunning,
@@ -150,7 +163,8 @@ impl NoduplicatesWindow {
         let key = format!("{}:{}:{}", adapter_id, user, text);
 
         // Clean old entries
-        self.entries.retain(|_, ts| now.duration_since(*ts).as_millis() < NODUPLICATES_WINDOW_MS as u128);
+        self.entries
+            .retain(|_, ts| now.duration_since(*ts).as_millis() < NODUPLICATES_WINDOW_MS as u128);
 
         if self.entries.contains_key(&key) {
             return true;
@@ -185,7 +199,8 @@ impl ReflectionWindow {
         };
 
         // Clean old entries (10 second window)
-        self.entries.retain(|_, (_, ts)| now.duration_since(*ts).as_millis() < DUPLICATE_WINDOW_MS as u128);
+        self.entries
+            .retain(|_, (_, ts)| now.duration_since(*ts).as_millis() < DUPLICATE_WINDOW_MS as u128);
 
         if let Some((stored_text, _)) = self.entries.get(&source_tid) {
             if *stored_text == normalized {
@@ -203,7 +218,8 @@ impl ReflectionWindow {
         } else {
             sanitize_message_for_tracking(text)
         };
-        self.entries.insert(source_tid, (normalized, Instant::now()));
+        self.entries
+            .insert(source_tid, (normalized, Instant::now()));
     }
 }
 
@@ -280,24 +296,37 @@ impl HubRuntime {
             .unwrap_or(false);
         if show_own && is_extension_on(&settings_snapshot) {
             let source_tid = payload.get("tid").and_then(Value::as_u64).unwrap_or(0);
-            let chatmessage = payload.get("chatmessage").and_then(Value::as_str).unwrap_or("");
-            let textonly = payload.get("textonly").and_then(Value::as_bool).unwrap_or(false);
-            let has_donation = payload.get("hasDonation").and_then(Value::as_bool).unwrap_or(false);
-            let is_host = payload.get("host").and_then(Value::as_bool).unwrap_or(false);
+            let chatmessage = payload
+                .get("chatmessage")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let textonly = payload
+                .get("textonly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let has_donation = payload
+                .get("hasDonation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_host = payload
+                .get("host")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let event = payload.get("event").and_then(Value::as_str).is_some();
 
-            if source_tid != 0
-                && !chatmessage.is_empty()
-                && !event
-                && !has_donation
-                && !is_host
-            {
+            if source_tid != 0 && !chatmessage.is_empty() && !event && !has_donation && !is_host {
                 // Check if this is a reflection of an own reply (isDisplayedDockReply)
-                if self.reflection_window.check(source_tid, chatmessage, textonly) {
+                if self
+                    .reflection_window
+                    .check(source_tid, chatmessage, textonly)
+                {
                     return None;
                 }
                 // Check exact duplicate already received (checkExactDuplicateAlreadyReceived)
-                if self.reflection_window.check(source_tid, chatmessage, textonly) {
+                if self
+                    .reflection_window
+                    .check(source_tid, chatmessage, textonly)
+                {
                     return None;
                 }
             }
@@ -332,20 +361,28 @@ impl HubRuntime {
         payload["containsBadWords"] = json!(false);
 
         // Store pending reply mapping: tid -> (adapter_id, source)
-        self.pending_replies
-            .insert(source_tid, (source_adapter_id.clone(), payload_type.clone()));
+        self.pending_replies.insert(
+            source_tid,
+            (source_adapter_id.clone(), payload_type.clone()),
+        );
 
         // Create a source handle for this tid so replies can be sent
-        if let std::collections::hash_map::Entry::Vacant(e) = self.sources.entry(SourceId(source_tid)) {
-            let (send_tx, mut send_rx) = mpsc::unbounded_channel::<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>();
-            
+        if let std::collections::hash_map::Entry::Vacant(e) =
+            self.sources.entry(SourceId(source_tid))
+        {
+            let (send_tx, mut send_rx) = mpsc::unbounded_channel::<(
+                String,
+                SendFlags,
+                oneshot::Sender<Result<(), CoreError>>,
+            )>();
+
             // Spawn a task to handle send requests and respond to the oneshot
             tokio::spawn(async move {
                 while let Some((_text, _flags, reply_tx)) = send_rx.recv().await {
                     let _ = reply_tx.send(Ok(()));
                 }
             });
-            
+
             let source_handle = SourceHandle::new(
                 SourceId(source_tid),
                 source_adapter_id.clone(),
@@ -412,10 +449,18 @@ impl HubRuntime {
         }
 
         // Donations and host messages are never hidden (chat-filters.js line 27)
-        if payload.get("hasDonation").and_then(Value::as_bool).unwrap_or(false) {
+        if payload
+            .get("hasDonation")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return false;
         }
-        if payload.get("host").and_then(Value::as_bool).unwrap_or(false) {
+        if payload
+            .get("host")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return false;
         }
 
@@ -485,7 +530,12 @@ impl HubRuntime {
         }
     }
 
-    async fn handle_reply(&mut self, tids: Vec<u64>, response: String, bot: bool) -> Result<(), CoreError> {
+    async fn handle_reply(
+        &mut self,
+        tids: Vec<u64>,
+        response: String,
+        bot: bool,
+    ) -> Result<(), CoreError> {
         let settings = self.settings.snapshot();
         let show_own = settings
             .get("showdocksentmessages")
@@ -529,7 +579,10 @@ impl HubRuntime {
 
                 // Send through source
                 let flags = SendFlags { bot };
-                let source_handle = self.sources.get(&SourceId(tid)).expect("source should exist");
+                let source_handle = self
+                    .sources
+                    .get(&SourceId(tid))
+                    .expect("source should exist");
                 match source_handle.send(&text, flags).await {
                     Ok(()) => {
                         // Record to send log for test_control
@@ -616,7 +669,10 @@ impl HubRuntime {
             "getOnOffState" => {
                 // Return extension on/off state
                 let settings = self.settings.snapshot();
-                let state = settings.get("isExtensionOn").and_then(|v| v.as_bool()).unwrap_or(true);
+                let state = settings
+                    .get("isExtensionOn")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
                 Some(json!({ "state": state }))
             }
             "getSettings" => {
@@ -634,7 +690,10 @@ impl HubRuntime {
             }
             "setOnOffState" => {
                 // Toggle extension on/off
-                let value = frame.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                let value = frame
+                    .get("value")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let _ = self.settings.set("isExtensionOn", json!(value));
                 Some(json!({ "state": value }))
             }
@@ -679,7 +738,10 @@ impl HubRuntime {
 
 /// Helper: check if extension is on
 fn is_extension_on(settings: &Value) -> bool {
-    settings.get("isExtensionOn").and_then(|v| v.as_bool()).unwrap_or(true)
+    settings
+        .get("isExtensionOn")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
 }
 
 /// Helper: check if payload has donation or host
@@ -900,7 +962,8 @@ pub async fn start_hub(
 mod tests {
     use super::*;
     use crate::adapter::{
-        Adapter, Capabilities, InputKind, SendCapabilities, Source, SourceInput, SourceMode, SourceSink, Support,
+        Adapter, Capabilities, InputKind, SendCapabilities, Source, SourceInput, SourceMode,
+        SourceSink, Support,
     };
     use crate::error::CoreError;
     use crate::relay::RelayConfig;
@@ -908,8 +971,8 @@ mod tests {
     use std::collections::HashMap;
     use std::net::TcpListener;
     use std::sync::Arc;
-    use tokio::sync::broadcast;
     use std::time::Duration;
+    use tokio::sync::broadcast;
 
     struct TestAdapter {
         id: String,
@@ -919,16 +982,36 @@ mod tests {
     }
 
     impl Adapter for TestAdapter {
-        fn id(&self) -> &str { &self.id }
-        fn support(&self) -> Support { Support::Tested }
-        fn types(&self) -> &[&str] { &self.types }
-        fn input_kind(&self) -> InputKind { InputKind::Handle }
-        fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> { Ok(SourceInput::Username("test".into())) }
-        fn modes(&self) -> &[SourceMode] { &self.modes }
-        fn capabilities(&self, mode: SourceMode) -> Capabilities {
-            self.capabilities_map.get(&mode).cloned().unwrap_or_default()
+        fn id(&self) -> &str {
+            &self.id
         }
-        fn start(&self, _mode: SourceMode, _input: SourceInput, _sink: SourceSink) -> Result<Box<dyn Source>, CoreError> {
+        fn support(&self) -> Support {
+            Support::Tested
+        }
+        fn types(&self) -> &[&str] {
+            &self.types
+        }
+        fn input_kind(&self) -> InputKind {
+            InputKind::Handle
+        }
+        fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> {
+            Ok(SourceInput::Username("test".into()))
+        }
+        fn modes(&self) -> &[SourceMode] {
+            &self.modes
+        }
+        fn capabilities(&self, mode: SourceMode) -> Capabilities {
+            self.capabilities_map
+                .get(&mode)
+                .cloned()
+                .unwrap_or_default()
+        }
+        fn start(
+            &self,
+            _mode: SourceMode,
+            _input: SourceInput,
+            _sink: SourceSink,
+        ) -> Result<Box<dyn Source>, CoreError> {
             Ok(Box::new(SourceHandle::new(
                 SourceId(71),
                 self.id.clone(),
@@ -949,16 +1032,26 @@ mod tests {
             modes: vec![SourceMode::Website, SourceMode::Api],
             capabilities_map: {
                 let mut m = HashMap::new();
-                m.insert(SourceMode::Website, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(500) }),
-                    signin: Default::default(),
-                });
-                m.insert(SourceMode::Api, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(500) }),
-                    signin: Default::default(),
-                });
+                m.insert(
+                    SourceMode::Website,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(500),
+                        }),
+                        signin: Default::default(),
+                    },
+                );
+                m.insert(
+                    SourceMode::Api,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(500),
+                        }),
+                        signin: Default::default(),
+                    },
+                );
                 m
             },
         });
@@ -968,16 +1061,26 @@ mod tests {
             modes: vec![SourceMode::Website, SourceMode::Api],
             capabilities_map: {
                 let mut m = HashMap::new();
-                m.insert(SourceMode::Website, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(200) }),
-                    signin: Default::default(),
-                });
-                m.insert(SourceMode::Api, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(200) }),
-                    signin: Default::default(),
-                });
+                m.insert(
+                    SourceMode::Website,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(200),
+                        }),
+                        signin: Default::default(),
+                    },
+                );
+                m.insert(
+                    SourceMode::Api,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(200),
+                        }),
+                        signin: Default::default(),
+                    },
+                );
                 m
             },
         });
@@ -1170,13 +1273,18 @@ mod tests {
         let mut published_after_echo = 0;
         while let Ok(event) = hub_rx.try_recv() {
             if let HubEvent::Published { message } = event {
-                if message.payload.get("chatmessage").and_then(Value::as_str) == Some("my reply") && message.payload.get("host").and_then(Value::as_bool) != Some(true) {
+                if message.payload.get("chatmessage").and_then(Value::as_str) == Some("my reply")
+                    && message.payload.get("host").and_then(Value::as_bool) != Some(true)
+                {
                     published_after_echo += 1;
                 }
             }
         }
         // The reflection should be dropped (isDisplayedDockReply logic)
-        assert_eq!(published_after_echo, 0, "Reflection of own reply should be dropped");
+        assert_eq!(
+            published_after_echo, 0,
+            "Reflection of own reply should be dropped"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1255,7 +1363,10 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 1, "Expected 1 published message (blocked word filtered)");
+        assert_eq!(
+            count, 1,
+            "Expected 1 published message (blocked word filtered)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1296,7 +1407,10 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 1, "Expected 1 published message (muted user filtered with unicode lowercase)");
+        assert_eq!(
+            count, 1,
+            "Expected 1 published message (muted user filtered with unicode lowercase)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1340,7 +1454,10 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 2, "Expected 2 published messages (donation and host pass despite blocked word)");
+        assert_eq!(
+            count, 2,
+            "Expected 2 published messages (donation and host pass despite blocked word)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1368,7 +1485,10 @@ mod tests {
         let hub = start_hub(registry, settings, relay, hub_events).await;
 
         // Empty text (should not be hidden by filters)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "", "chatname": "user", "textonly": true })).unwrap();
+        hub.inject_capture(
+            json!({ "type": "twitch", "chatmessage": "", "chatname": "user", "textonly": true }),
+        )
+        .unwrap();
 
         tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -1378,7 +1498,10 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 1, "Expected 1 published message (empty text not hidden)");
+        assert_eq!(
+            count, 1,
+            "Expected 1 published message (empty text not hidden)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

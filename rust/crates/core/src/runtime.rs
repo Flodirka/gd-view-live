@@ -1,5 +1,10 @@
 //! Core runtime: one current-thread Tokio runtime on one background thread.
 
+#[cfg(feature = "test-control")]
+use crate::adapter::{
+    Adapter, Capabilities, InputKind, SendCapabilities, SendFlags, SigninCapabilities, SourceInput,
+    SourceMode, SourceSink, Support,
+};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
 use crate::hub;
@@ -8,14 +13,12 @@ use crate::registry::Registry;
 use crate::relay::{self, RelayConfig, RelayHandle};
 use crate::settings::{self, SettingsStore};
 #[cfg(feature = "test-control")]
-use crate::adapter::{Adapter, Capabilities, InputKind, SendCapabilities, SendFlags, SigninCapabilities, SourceInput, SourceMode, SourceSink, Support};
-#[cfg(feature = "test-control")]
 use std::collections::BTreeSet;
-#[cfg(feature = "test-control")]
-use tokio::sync::{mpsc, oneshot};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
+#[cfg(feature = "test-control")]
+use tokio::sync::{mpsc, oneshot};
 
 /// All startup inputs. Tests and fixture runs pass explicit ports and roots;
 /// the headless binary reads the same names from the environment.
@@ -61,16 +64,32 @@ struct TestAdapter {
 impl TestAdapter {
     fn new() -> Self {
         let mut capabilities_map = std::collections::HashMap::new();
-        capabilities_map.insert(SourceMode::Api, Capabilities {
-            capture: Default::default(),
-            send: Some(SendCapabilities { max_length: Some(500) }),
-            signin: SigninCapabilities { website: false, api: true },
-        });
-        capabilities_map.insert(SourceMode::Website, Capabilities {
-            capture: Default::default(),
-            send: Some(SendCapabilities { max_length: Some(500) }),
-            signin: SigninCapabilities { website: true, api: false },
-        });
+        capabilities_map.insert(
+            SourceMode::Api,
+            Capabilities {
+                capture: Default::default(),
+                send: Some(SendCapabilities {
+                    max_length: Some(500),
+                }),
+                signin: SigninCapabilities {
+                    website: false,
+                    api: true,
+                },
+            },
+        );
+        capabilities_map.insert(
+            SourceMode::Website,
+            Capabilities {
+                capture: Default::default(),
+                send: Some(SendCapabilities {
+                    max_length: Some(500),
+                }),
+                signin: SigninCapabilities {
+                    website: true,
+                    api: false,
+                },
+            },
+        );
         Self {
             id: "test".into(),
             types: vec!["test", "twitch", "youtube", "youtubeshorts"],
@@ -101,7 +120,10 @@ impl Adapter for TestAdapter {
         &self.modes
     }
     fn capabilities(&self, mode: SourceMode) -> Capabilities {
-        self.capabilities_map.get(&mode).cloned().unwrap_or_default()
+        self.capabilities_map
+            .get(&mode)
+            .cloned()
+            .unwrap_or_default()
     }
     fn start(
         &self,
@@ -110,7 +132,9 @@ impl Adapter for TestAdapter {
         sink: SourceSink,
     ) -> Result<Box<dyn crate::adapter::Source>, CoreError> {
         // Create a source that records sends for test_control
-        let (send_tx, mut send_rx) = mpsc::unbounded_channel::<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>();
+        let (send_tx, mut send_rx) =
+            mpsc::unbounded_channel::<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>(
+            );
         let source_id = sink.source_id();
         let adapter_id = self.id.clone();
         let adapter_id_for_closure = adapter_id.clone();
@@ -128,12 +152,7 @@ impl Adapter for TestAdapter {
             }
         });
 
-        let source = crate::adapter::SourceHandle::new(
-            source_id,
-            adapter_id,
-            mode,
-            send_tx,
-        );
+        let source = crate::adapter::SourceHandle::new(source_id, adapter_id, mode, send_tx);
         Ok(Box::new(source))
     }
 }

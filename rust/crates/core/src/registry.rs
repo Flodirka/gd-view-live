@@ -72,7 +72,10 @@ pub fn declared_for_mode(capabilities: &Capabilities, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{Adapter, Capabilities, InputKind, SendCapabilities, SigninCapabilities, SourceInput, SourceMode, SourceSink, Support, Source};
+    use crate::adapter::{
+        Adapter, Capabilities, InputKind, SendCapabilities, SigninCapabilities, Source,
+        SourceInput, SourceMode, SourceSink, Support,
+    };
     use crate::error::CoreError;
     use std::collections::HashMap;
 
@@ -84,16 +87,36 @@ mod tests {
     }
 
     impl Adapter for TestAdapter {
-        fn id(&self) -> &str { &self.id }
-        fn support(&self) -> Support { Support::Tested }
-        fn types(&self) -> &[&str] { &self.types }
-        fn input_kind(&self) -> InputKind { InputKind::Handle }
-        fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> { Ok(SourceInput::Username("test".into())) }
-        fn modes(&self) -> &[SourceMode] { &self.modes }
-        fn capabilities(&self, mode: SourceMode) -> Capabilities {
-            self.capabilities_map.get(&mode).cloned().unwrap_or_default()
+        fn id(&self) -> &str {
+            &self.id
         }
-        fn start(&self, _mode: SourceMode, _input: SourceInput, _sink: SourceSink) -> Result<Box<dyn Source>, CoreError> {
+        fn support(&self) -> Support {
+            Support::Tested
+        }
+        fn types(&self) -> &[&str] {
+            &self.types
+        }
+        fn input_kind(&self) -> InputKind {
+            InputKind::Handle
+        }
+        fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> {
+            Ok(SourceInput::Username("test".into()))
+        }
+        fn modes(&self) -> &[SourceMode] {
+            &self.modes
+        }
+        fn capabilities(&self, mode: SourceMode) -> Capabilities {
+            self.capabilities_map
+                .get(&mode)
+                .cloned()
+                .unwrap_or_default()
+        }
+        fn start(
+            &self,
+            _mode: SourceMode,
+            _input: SourceInput,
+            _sink: SourceSink,
+        ) -> Result<Box<dyn Source>, CoreError> {
             unimplemented!("not needed for registry tests")
         }
     }
@@ -106,16 +129,32 @@ mod tests {
             modes: vec![SourceMode::Website, SourceMode::Api],
             capabilities_map: {
                 let mut m = HashMap::new();
-                m.insert(SourceMode::Website, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(500) }),
-                    signin: SigninCapabilities { website: true, api: false },
-                });
-                m.insert(SourceMode::Api, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(500) }),
-                    signin: SigninCapabilities { website: false, api: true },
-                });
+                m.insert(
+                    SourceMode::Website,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(500),
+                        }),
+                        signin: SigninCapabilities {
+                            website: true,
+                            api: false,
+                        },
+                    },
+                );
+                m.insert(
+                    SourceMode::Api,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(500),
+                        }),
+                        signin: SigninCapabilities {
+                            website: false,
+                            api: true,
+                        },
+                    },
+                );
                 m
             },
         });
@@ -125,16 +164,32 @@ mod tests {
             modes: vec![SourceMode::Website, SourceMode::Api],
             capabilities_map: {
                 let mut m = HashMap::new();
-                m.insert(SourceMode::Website, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(200) }),
-                    signin: SigninCapabilities { website: true, api: false },
-                });
-                m.insert(SourceMode::Api, Capabilities {
-                    capture: Default::default(),
-                    send: Some(SendCapabilities { max_length: Some(200) }),
-                    signin: SigninCapabilities { website: false, api: true },
-                });
+                m.insert(
+                    SourceMode::Website,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(200),
+                        }),
+                        signin: SigninCapabilities {
+                            website: true,
+                            api: false,
+                        },
+                    },
+                );
+                m.insert(
+                    SourceMode::Api,
+                    Capabilities {
+                        capture: Default::default(),
+                        send: Some(SendCapabilities {
+                            max_length: Some(200),
+                        }),
+                        signin: SigninCapabilities {
+                            website: false,
+                            api: true,
+                        },
+                    },
+                );
                 m
             },
         });

@@ -12,7 +12,8 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 /// Type alias for the send channel to reduce type complexity.
-type SendChannel = mpsc::UnboundedSender<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>;
+type SendChannel =
+    mpsc::UnboundedSender<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>;
 
 /// Support level (`docs/PLATFORMS.md`, Support levels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +104,10 @@ pub struct SourceSink {
 
 impl SourceSink {
     pub fn new(source_id: SourceId, ingest_tx: mpsc::UnboundedSender<Value>) -> Self {
-        Self { source_id, ingest_tx }
+        Self {
+            source_id,
+            ingest_tx,
+        }
     }
 
     /// The only ingest path: push a payload with the source's tid already set.
@@ -195,7 +199,9 @@ impl Source for SourceHandle {
             send_tx
                 .send((text, flags, reply_tx))
                 .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))?;
-            reply_rx.await.unwrap_or(Err(CoreError::new(CoreErrorCode::Internal)))
+            reply_rx
+                .await
+                .unwrap_or(Err(CoreError::new(CoreErrorCode::Internal)))
         })
     }
 
@@ -309,7 +315,10 @@ mod tests {
             &self.modes
         }
         fn capabilities(&self, mode: SourceMode) -> Capabilities {
-            self.capabilities_map.get(&mode).cloned().unwrap_or_default()
+            self.capabilities_map
+                .get(&mode)
+                .cloned()
+                .unwrap_or_default()
         }
         fn start(
             &self,
@@ -353,7 +362,9 @@ mod tests {
                 m.insert(
                     SourceMode::Api,
                     Capabilities {
-                        send: Some(SendCapabilities { max_length: Some(500) }),
+                        send: Some(SendCapabilities {
+                            max_length: Some(500),
+                        }),
                         ..Default::default()
                     },
                 );
@@ -361,7 +372,10 @@ mod tests {
                 m
             },
         };
-        assert_eq!(adapter.capabilities(SourceMode::Api).max_length(), Some(500));
+        assert_eq!(
+            adapter.capabilities(SourceMode::Api).max_length(),
+            Some(500)
+        );
         assert_eq!(adapter.capabilities(SourceMode::Website).max_length(), None);
     }
 
