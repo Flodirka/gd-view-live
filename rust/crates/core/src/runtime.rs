@@ -1,13 +1,9 @@
 //! Core runtime: one current-thread Tokio runtime on one background thread.
 
-#[cfg(feature = "test-control")]
-use crate::adapter::{
-    Adapter, Capabilities, InputKind, SendCapabilities, SendFlags, SigninCapabilities, SourceInput,
-    SourceMode, SourceSink, Support,
-};
+use crate::adapter::Adapter;
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
-use crate::hub;
+use crate::hub::{self, HubConfig, HubHandle};
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::registry::Registry;
 use crate::relay::{self, RelayConfig, RelayHandle};
@@ -17,8 +13,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
-#[cfg(feature = "test-control")]
-use tokio::sync::{mpsc, oneshot};
 
 /// All startup inputs. Tests and fixture runs pass explicit ports and roots;
 /// the headless binary reads the same names from the environment.
@@ -50,112 +44,11 @@ impl CoreConfig {
     }
 }
 
-/// Test adapter for fixture runs. Declares the ids and types that fixtures use.
-/// Implements API mode only and records each send.
+/// Fixtures address the test source as tid 71, the first tab id of the engine.
 #[cfg(feature = "test-control")]
-struct TestAdapter {
-    id: String,
-    types: Vec<&'static str>,
-    modes: Vec<SourceMode>,
-    capabilities_map: std::collections::HashMap<SourceMode, Capabilities>,
-}
-
-#[cfg(feature = "test-control")]
-impl TestAdapter {
-    fn new() -> Self {
-        let mut capabilities_map = std::collections::HashMap::new();
-        capabilities_map.insert(
-            SourceMode::Api,
-            Capabilities {
-                capture: Default::default(),
-                send: Some(SendCapabilities {
-                    max_length: Some(500),
-                }),
-                signin: SigninCapabilities {
-                    website: false,
-                    api: true,
-                },
-            },
-        );
-        capabilities_map.insert(
-            SourceMode::Website,
-            Capabilities {
-                capture: Default::default(),
-                send: Some(SendCapabilities {
-                    max_length: Some(500),
-                }),
-                signin: SigninCapabilities {
-                    website: true,
-                    api: false,
-                },
-            },
-        );
-        Self {
-            id: "test".into(),
-            types: vec!["test", "twitch", "youtube", "youtubeshorts"],
-            modes: vec![SourceMode::Api, SourceMode::Website],
-            capabilities_map,
-        }
-    }
-}
-
-#[cfg(feature = "test-control")]
-impl Adapter for TestAdapter {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn support(&self) -> Support {
-        Support::Tested
-    }
-    fn types(&self) -> &[&str] {
-        &self.types
-    }
-    fn input_kind(&self) -> InputKind {
-        InputKind::Handle
-    }
-    fn parse_input(&self, _value: &str) -> Result<SourceInput, CoreError> {
-        Ok(SourceInput::Username("test_channel".into()))
-    }
-    fn modes(&self) -> &[SourceMode] {
-        &self.modes
-    }
-    fn capabilities(&self, mode: SourceMode) -> Capabilities {
-        self.capabilities_map
-            .get(&mode)
-            .cloned()
-            .unwrap_or_default()
-    }
-    fn start(
-        &self,
-        mode: SourceMode,
-        _input: SourceInput,
-        sink: SourceSink,
-    ) -> Result<Box<dyn crate::adapter::Source>, CoreError> {
-        // Create a source that records sends for test_control
-        let (send_tx, mut send_rx) =
-            mpsc::unbounded_channel::<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>(
-            );
-        let source_id = sink.source_id();
-        let adapter_id = self.id.clone();
-        let adapter_id_for_closure = adapter_id.clone();
-
-        // Spawn a task to handle send requests and record them
-        tokio::spawn(async move {
-            while let Some((text, flags, reply_tx)) = send_rx.recv().await {
-                // Record the send for test_control via the sink
-                sink.push(serde_json::json!({
-                    "source": adapter_id_for_closure,
-                    "text": text,
-                    "flags": { "bot": flags.bot }
-                }));
-                let _ = reply_tx.send(Ok(()));
-            }
-        });
-
-        let source = crate::adapter::SourceHandle::new(source_id, adapter_id, mode, send_tx);
-        Ok(Box::new(source))
-    }
-}
+const FIRST_SOURCE_ID: u64 = 71;
+#[cfg(not(feature = "test-control"))]
+const FIRST_SOURCE_ID: u64 = 1;
 
 fn stopped_relay(port: u16) -> RelayStatus {
     RelayStatus {
@@ -175,8 +68,17 @@ fn stopped_overlay() -> OverlayStatus {
     }
 }
 
-/// Start the core and return its one public handle.
+/// Start the core with no platform adapters.
 pub fn start(config: CoreConfig) -> Result<CoreHandle, CoreError> {
+    start_with_adapters(config, Vec::new())
+}
+
+/// Start the core and return its one public handle. Each adapter registers
+/// before the hub starts; the registry does not change while the core runs.
+pub fn start_with_adapters(
+    config: CoreConfig,
+    adapters: Vec<Arc<dyn Adapter>>,
+) -> Result<CoreHandle, CoreError> {
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
     let settings = Arc::new(SettingsStore::open(&profile)?);
     let (events, _) = broadcast::channel(256);
@@ -199,15 +101,35 @@ pub fn start(config: CoreConfig) -> Result<CoreHandle, CoreError> {
                         return;
                     }
                 };
-                runtime.block_on(run(config, settings, handle, events, commands));
+                runtime.block_on(run(config, adapters, settings, handle, events, commands));
             }
         })
         .map_err(|_| CoreError::new(CoreErrorCode::Internal))?;
     Ok(handle)
 }
 
+/// The stored `streamID`, or a new one that is stored for the next start.
+fn stream_id(settings: &SettingsStore) -> String {
+    if let Some(id) = settings
+        .get("streamID")
+        .as_str()
+        .filter(|id| !id.is_empty())
+    {
+        return id.to_string();
+    }
+    use rand::RngCore;
+    let mut bytes = [0u8; 5];
+    rand::rng().fill_bytes(&mut bytes);
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    if let Err(error) = settings.set("streamID", serde_json::json!(id)) {
+        log::error!("code={}", error.code.as_str());
+    }
+    id
+}
+
 async fn run(
     config: CoreConfig,
+    adapters: Vec<Arc<dyn Adapter>>,
     settings: Arc<SettingsStore>,
     handle: CoreHandle,
     events: broadcast::Sender<CoreEvent>,
@@ -256,36 +178,45 @@ async fn run(
             }
         };
 
-    // Create registry (empty; adapters register themselves later)
     let mut registry = Registry::new();
-
-    // Register test adapter when test-control feature is enabled
-    #[cfg(feature = "test-control")]
-    {
-        let test_adapter = Arc::new(TestAdapter::new());
-        registry.register(test_adapter);
+    for adapter in adapters {
+        registry.register(adapter);
     }
-
+    #[cfg(feature = "test-control")]
+    let test_adapter = {
+        let adapter = Arc::new(crate::test_control::TestAdapter::default());
+        registry.register(adapter.clone());
+        adapter
+    };
     let registry = Arc::new(registry);
 
-    // Start hub
-    let (hub_events, _) = broadcast::channel(256);
-    let hub = hub::start_hub(
-        Arc::clone(&registry),
-        Arc::clone(&settings),
-        relay.as_ref().unwrap().clone(),
-        hub_events,
-    )
-    .await;
+    // The hub needs the relay; without it the core runs and reports the relay error.
+    let stream_id = stream_id(&settings);
+    let hub: Option<HubHandle> = match &relay {
+        Some(server) => Some(
+            hub::start_hub(HubConfig {
+                registry: Arc::clone(&registry),
+                settings: Arc::clone(&settings),
+                relay: server.clone(),
+                core_events: events.clone(),
+                stream_id: stream_id.clone(),
+                first_source_id: FIRST_SOURCE_ID,
+            })
+            .await,
+        ),
+        None => None,
+    };
 
     #[cfg(feature = "test-control")]
-    let mut control = {
-        match crate::test_control::start(
+    let mut control = match &hub {
+        Some(hub) => match crate::test_control::start(
             config.test_control_port.unwrap_or(13003),
             handle.clone(),
-            Arc::clone(&settings),
+            &settings,
             events.clone(),
-            hub,
+            hub.clone(),
+            test_adapter,
+            stream_id,
         )
         .await
         {
@@ -294,7 +225,8 @@ async fn run(
                 log::error!("code={}", error.code.as_str());
                 None
             }
-        }
+        },
+        None => None,
     };
     #[cfg(not(feature = "test-control"))]
     let control: Option<()> = None;
@@ -352,6 +284,29 @@ async fn run(
                     None => Err(CoreError::new(CoreErrorCode::NotRunning)),
                 };
                 let _ = reply.send(result);
+            }
+            CoreCommand::HubFrame { frame, reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.frame(frame).await),
+                    None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
+                };
+            }
+            CoreCommand::SourceStart {
+                adapter_id,
+                mode,
+                input,
+                reply,
+            } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.start_source(&adapter_id, mode, input).await),
+                    None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
+                };
+            }
+            CoreCommand::SourceStop { id, reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.stop_source(id)),
+                    None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
+                };
             }
             CoreCommand::SettingsGet { key, reply } => {
                 let _ = reply.send(Ok(settings.get(&key)));

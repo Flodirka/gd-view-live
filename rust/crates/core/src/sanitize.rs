@@ -861,27 +861,124 @@ fn strip_comment_tag(html: &str) -> String {
     out
 }
 
-/// Render allowed attributes for a tag.
-fn render_attrs(_tag: &str, white: &[&str], attrs_html: &str) -> String {
-    let attrs = parse_attr(attrs_html);
-    let mut out = String::new();
-    for (name, value) in attrs {
-        if white.contains(&name.as_str()) {
-            let sanitized_value = friendly_attr_value(&value);
-            if sanitized_value.is_empty() {
-                continue;
+/// Render the attributes of a white-listed tag: the `onTagAttr` callback of
+/// `getSSNXSSFilter` (`app/libs/objects.js:296-322`), then the library default
+/// for other white-listed attributes. `onTagAttr` sees every attribute, so its
+/// rules apply whether or not the name is in the tag's white list.
+fn render_attrs(tag: &str, white: &[&str], attrs_html: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (name, value) in parse_attr(attrs_html) {
+        let rendered = if is_svg_tag(tag) {
+            svg_attr(&name, &value)
+        } else {
+            match name.as_str() {
+                "href" => url_attr("href", &sanitize_url(&value, false)),
+                "src" => url_attr("src", &sanitize_url(&value, true)),
+                "srcset" => url_attr("srcset", &sanitize_srcset(&value)),
+                "target" => {
+                    if value.eq_ignore_ascii_case("_blank") {
+                        "target=\"_blank\"".to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+                "class" => url_attr("class", &sanitize_class(&value)),
+                _ if white.contains(&name.as_str()) => {
+                    // `safeAttrValue`: an empty value keeps the bare name.
+                    let safe = escape_attr_value(&friendly_attr_value(&value));
+                    if safe.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}=\"{safe}\"")
+                    }
+                }
+                _ => String::new(),
             }
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(&name);
-            out.push('=');
-            out.push('"');
-            out.push_str(&sanitized_value);
-            out.push('"');
+        };
+        if !rendered.is_empty() {
+            parts.push(rendered);
         }
     }
-    out
+    parts.join(" ")
+}
+
+/// `name="value"` with the value escaped, or nothing for an empty value.
+fn url_attr(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        String::new()
+    } else {
+        format!("{name}=\"{}\"", escape_attr_value(value))
+    }
+}
+
+/// `sanitizeXSSSvgAttr` (`app/libs/objects.js:204-250`).
+fn svg_attr(name: &str, value: &str) -> String {
+    let normalized = name.to_ascii_lowercase();
+    let raw = value.trim_matches(JS_SPACE);
+    let all = |pred: fn(char) -> bool| !raw.is_empty() && raw.chars().all(pred);
+    let keep = |ok: bool| if ok { raw.to_string() } else { String::new() };
+    let (output, safe) = match normalized.as_str() {
+        "viewbox" => ("viewBox".to_string(), sanitize_number_list(raw, 4, 4)),
+        "preserveaspectratio" => (
+            "preserveAspectRatio".to_string(),
+            keep(all(|c| c.is_ascii_alphanumeric() || JS_SPACE.contains(&c))),
+        ),
+        "gradientunits" => (
+            "gradientUnits".to_string(),
+            keep(
+                raw.eq_ignore_ascii_case("userSpaceOnUse")
+                    || raw.eq_ignore_ascii_case("objectBoundingBox"),
+            ),
+        ),
+        "gradienttransform" => ("gradientTransform".to_string(), sanitize_transform(raw)),
+        "class" => (name.to_string(), sanitize_class(raw)),
+        "id" => (name.to_string(), sanitize_id(raw)),
+        "xmlns" => (name.to_string(), keep(raw == "http://www.w3.org/2000/svg")),
+        "role" => (
+            name.to_string(),
+            keep(all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')),
+        ),
+        "aria-label" => (
+            name.to_string(),
+            String::from_utf16_lossy(&raw.encode_utf16().take(200).collect::<Vec<u16>>()),
+        ),
+        "focusable" => (
+            name.to_string(),
+            if raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("false") {
+                raw.to_ascii_lowercase()
+            } else {
+                String::new()
+            },
+        ),
+        "fill" | "stroke" | "stop-color" => (name.to_string(), sanitize_color(raw)),
+        "d" => (name.to_string(), sanitize_path(raw)),
+        "points" => (name.to_string(), sanitize_points(raw)),
+        "transform" => (name.to_string(), sanitize_transform(raw)),
+        "x" | "y" | "x1" | "y1" | "x2" | "y2" | "cx" | "cy" | "r" | "rx" | "ry" | "fx" | "fy"
+        | "fr" | "width" | "height" | "stroke-width" | "stroke-miterlimit" | "stroke-opacity"
+        | "fill-opacity" | "stop-opacity" | "opacity" | "offset" | "font-size" | "dx" | "dy" => {
+            (name.to_string(), sanitize_number(raw))
+        }
+        "stroke-linecap" | "stroke-linejoin" | "fill-rule" | "clip-rule" | "text-anchor"
+        | "dominant-baseline" => (
+            name.to_string(),
+            keep(all(|c| c.is_ascii_alphabetic() || c == '-')),
+        ),
+        "font-family" => (
+            name.to_string(),
+            keep(all(|c| {
+                c.is_ascii_alphanumeric()
+                    || JS_SPACE.contains(&c)
+                    || matches!(c, ',' | '\'' | '"' | '-')
+            })),
+        ),
+        _ => (name.to_string(), String::new()),
+    };
+    if safe.is_empty() {
+        String::new()
+    } else {
+        format!("{output}=\"{}\"", escape_attr_value(&safe))
+    }
 }
 
 /// `filterXSS(html)` with the GD View Live white list and attribute rules.
@@ -907,7 +1004,7 @@ mod tests {
         let result = filter_xss(html);
         assert!(result.contains("<b>bold</b>"));
         assert!(result.contains("<i>italic</i>"));
-        assert!(result.contains("<a href=\"http://example.com\">link</a>"));
+        assert!(result.contains("<a href=\"http://example.com/\">link</a>"));
     }
 
     #[test]
@@ -936,6 +1033,20 @@ mod tests {
     }
 
     #[test]
+    fn filter_xss_drops_relative_src_and_unsafe_href() {
+        // The engine resolves a relative address against a non-web page and drops it.
+        assert_eq!(filter_xss("hi <img src=\"emote.png\">"), "hi <img>");
+        assert_eq!(
+            filter_xss("<a href=\"javascript:alert(1)\">x</a>"),
+            "<a>x</a>"
+        );
+        assert_eq!(
+            filter_xss("<img src=\"https://cdn.example/e.png\" alt=\"e\">"),
+            "<img src=\"https://cdn.example/e.png\" alt=\"e\">"
+        );
+    }
+
+    #[test]
     fn sanitize_url_blocks_unsafe() {
         assert_eq!(sanitize_url("javascript:alert(1)", false), "");
     }
@@ -945,8 +1056,8 @@ mod tests {
         let html = "<svg viewBox='0 0 10 10'><circle cx='5' cy='5' r='4'/></svg>";
         let result = filter_xss(html);
         eprintln!("filter_xss SVG result: {:?}", result);
-        // Attribute names are lowercased by the parser
-        assert!(result.contains("<svg viewbox=\"0 0 10 10\">"));
+        // `sanitizeXSSSvgAttr` writes the camel-case name back.
+        assert!(result.contains("<svg viewBox=\"0 0 10 10\">"));
         assert!(result.contains("<circle cx=\"5\" cy=\"5\" r=\"4\" />"));
     }
 }

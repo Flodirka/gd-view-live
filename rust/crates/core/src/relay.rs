@@ -305,21 +305,19 @@ pub async fn start(
                         // JS returns after the first frame of an unjoined client.
                         continue;
                     }
+                    // A client frame for the hub (a reply, a bot post, a hub
+                    // request) goes to the hub instead of other clients.
+                    if let Some(handler) = &hub_handler {
+                        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                            if handler.lock().await(&value) {
+                                continue;
+                            }
+                        }
+                    }
                     route(&clients, id, &text, &mut pending_callbacks);
                 }
                 Input::HubPublish { text } => {
                     // Hub publishes with sender_id = 0. Route to clients with in:4.
-                    let value: Value = match serde_json::from_str(&text) {
-                        Ok(v) => v,
-                        Err(_) => continue,
-                    };
-                    // Let hub handler intercept first
-                    if let Some(handler) = &hub_handler {
-                        let h = handler.lock().await;
-                        if h(&value) {
-                            continue; // Handler consumed the frame
-                        }
-                    }
                     route(&clients, 0, &text, &mut pending_callbacks);
                 }
                 Input::Status { reply } => {

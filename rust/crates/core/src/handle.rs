@@ -4,6 +4,7 @@
 //! Command results are typed; errors are returned or emitted as coded events.
 //! Nothing here panics when a receiver goes away.
 
+use crate::adapter::{SourceId, SourceInput, SourceMode};
 use crate::error::{CoreError, CoreErrorCode};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -74,6 +75,22 @@ pub enum CoreCommand {
     },
     OverlayRotateToken {
         reply: oneshot::Sender<Result<OverlayStatus, CoreError>>,
+    },
+    /// A window frame for the hub: a reply or bot post (`response`) or a
+    /// request (`cmd`). A request answers with a value.
+    HubFrame {
+        frame: Value,
+        reply: oneshot::Sender<Result<Option<Value>, CoreError>>,
+    },
+    SourceStart {
+        adapter_id: String,
+        mode: SourceMode,
+        input: SourceInput,
+        reply: oneshot::Sender<Result<SourceId, CoreError>>,
+    },
+    SourceStop {
+        id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
     },
     SettingsGet {
         key: String,
@@ -165,6 +182,32 @@ impl CoreHandle {
             .await
     }
 
+    pub async fn hub_frame(&self, frame: Value) -> Result<Option<Value>, CoreError> {
+        self.request(|reply| CoreCommand::HubFrame { frame, reply })
+            .await
+    }
+
+    pub async fn source_start(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::SourceStart {
+            adapter_id,
+            mode,
+            input,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn source_stop(&self, id: SourceId) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::SourceStop { id, reply })
+            .await
+    }
+
     pub async fn settings_get(&self, key: &str) -> Result<Value, CoreError> {
         let key = key.to_string();
         self.request(|reply| CoreCommand::SettingsGet { key, reply })
@@ -196,6 +239,9 @@ fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::OverlayStatus { .. } => "overlay.status",
         CoreCommand::OverlayStart { .. } => "overlay.start",
         CoreCommand::OverlayRotateToken { .. } => "overlay.rotate_token",
+        CoreCommand::HubFrame { .. } => "hub.frame",
+        CoreCommand::SourceStart { .. } => "source.start",
+        CoreCommand::SourceStop { .. } => "source.stop",
         CoreCommand::SettingsGet { .. } => "settings.get",
         CoreCommand::SettingsSet { .. } => "settings.set",
         #[cfg(feature = "test-control")]

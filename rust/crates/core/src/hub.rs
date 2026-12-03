@@ -1,30 +1,115 @@
 //! Message hub: ingest, id allocation, type mapping, duplicates, filters,
-//! dock publishing, reply and bot routing.
+//! dock publishing, requests, reply and bot routing.
 //!
-//! One ingest path for every adapter. The hub asks the registry for type
+//! A source starts through `Adapter::start` and pushes payloads through its
+//! `SourceSink`, the only ingest path. The hub asks the registry for type
 //! ownership and capabilities; it never compares a platform name.
 
-use crate::adapter::{SendFlags, Source, SourceHandle, SourceId, SourceMode};
+use crate::adapter::{SendFlags, Source, SourceId, SourceInput, SourceMode, SourceSink};
 use crate::error::{CoreError, CoreErrorCode};
+use crate::handle::CoreEvent;
 use crate::registry::Registry;
 use crate::relay::RelayHandle;
 use crate::sanitize::{filter_xss, sanitize_url};
-use crate::settings::SettingsStore;
+use crate::settings::{SettingsStore, CORE_KEYS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc, oneshot};
-
-/// Type alias for capture command handlers to reduce type complexity.
-type CaptureCommandHandler = Box<dyn Fn(&Value) -> Value + Send + Sync>;
 
 /// Maximum age of the duplicate window (10 seconds, matching JS).
 const DUPLICATE_WINDOW_MS: u64 = 10_000;
 
 /// Maximum age of the noduplicates window (6 seconds, matching JS).
 const NODUPLICATES_WINDOW_MS: u64 = 6_000;
+
+/// Requests (`cmd`) that the hub answers. A window frame with one of these
+/// names, or with `response`, goes to the hub instead of other relay clients.
+const HUB_COMMANDS: &[&str] = &[
+    "fakemsg",
+    "getOnOffState",
+    "getSettings",
+    "saveSetting",
+    "setOnOffState",
+    "testAlert",
+    "resetwaitlist",
+    "startentries",
+    "stopentries",
+    "startgiveaway",
+    "closegiveaway",
+    "drawgiveaway",
+    "getgiveawaystate",
+];
+
+/// `SETTINGS_OBJECT_FIELD_PATTERN` (`app/background.js:1659`).
+fn is_object_field(kind: &str) -> bool {
+    matches!(
+        kind,
+        "setting"
+            | "both"
+            | "textsetting"
+            | "optionsetting"
+            | "optionsetting2"
+            | "optionsetting10"
+            | "json"
+    ) || numbered(kind, "param")
+        || numbered(kind, "textparam")
+        || numbered(kind, "optionparam")
+        || kind
+            .strip_prefix("numbersetting")
+            .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `SETTINGS_OBJECT_TOGGLE_PATTERN` (`app/background.js:1660`).
+fn is_object_toggle(kind: &str) -> bool {
+    matches!(kind, "setting" | "both") || numbered(kind, "param")
+}
+
+/// `<prefix>` followed by one or more digits.
+fn numbered(kind: &str, prefix: &str) -> bool {
+    kind.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `getSettingFlag` (`app/background.js:2351`).
+fn setting_flag(settings: &Value, key: &str) -> bool {
+    match settings.get(key) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Object(entry)) => entry.get("setting") == Some(&Value::Bool(true)),
+        _ => false,
+    }
+}
+
+/// `getSettingTextValue` (`app/background.js:13998`): `textsetting`, then
+/// the first `textparamN`; a plain string is read as is.
+fn setting_text(settings: &Value, key: &str) -> String {
+    match settings.get(key) {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Object(entry)) => {
+            if let Some(text) = entry.get("textsetting").and_then(Value::as_str) {
+                return text.trim().to_string();
+            }
+            entry
+                .iter()
+                .find(|(name, value)| numbered(name, "textparam") && value.is_string())
+                .and_then(|(_, value)| value.as_str())
+                .map(|text| text.trim().to_string())
+                .unwrap_or_default()
+        }
+        _ => String::new(),
+    }
+}
+
+/// GD View Live turns `showdocksentmessages` on in every profile
+/// (`desktop/app.js` `ensureHubRelay`), so an unset value reads as on.
+fn show_own_replies(settings: &Value) -> bool {
+    match settings.get("showdocksentmessages") {
+        None | Some(Value::Null) => true,
+        Some(_) => setting_flag(settings, "showdocksentmessages"),
+    }
+}
 
 /// A message that has passed through the hub and is ready for the dock.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,13 +119,13 @@ pub struct HubMessage {
     pub source_tid: Option<u64>,
 }
 
-/// The hub's handle for external callers (test control, adapters).
+/// The hub's handle for the core runtime and tests.
 #[derive(Clone)]
 pub struct HubHandle {
+    #[cfg_attr(not(test), allow(dead_code))]
     ingest_tx: mpsc::UnboundedSender<Value>,
     command_tx: mpsc::UnboundedSender<HubCommand>,
     events: broadcast::Sender<HubEvent>,
-    send_log: Arc<Mutex<Vec<Value>>>,
 }
 
 /// Events the hub emits for observers.
@@ -48,68 +133,50 @@ pub struct HubHandle {
 pub enum HubEvent {
     /// A message was published to the dock channel.
     Published { message: HubMessage },
-    /// A reply was routed to an adapter.
+    /// A reply or bot post reached a source.
     ReplyRouted {
+        source_id: u64,
         adapter_id: String,
-        source: String,
         text: String,
         bot: bool,
     },
-    /// A send was refused (missing capability).
-    SendRefused { adapter_id: String, reason: String },
+    /// A reply or bot post was not sent; the code says why.
+    SendRefused { source_id: u64, code: CoreErrorCode },
 }
 
 impl HubHandle {
-    /// Submit a capture payload to the hub ingest path.
-    pub fn inject_capture(&self, payload: Value) -> Result<(), CoreError> {
-        self.ingest_tx.send(payload).map_err(|_| {
-            CoreError::with_data(
-                CoreErrorCode::NotRunning,
-                json!({ "operation": "inject_capture" }),
-            )
-        })
+    /// Start one source of a registered adapter. The hub assigns its id.
+    pub async fn start_source(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(HubCommand::StartSource {
+            adapter_id: adapter_id.to_string(),
+            mode,
+            input,
+            reply,
+        })?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err(CoreError::new(CoreErrorCode::NotRunning)))
     }
 
-    /// Send a reply command to the hub.
-    pub fn send_reply(&self, tids: Vec<u64>, response: String) -> Result<(), CoreError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.command_tx
-            .send(HubCommand::Reply {
-                tids,
-                response,
-                reply_sender: reply_tx,
-            })
-            .map_err(|_| {
-                CoreError::with_data(
-                    CoreErrorCode::NotRunning,
-                    json!({ "operation": "send_reply" }),
-                )
-            })?;
-        tokio::spawn(async move {
-            let _ = reply_rx.await;
-        });
-        Ok(())
+    /// Stop a running source. An unknown id is ignored.
+    pub fn stop_source(&self, id: SourceId) -> Result<(), CoreError> {
+        self.command(HubCommand::StopSource { id })
     }
 
-    /// Send a bot command to the hub.
-    pub fn send_bot(&self, tid: u64, response: String) -> Result<(), CoreError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.command_tx
-            .send(HubCommand::Bot {
-                tid,
-                response,
-                reply_sender: reply_tx,
-            })
-            .map_err(|_| {
-                CoreError::with_data(
-                    CoreErrorCode::NotRunning,
-                    json!({ "operation": "send_bot" }),
-                )
-            })?;
-        tokio::spawn(async move {
-            let _ = reply_rx.await;
-        });
-        Ok(())
+    /// Hand the hub a window frame: a reply or bot post (`response`) or a
+    /// request (`cmd`, `getSettings`). A request returns its answer.
+    pub async fn frame(&self, frame: Value) -> Result<Option<Value>, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(HubCommand::Frame { frame, reply })?;
+        answer
+            .await
+            .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))
     }
 
     /// Subscribe to hub events.
@@ -117,32 +184,35 @@ impl HubHandle {
         self.events.subscribe()
     }
 
-    /// Take the send log (for test_control).
-    pub fn take_send_log(&self) -> Vec<Value> {
-        let mut log = self.send_log.lock().unwrap();
-        std::mem::take(&mut *log)
+    /// Push a raw payload into ingest, as a sink does. Unit tests only.
+    #[cfg(test)]
+    pub fn inject_capture(&self, payload: Value) -> Result<(), CoreError> {
+        self.ingest_tx
+            .send(payload)
+            .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))
+    }
+
+    fn command(&self, command: HubCommand) -> Result<(), CoreError> {
+        self.command_tx.send(command).map_err(|_| {
+            CoreError::with_data(CoreErrorCode::NotRunning, json!({ "operation": "hub" }))
+        })
     }
 }
 
-/// Internal command from the relay (reply/bot frames) to the hub.
-#[allow(dead_code)]
 enum HubCommand {
-    /// Window sent a reply frame: { tid: [...], response, dockInput: true }
-    Reply {
-        tids: Vec<u64>,
-        response: String,
-        reply_sender: oneshot::Sender<Result<(), CoreError>>,
+    StartSource {
+        adapter_id: String,
+        mode: SourceMode,
+        input: SourceInput,
+        reply: oneshot::Sender<Result<SourceId, CoreError>>,
     },
-    /// Window sent a bot frame: { tid: [...], response, bot: true }
-    Bot {
-        tid: u64,
-        response: String,
-        reply_sender: oneshot::Sender<Result<(), CoreError>>,
+    StopSource {
+        id: SourceId,
     },
-    /// Featured message from the feature socket (relay forwards; hub adds nothing).
-    Featured { payload: Value },
-    /// Shutdown the hub.
-    Shutdown,
+    Frame {
+        frame: Value,
+        reply: oneshot::Sender<Option<Value>>,
+    },
 }
 
 /// State for the noduplicates window (CheckDuplicateSources equivalent).
@@ -228,38 +298,62 @@ struct HubRuntime {
     registry: Arc<Registry>,
     settings: Arc<SettingsStore>,
     relay: RelayHandle,
+    /// The `streamID` that requests report.
+    stream_id: String,
     noduplicates_window: NoduplicatesWindow,
     reflection_window: ReflectionWindow,
-    /// Pending replies keyed by tid -> (adapter_id, source)
-    pending_replies: HashMap<u64, (String, String)>,
     /// Next message id counter (for id allocation)
     next_id: u64,
     events: broadcast::Sender<HubEvent>,
-    /// Channel for receiving frames from relay (reply/bot)
-    hub_frame_tx: mpsc::UnboundedSender<Value>,
-    /// Send log for test_control
-    send_log: Arc<Mutex<Vec<Value>>>,
-    /// Source counter for assigning SourceId
-    #[expect(dead_code)]
+    /// Settings writes reach window listeners as `SettingsChanged`.
+    core_events: broadcast::Sender<CoreEvent>,
+    /// Sinks of started sources push here.
+    ingest_tx: mpsc::UnboundedSender<Value>,
+    /// The id the next started source gets.
     next_source_id: u64,
-    /// Active sources: SourceId -> SourceHandle
-    sources: HashMap<SourceId, SourceHandle>,
-    /// Capture-sourced command handlers registered by adapters
-    capture_commands: HashMap<String, CaptureCommandHandler>,
+    /// Running sources, started through `Adapter::start`.
+    sources: HashMap<SourceId, Box<dyn Source>>,
 }
 
 impl HubRuntime {
+    fn start_source(
+        &mut self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        let adapter = self.registry.get(adapter_id).ok_or_else(|| {
+            CoreError::with_data(
+                CoreErrorCode::AdapterMissing,
+                json!({ "adapter": adapter_id }),
+            )
+        })?;
+        let id = SourceId(self.next_source_id);
+        let source = adapter.start(mode, input, SourceSink::new(id, self.ingest_tx.clone()))?;
+        self.next_source_id += 1;
+        self.sources.insert(id, source);
+        Ok(id)
+    }
+
+    fn stop_source(&mut self, id: SourceId) {
+        if let Some(source) = self.sources.remove(&id) {
+            source.stop();
+        }
+    }
+
+    /// The on/off state (`isExtensionOn`). A profile with no stored state is on,
+    /// as the engine sets on a first run (`app/background.js:1905-1910`).
+    fn extension_on(&self) -> bool {
+        self.settings.get("state").as_bool().unwrap_or(true)
+    }
+
     /// Process an incoming capture message through all hub steps.
     async fn process_capture(&mut self, mut payload: Value) -> Option<HubMessage> {
-        // Step 1: Assign id when missing (counter, as at background.js:6835-6838)
+        // Step 1: a capture id is kept; a missing one takes the next counter
+        // value (`app/background.js:6835-6838`).
         if payload.get("id").is_none() {
             self.next_id += 1;
             payload["id"] = json!(self.next_id);
-        } else if let Some(id) = payload.get("id").and_then(Value::as_u64) {
-            // Preserve capture id, but ensure counter stays ahead
-            if id >= self.next_id {
-                self.next_id = id + 1;
-            }
         }
 
         let payload_type = payload
@@ -267,15 +361,18 @@ impl HubRuntime {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let source_tid = payload.get("tid").and_then(Value::as_u64);
+        // Step 2: the adapter that owns the payload type, else the source's adapter.
         let source_adapter_id = self
             .registry
             .for_type(&payload_type)
-            .as_ref()
-            .map(|a| a.id().to_string())
+            .map(|adapter| adapter.id().to_string())
+            .or_else(|| {
+                source_tid
+                    .and_then(|tid| self.sources.get(&SourceId(tid)))
+                    .map(|source| source.adapter_id().to_string())
+            })
             .unwrap_or_else(|| "unknown".to_string());
-
-        // Step 2: Map owned types (for example youtubeshorts → youtube) through for_type
-        // Already done above by getting the adapter for the payload type.
 
         // Step 3: Duplicate check - noduplicates (CheckDuplicateSources equivalent)
         if self.should_filter_noduplicates(&payload, &source_adapter_id) {
@@ -288,14 +385,8 @@ impl HubRuntime {
         }
 
         // Step 4b: Reflection check (isDisplayedDockReply / checkExactDuplicateAlreadyReceived)
-        // Only check if showdocksentmessages is on
         let settings_snapshot = self.settings.snapshot();
-        let show_own = settings_snapshot
-            .get("showdocksentmessages")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if show_own && is_extension_on(&settings_snapshot) {
-            let source_tid = payload.get("tid").and_then(Value::as_u64).unwrap_or(0);
+        if show_own_replies(&settings_snapshot) && self.extension_on() {
             let chatmessage = payload
                 .get("chatmessage")
                 .and_then(Value::as_str)
@@ -314,18 +405,12 @@ impl HubRuntime {
                 .unwrap_or(false);
             let event = payload.get("event").and_then(Value::as_str).is_some();
 
-            if source_tid != 0 && !chatmessage.is_empty() && !event && !has_donation && !is_host {
-                // Check if this is a reflection of an own reply (isDisplayedDockReply)
-                if self
-                    .reflection_window
-                    .check(source_tid, chatmessage, textonly)
-                {
-                    return None;
-                }
-                // Check exact duplicate already received (checkExactDuplicateAlreadyReceived)
-                if self
-                    .reflection_window
-                    .check(source_tid, chatmessage, textonly)
+            if let Some(tid) = source_tid {
+                if !chatmessage.is_empty()
+                    && !event
+                    && !has_donation
+                    && !is_host
+                    && self.reflection_window.check(tid, chatmessage, textonly)
                 {
                     return None;
                 }
@@ -346,78 +431,31 @@ impl HubRuntime {
         }
 
         // Step 6: Add hub fields
-        let source_tid = if let Some(tid) = payload.get("tid").and_then(Value::as_u64) {
-            tid
-        } else {
-            // Assign fixed tid 71 for test captures (matches Electron test tab id)
-            // Real captures would use the sender's tab id
-            payload["tid"] = json!(71);
-            71
-        };
-        payload["tid"] = json!(source_tid);
-
         payload["host"] = json!(false);
         payload["bot"] = json!(false);
         payload["containsBadWords"] = json!(false);
 
-        // Store pending reply mapping: tid -> (adapter_id, source)
-        self.pending_replies.insert(
-            source_tid,
-            (source_adapter_id.clone(), payload_type.clone()),
-        );
+        Some(self.publish(payload, &source_adapter_id, source_tid))
+    }
 
-        // Create a source handle for this tid so replies can be sent
-        if let std::collections::hash_map::Entry::Vacant(e) =
-            self.sources.entry(SourceId(source_tid))
-        {
-            let (send_tx, mut send_rx) = mpsc::unbounded_channel::<(
-                String,
-                SendFlags,
-                oneshot::Sender<Result<(), CoreError>>,
-            )>();
-
-            // Spawn a task to handle send requests and respond to the oneshot
-            tokio::spawn(async move {
-                while let Some((_text, _flags, reply_tx)) = send_rx.recv().await {
-                    let _ = reply_tx.send(Ok(()));
-                }
-            });
-
-            let source_handle = SourceHandle::new(
-                SourceId(source_tid),
-                source_adapter_id.clone(),
-                SourceMode::Api, // Default mode for test captures
-                send_tx,
-            );
-            e.insert(source_handle);
-        }
-
-        // Step 7: Publish on dock channel (out:4)
+    /// Step 7: publish on the dock channel (out:4) and tell observers.
+    fn publish(&mut self, mut payload: Value, adapter_id: &str, tid: Option<u64>) -> HubMessage {
         payload["out"] = json!(4);
-        let hub_msg = HubMessage {
-            payload: payload.clone(),
-            source_adapter_id: source_adapter_id.clone(),
-            source_tid: Some(source_tid),
+        let message = HubMessage {
+            payload,
+            source_adapter_id: adapter_id.to_string(),
+            source_tid: tid,
         };
-
-        // Publish to relay
-        let _ = self.relay.publish(payload.to_string());
-
-        // Emit published event
+        let _ = self.relay.publish(message.payload.to_string());
         let _ = self.events.send(HubEvent::Published {
-            message: hub_msg.clone(),
+            message: message.clone(),
         });
-
-        Some(hub_msg)
+        message
     }
 
     fn should_filter_noduplicates(&mut self, payload: &Value, source_adapter_id: &str) -> bool {
         let settings = self.settings.snapshot();
-        let noduplicates = settings
-            .get("noduplicates")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !noduplicates {
+        if !setting_flag(&settings, "noduplicates") {
             return false;
         }
 
@@ -439,10 +477,7 @@ impl HubRuntime {
         let settings = self.settings.snapshot();
 
         // gdvhidebots
-        if settings
-            .get("gdvhidebots")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        if setting_flag(&settings, "gdvhidebots")
             && payload.get("bot").and_then(Value::as_bool).unwrap_or(false)
         {
             return true;
@@ -474,7 +509,8 @@ impl HubRuntime {
         }
 
         // gdvblockedwords
-        if let Some(blocked_words) = settings.get("gdvblockedwords").and_then(|v| v.as_str()) {
+        let blocked_words = setting_text(&settings, "gdvblockedwords");
+        {
             if !blocked_words.is_empty() {
                 let text_lower = text.to_lowercase();
                 for word in blocked_words.split(',') {
@@ -487,7 +523,8 @@ impl HubRuntime {
         }
 
         // gdvmutedusers - Unicode lowercase for names (chat-filters.js line 31)
-        if let Some(muted_users) = settings.get("gdvmutedusers").and_then(|v| v.as_str()) {
+        let muted_users = setting_text(&settings, "gdvmutedusers");
+        {
             if !muted_users.is_empty() {
                 let chatname = payload
                     .get("chatname")
@@ -530,238 +567,257 @@ impl HubRuntime {
         }
     }
 
-    async fn handle_reply(
-        &mut self,
-        tids: Vec<u64>,
-        response: String,
-        bot: bool,
-    ) -> Result<(), CoreError> {
+    /// A window frame: `response` is a reply or bot post, anything else a request.
+    async fn handle_frame(&mut self, frame: &Value) -> Option<Value> {
+        if frame.get("response").is_some() {
+            self.handle_response(frame);
+            None
+        } else {
+            Some(self.handle_request(frame).await)
+        }
+    }
+
+    /// `"response" in request` (`app/background.js:16241-16254`).
+    fn handle_response(&mut self, frame: &Value) {
+        let Some(response) = frame.get("response").and_then(Value::as_str) else {
+            return;
+        };
+        let bot = frame.get("bot").and_then(Value::as_bool) == Some(true);
+        let origin = frame
+            .get("outgoingOrigin")
+            .and_then(Value::as_str)
+            .unwrap_or(if bot { "" } else { "host" });
         let settings = self.settings.snapshot();
-        let show_own = settings
-            .get("showdocksentmessages")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        if frame.get("dockInput").and_then(Value::as_bool) == Some(true)
+            && origin == "host"
+            && !bot
+            && self.extension_on()
+            && show_own_replies(&settings)
+            && !response.trim().is_empty()
+        {
+            self.next_id += 1;
+            let echo = json!({
+                "id": self.next_id,
+                "type": "socialstream",
+                "host": true,
+                "chatname": filter_xss(&first_host_name(&settings)),
+                "chatmessage": response,
+                "textonly": true,
+            });
+            self.publish(echo, "", None);
+        }
+        for id in self.reply_targets(frame.get("tid")) {
+            self.send_to_source(id, response, bot);
+        }
+    }
 
-        for tid in tids {
-            if let Some((adapter_id, source)) = self.pending_replies.get(&tid) {
-                let adapter = self.registry.get(adapter_id);
-                if adapter.is_none() {
-                    let _ = self.events.send(HubEvent::SendRefused {
-                        adapter_id: adapter_id.clone(),
-                        reason: "adapter not registered".into(),
-                    });
-                    continue;
-                }
-                let adapter = adapter.unwrap();
-
-                // Check send capability for the source's mode (default to Api for now)
-                let mode = SourceMode::Api; // In future, we'd track the source's mode
-                if !self.registry.can(adapter_id, mode, "send") {
-                    let _ = self.events.send(HubEvent::SendRefused {
-                        adapter_id: adapter_id.clone(),
-                        reason: "missing send capability".into(),
-                    });
-                    continue;
-                }
-
-                // Apply send.maxLength cut (UTF-16 with surrogate pair handling)
-                let max_length = adapter.capabilities(mode).max_length();
-                let text = if let Some(max_len) = max_length {
-                    limit_string_utf16(&response, max_len)
-                } else {
-                    response.clone()
-                };
-
-                // Record send for reflection detection
-                if !bot {
-                    self.reflection_window.record_send(tid, &text, true);
-                }
-
-                // Send through source
-                let flags = SendFlags { bot };
-                let source_handle = self
-                    .sources
-                    .get(&SourceId(tid))
-                    .expect("source should exist");
-                match source_handle.send(&text, flags).await {
-                    Ok(()) => {
-                        // Record to send log for test_control
-                        self.send_log.lock().unwrap().push(json!({
-                            "source": source,
-                            "text": text,
-                            "flags": { "bot": bot }
-                        }));
-
-                        let _ = self.events.send(HubEvent::ReplyRouted {
-                            adapter_id: adapter_id.clone(),
-                            source: source.clone(),
-                            text: text.clone(),
-                            bot,
-                        });
-
-                        // Echo to window if showdocksentmessages (JS: background.js:16246-16250)
-                        if show_own && !bot && is_extension_on(&settings) {
-                            let first_host = get_first_host_name(&settings);
-                            let echo_payload = json!({
-                                "id": self.next_id + 1,
-                                "type": "socialstream",
-                                "host": true,
-                                "chatname": first_host,
-                                "chatmessage": text.clone(),
-                                "textonly": true,
-                                "tid": tid,
-                                "bot": bot,
-                            });
-                            self.next_id += 1;
-                            let _ = self.relay.publish(echo_payload.to_string());
-                            let _ = self.events.send(HubEvent::Published {
-                                message: HubMessage {
-                                    payload: echo_payload,
-                                    source_adapter_id: adapter_id.clone(),
-                                    source_tid: Some(tid),
-                                },
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        let _ = self.events.send(HubEvent::SendRefused {
-                            adapter_id: adapter_id.clone(),
-                            reason: format!("send failed: {}", e),
-                        });
-                    }
-                }
+    /// `tid` as a number or an array names sources; any other value means
+    /// every running source, as the engine sends to all tabs.
+    fn reply_targets(&self, tid: Option<&Value>) -> Vec<u64> {
+        match tid {
+            Some(Value::Number(number)) => number.as_u64().into_iter().collect(),
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_u64).collect(),
+            _ => {
+                let mut all: Vec<u64> = self.sources.keys().map(|id| id.0).collect();
+                all.sort_unstable();
+                all
             }
         }
-        Ok(())
     }
 
-    async fn handle_bot(&mut self, tid: u64, response: String) -> Result<(), CoreError> {
-        self.handle_reply(vec![tid], response, true).await
+    /// Send through one source, cut to its `send.maxLength`. The send runs off
+    /// the hub task, so a slow platform never holds ingest.
+    fn send_to_source(&mut self, id: u64, response: &str, bot: bool) {
+        let Some(source) = self.sources.get(&SourceId(id)) else {
+            let _ = self.events.send(HubEvent::SendRefused {
+                source_id: id,
+                code: CoreErrorCode::SourceMissing,
+            });
+            return;
+        };
+        let adapter_id = source.adapter_id().to_string();
+        let mode = source.mode();
+        if !self.registry.can(&adapter_id, mode, "send") {
+            let _ = self.events.send(HubEvent::SendRefused {
+                source_id: id,
+                code: CoreErrorCode::SendNotDeclared,
+            });
+            return;
+        }
+        let max_length = self
+            .registry
+            .get(&adapter_id)
+            .and_then(|adapter| adapter.capabilities(mode).max_length());
+        let text = match max_length {
+            Some(max) => limit_string_utf16(response, max),
+            None => response.to_string(),
+        };
+        if !bot {
+            self.reflection_window.record_send(id, &text, true);
+        }
+        let sending = source.send(&text, SendFlags { bot });
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let event = match sending.await {
+                Ok(()) => HubEvent::ReplyRouted {
+                    source_id: id,
+                    adapter_id,
+                    text,
+                    bot,
+                },
+                Err(error) => HubEvent::SendRefused {
+                    source_id: id,
+                    code: error.code,
+                },
+            };
+            let _ = events.send(event);
+        });
     }
 
-    /// Handle B3 commands from the window (via relay).
-    /// Returns Some(result) if the command was handled, None otherwise.
-    async fn handle_b3_command(&mut self, cmd: &str, frame: &Value) -> Option<Value> {
+    /// The answer the engine gives to the window's requests
+    /// (`app/background.js` `handleRuntimeMessage`).
+    async fn handle_request(&mut self, frame: &Value) -> Value {
+        let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or("");
         match cmd {
-            // Window's 6 commands (names from docs/CONTRACT.md B3)
+            "getOnOffState" | "getSettings" => self.state_answer(),
+            "" if frame.get("getSettings").is_some() => self.state_answer(),
+            "setOnOffState" => {
+                if let Some(value) = frame.pointer("/data/value").and_then(Value::as_bool) {
+                    match self.settings.set("state", json!(value)) {
+                        Ok(()) => self.settings_changed("state"),
+                        Err(error) => log::error!("code={}", error.code.as_str()),
+                    }
+                }
+                self.state_answer()
+            }
+            "saveSetting" => {
+                if let Err(error) = save_setting(&self.settings, frame) {
+                    log::error!("code={}", error.code.as_str());
+                    return json!({ "state": self.extension_on(), "saved": false });
+                }
+                if let Some(key) = frame.get("setting").and_then(Value::as_str) {
+                    self.settings_changed(key);
+                }
+                json!({ "state": self.extension_on(), "saved": true })
+            }
             "fakemsg" => {
-                // Generate a fake message for testing - use the value from the command
-                let value = frame.get("value").cloned().unwrap_or(Value::Null);
-                let payload = if value.is_object() {
-                    value
-                } else {
-                    json!({
+                let payload = match frame.get("value") {
+                    Some(value) if value.is_object() => value.clone(),
+                    _ => json!({
                         "chatname": "Test viewer",
                         "chatmessage": "This is a fake message",
                         "textonly": true
-                    })
+                    }),
                 };
-                self.next_id += 1;
-                let mut fake_msg = payload;
-                fake_msg["id"] = json!(self.next_id);
-                fake_msg["tid"] = json!(71);
-                fake_msg["host"] = json!(false);
-                fake_msg["bot"] = json!(false);
-                fake_msg["containsBadWords"] = json!(false);
-                let _ = self.relay.publish(fake_msg.to_string());
-                Some(json!({ "state": true }))
-            }
-            "getOnOffState" => {
-                // Return extension on/off state
-                let settings = self.settings.snapshot();
-                let state = settings
-                    .get("isExtensionOn")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                Some(json!({ "state": state }))
-            }
-            "getSettings" => {
-                // Return all settings
-                let _settings = self.settings.snapshot();
-                Some(json!({ "state": true, "streamID": "test-room", "socket": 1 }))
-            }
-            "saveSetting" => {
-                if let Some(setting) = frame.get("setting").and_then(|v| v.as_str()) {
-                    if let Some(value) = frame.get("value") {
-                        let _ = self.settings.set(setting, value.clone());
-                    }
-                }
-                Some(json!({ "state": true }))
-            }
-            "setOnOffState" => {
-                // Toggle extension on/off
-                let value = frame
-                    .get("value")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let _ = self.settings.set("isExtensionOn", json!(value));
-                Some(json!({ "state": value }))
+                self.process_capture(payload).await;
+                json!({ "state": self.extension_on() })
             }
             "testAlert" => {
-                // Send a test alert - use the payload from the command
-                let payload = frame.get("payload").cloned().unwrap_or(json!({
-                    "event": "new_follower",
-                    "chatname": "Test viewer",
-                    "chatmessage": "Test viewer followed",
-                    "textonly": true
-                }));
-                self.next_id += 1;
-                let mut alert_msg = payload;
-                alert_msg["id"] = json!(self.next_id);
-                alert_msg["tid"] = json!(71);
-                alert_msg["host"] = json!(false);
-                alert_msg["bot"] = json!(false);
-                alert_msg["containsBadWords"] = json!(false);
-                let _ = self.relay.publish(alert_msg.to_string());
-                Some(json!({ "state": true }))
-            }
-            // 3 router actions
-            "resetwaitlist" => Some(json!({ "state": true })),
-            "startentries" => Some(json!({ "state": true })),
-            "stopentries" => Some(json!({ "state": true })),
-            // Giveaway actions (owner-state, not built)
-            "startgiveaway" => Some(json!({ "state": false, "code": "owner.command" })),
-            "closegiveaway" => Some(json!({ "state": false, "code": "owner.command" })),
-            "drawgiveaway" => Some(json!({ "state": false, "code": "owner.command" })),
-            "getgiveawaystate" => Some(json!({ "state": false, "code": "owner.command" })),
-            // Capture-sourced commands: look up in registry, adapter.missing if no registrant
-            cmd => {
-                if let Some(handler) = self.capture_commands.get(cmd) {
-                    Some(handler(frame))
-                } else {
-                    Some(json!({ "state": false, "code": "adapter.missing" }))
+                // `sendToDestinations(request.payload)`: straight to the dock.
+                if let Some(payload) = frame.get("payload").filter(|value| value.is_object()) {
+                    let mut payload = payload.clone();
+                    if payload.get("id").is_none() {
+                        self.next_id += 1;
+                        payload["id"] = json!(self.next_id);
+                    }
+                    self.publish(payload, "", None);
                 }
+                json!({ "state": self.extension_on() })
             }
+            "resetwaitlist" | "startentries" | "stopentries" => {
+                json!({ "state": self.extension_on() })
+            }
+            // Giveaways belong to T154; the answer says so with a code.
+            "startgiveaway" | "closegiveaway" | "drawgiveaway" | "getgiveawaystate" => {
+                json!({ "state": false, "code": CoreErrorCode::NotImplemented.as_str() })
+            }
+            _ => json!({ "state": false, "code": CoreErrorCode::AdapterMissing.as_str() }),
         }
+    }
+
+    fn settings_changed(&self, key: &str) {
+        let _ = self.core_events.send(CoreEvent::SettingsChanged {
+            key: key.to_string(),
+        });
+    }
+
+    /// `{ state, streamID, settings }`, as `getOnOffState` and `getSettings` answer.
+    fn state_answer(&self) -> Value {
+        json!({
+            "state": self.extension_on(),
+            "streamID": self.stream_id,
+            "settings": self.settings.hub_snapshot(),
+        })
     }
 }
 
-/// Helper: check if extension is on
-fn is_extension_on(settings: &Value) -> bool {
-    settings
-        .get("isExtensionOn")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
+/// `saveSetting` (`app/background.js:6297-6345`) without the side effects of
+/// functions that the Rust core does not have yet.
+fn save_setting(store: &SettingsStore, frame: &Value) -> Result<(), CoreError> {
+    let Some(key) = frame.get("setting").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if key.is_empty() || key.contains('.') || CORE_KEYS.contains(&key) {
+        return Err(CoreError::with_data(
+            CoreErrorCode::InvalidSetting,
+            json!({ "setting": key }),
+        ));
+    }
+    let value = frame.get("value").cloned().unwrap_or(Value::Null);
+    let kind = frame
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty());
+    let empty = value.is_null() || value == json!("");
+    let existing = store.get(key);
+    let Some(kind) = kind else {
+        return store.set(key, value);
+    };
+    let delete = empty || (is_object_toggle(kind) && value == json!(false));
+    let parsed = |value: &Value| -> Value {
+        value
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or(Value::Null)
+    };
+    if let Value::Object(mut entry) = existing {
+        if delete {
+            if !is_object_field(kind) {
+                return store.remove(key);
+            }
+            entry.remove(kind);
+            if kind == "json" || !entry.contains_key("json") {
+                entry.remove("object");
+            }
+            if entry.keys().all(|name| name == "object") {
+                return store.remove(key);
+            }
+        } else {
+            if kind == "json" {
+                entry.insert("object".into(), parsed(&value));
+            }
+            entry.insert(kind.to_string(), value);
+        }
+        return store.set(key, Value::Object(entry));
+    }
+    if delete {
+        return store.remove(key);
+    }
+    let mut entry = serde_json::Map::new();
+    if kind == "json" {
+        entry.insert("object".into(), parsed(&value));
+    }
+    entry.insert(kind.to_string(), value);
+    store.set(key, Value::Object(entry))
 }
 
-/// Helper: check if payload has donation or host
-#[allow(dead_code)]
-fn payload_has_donation_or_host(_pending: &HashMap<u64, (String, String)>, _tid: u64) -> bool {
-    // This is a simplified check; in reality we'd need to track the original payload
-    // For now, we assume no donation/host for echoed replies
-    false
-}
-
-/// Helper: get first host name from settings
-fn get_first_host_name(settings: &Value) -> String {
-    let hostnames = settings
-        .get("hostnamesext")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+/// The first host name from `hostnamesext`, as the engine echoes it.
+fn first_host_name(settings: &Value) -> String {
+    let hostnames = setting_text(settings, "hostnamesext");
     hostnames
         .split(',')
         .next()
-        .map(|s| s.split(':').next().unwrap_or("Host").trim())
+        .map(|s| s.split(':').next().unwrap_or("").trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("Host")
         .to_string()
@@ -789,169 +845,99 @@ fn sanitize_message_for_tracking(text: &str) -> String {
     text.trim().to_lowercase()
 }
 
+/// What the hub starts with.
+pub struct HubConfig {
+    pub registry: Arc<Registry>,
+    pub settings: Arc<SettingsStore>,
+    pub relay: RelayHandle,
+    pub core_events: broadcast::Sender<CoreEvent>,
+    /// The `streamID` that requests report.
+    pub stream_id: String,
+    /// The id of the first started source.
+    pub first_source_id: u64,
+}
+
 /// Start the hub and return its handle.
-pub async fn start_hub(
-    registry: Arc<Registry>,
-    settings: Arc<SettingsStore>,
-    relay: RelayHandle,
-    events: broadcast::Sender<HubEvent>,
-) -> HubHandle {
+pub async fn start_hub(config: HubConfig) -> HubHandle {
+    let HubConfig {
+        registry,
+        settings,
+        relay,
+        core_events,
+        stream_id,
+        first_source_id,
+    } = config;
+    let (events, _) = broadcast::channel(256);
     let (ingest_tx, mut ingest_rx) = mpsc::unbounded_channel();
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-    let (hub_frame_tx, mut hub_frame_rx) = mpsc::unbounded_channel::<Value>();
-
-    // Shared send log for test_control
-    let send_log = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (relay_frame_tx, mut relay_frame_rx) = mpsc::unbounded_channel::<Value>();
 
     let handle = HubHandle {
-        ingest_tx,
+        ingest_tx: ingest_tx.clone(),
         command_tx,
         events: events.clone(),
-        send_log: send_log.clone(),
     };
 
     let mut runtime = HubRuntime {
         registry,
         settings,
         relay: relay.clone(),
+        stream_id,
         noduplicates_window: NoduplicatesWindow::new(),
         reflection_window: ReflectionWindow::new(),
-        pending_replies: HashMap::new(),
         next_id: 0,
-        events: events.clone(),
-        hub_frame_tx,
-        send_log: send_log.clone(),
-        next_source_id: 1,
+        events,
+        core_events,
+        ingest_tx,
+        next_source_id: first_source_id,
         sources: HashMap::new(),
-        capture_commands: HashMap::new(),
     };
 
-    // Register handler with relay - frames from window (out:3, in:4) will be published to hub
-    let hub_frame_tx = runtime.hub_frame_tx.clone();
-    let _ = relay.register_hub_handler(std::sync::Arc::new(tokio::sync::Mutex::new(
+    // Window frames for the hub: replies, bot posts and hub requests.
+    let _ = relay.register_hub_handler(Arc::new(tokio::sync::Mutex::new(
         move |frame: &Value| -> bool {
-            // Forward window frames (reply/bot/B3 commands) to hub for processing
-            // Reply frames: { tid: [...], response, dockInput: true }
-            // Bot frames: { tid: [...], response, bot: true }
-            // B3 commands: { cmd: "..." }
-            let is_reply = frame
-                .get("dockInput")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                && frame.get("tid").is_some()
-                && frame.get("response").is_some();
-            let is_bot = frame.get("bot").and_then(|v| v.as_bool()).unwrap_or(false)
-                && frame.get("tid").is_some()
-                && frame.get("response").is_some();
-            let is_b3_cmd = frame
-                .get("cmd")
-                .and_then(|v| v.as_str())
-                .map(|cmd| {
-                    const B3_COMMANDS: &[&str] = &[
-                        "fakemsg",
-                        "getOnOffState",
-                        "getSettings",
-                        "saveSetting",
-                        "setOnOffState",
-                        "testAlert",
-                        "resetwaitlist",
-                        "startentries",
-                        "stopentries",
-                        "startgiveaway",
-                        "closegiveaway",
-                        "drawgiveaway",
-                        "getgiveawaystate",
-                        "claimInstagramInboxPoller",
-                        "filterInstagramInboxStories",
-                        "ebaySellerStats",
-                        "joystickFetchJson",
-                        "resolveRumblePopupUrl",
-                        "rumbleFetchHtml",
-                        "rumbleFetchJson",
-                        "rumbleFetchSseBatch",
-                        "vpzoneFetchJson",
-                    ];
-                    B3_COMMANDS.contains(&cmd)
-                })
-                .unwrap_or(false);
-
-            if is_reply || is_bot || is_b3_cmd {
-                let _ = hub_frame_tx.send(frame.clone());
-                return true;
+            let for_hub = frame.get("response").is_some()
+                || frame
+                    .get("cmd")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| HUB_COMMANDS.contains(&cmd));
+            if for_hub {
+                let _ = relay_frame_tx.send(frame.clone());
             }
-            false
+            for_hub
         },
     )));
 
-    // Spawn a single task that handles both ingest and commands
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 Some(payload) = ingest_rx.recv() => {
                     runtime.process_capture(payload).await;
                 }
-                Some(frame) = hub_frame_rx.recv() => {
-                    // Process reply/bot frames and B3 commands from relay
-                    let cmd = frame.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-                    match cmd {
-                        "reply" | "relay-reply" => {
-                            if let Some(tids) = frame.get("tid").and_then(|v| v.as_array()) {
-                                let tids: Vec<u64> = tids.iter().filter_map(|v| v.as_u64()).collect();
-                                if let Some(response) = frame.get("response").and_then(|v| v.as_str()) {
-                                    let _ = runtime.handle_reply(tids, response.to_string(), false).await;
-                                }
-                            } else if let Some(tid) = frame.get("tid").and_then(|v| v.as_u64()) {
-                                if let Some(response) = frame.get("response").and_then(|v| v.as_str()) {
-                                    let _ = runtime.handle_reply(vec![tid], response.to_string(), false).await;
-                                }
-                            }
+                Some(frame) = relay_frame_rx.recv() => {
+                    let answer = runtime.handle_frame(&frame).await;
+                    // A relay request with `get` receives its answer as a callback.
+                    if let (Some(result), Some(get)) = (answer, frame.get("get")) {
+                        let callback = json!({ "callback": { "get": get, "result": result } });
+                        let _ = runtime.relay.publish(callback.to_string());
+                    }
+                }
+                Some(command) = command_rx.recv() => {
+                    match command {
+                        HubCommand::StartSource { adapter_id, mode, input, reply } => {
+                            let _ = reply.send(runtime.start_source(&adapter_id, mode, input));
                         }
-                        "bot" => {
-                            if let Some(tids) = frame.get("tid").and_then(|v| v.as_array()) {
-                                let tids: Vec<u64> = tids.iter().filter_map(|v| v.as_u64()).collect();
-                                if let Some(response) = frame.get("response").and_then(|v| v.as_str()) {
-                                    let _ = runtime.handle_reply(tids, response.to_string(), true).await;
-                                }
-                            } else if let Some(tid) = frame.get("tid").and_then(|v| v.as_u64()) {
-                                if let Some(response) = frame.get("response").and_then(|v| v.as_str()) {
-                                    let _ = runtime.handle_bot(tid, response.to_string()).await;
-                                }
-                            }
-                        }
-                        _ => {
-                            // Handle B3 commands
-                            if let Some(result) = runtime.handle_b3_command(cmd, &frame).await {
-                                // Send response back through relay if there's a get id
-                                if let Some(get_id) = frame.get("get").and_then(|v| v.as_str()) {
-                                    let response_frame = json!({
-                                        "callback": { "get": get_id, "result": result }
-                                    });
-                                    let _ = runtime.relay.publish(response_frame.to_string());
-                                }
-                            }
+                        HubCommand::StopSource { id } => runtime.stop_source(id),
+                        HubCommand::Frame { frame, reply } => {
+                            let _ = reply.send(runtime.handle_frame(&frame).await);
                         }
                     }
                 }
-                Some(cmd) = command_rx.recv() => {
-                    match cmd {
-                        HubCommand::Reply { tids, response, reply_sender } => {
-                            let result = runtime.handle_reply(tids, response, false).await;
-                            let _ = reply_sender.send(result);
-                        }
-                        HubCommand::Bot { tid, response, reply_sender } => {
-                            let result = runtime.handle_bot(tid, response).await;
-                            let _ = reply_sender.send(result);
-                        }
-                        HubCommand::Featured { payload } => {
-                            if let Ok(msg) = serde_json::from_value::<HubMessage>(payload.clone()) {
-                                let _ = runtime.events.send(HubEvent::Published { message: msg });
-                            }
-                        }
-                        HubCommand::Shutdown => break,
-                    }
-                }
-                else => break, // Both channels closed
+                else => break,
             }
+        }
+        for (_, source) in runtime.sources.drain() {
+            source.stop();
         }
     });
 
@@ -962,23 +948,20 @@ pub async fn start_hub(
 mod tests {
     use super::*;
     use crate::adapter::{
-        Adapter, Capabilities, InputKind, SendCapabilities, Source, SourceInput, SourceMode,
-        SourceSink, Support,
+        Adapter, Capabilities, InputKind, SendCapabilities, SourceHandle, Support,
     };
-    use crate::error::CoreError;
     use crate::relay::RelayConfig;
     use crate::settings::temp_profile;
-    use std::collections::HashMap;
     use std::net::TcpListener;
-    use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::broadcast;
 
+    /// Records each send; a source of this adapter starts with a `send.maxLength`.
     struct TestAdapter {
         id: String,
         types: Vec<&'static str>,
         modes: Vec<SourceMode>,
-        capabilities_map: HashMap<SourceMode, Capabilities>,
+        max_length: usize,
+        sends: Arc<std::sync::Mutex<Vec<(u64, String, bool)>>>,
     }
 
     impl Adapter for TestAdapter {
@@ -1000,92 +983,52 @@ mod tests {
         fn modes(&self) -> &[SourceMode] {
             &self.modes
         }
-        fn capabilities(&self, mode: SourceMode) -> Capabilities {
-            self.capabilities_map
-                .get(&mode)
-                .cloned()
-                .unwrap_or_default()
+        fn capabilities(&self, _mode: SourceMode) -> Capabilities {
+            Capabilities {
+                capture: Default::default(),
+                send: Some(SendCapabilities {
+                    max_length: Some(self.max_length),
+                }),
+                signin: Default::default(),
+            }
         }
         fn start(
             &self,
-            _mode: SourceMode,
+            mode: SourceMode,
             _input: SourceInput,
-            _sink: SourceSink,
+            sink: SourceSink,
         ) -> Result<Box<dyn Source>, CoreError> {
-            Ok(Box::new(SourceHandle::new(
-                SourceId(71),
-                self.id.clone(),
-                SourceMode::Api,
-                {
-                    let (tx, _rx) = mpsc::unbounded_channel();
-                    tx
-                },
-            )))
+            let (tx, mut rx) = mpsc::unbounded_channel::<(
+                String,
+                SendFlags,
+                oneshot::Sender<Result<(), CoreError>>,
+            )>();
+            let id = sink.source_id();
+            let sends = Arc::clone(&self.sends);
+            tokio::spawn(async move {
+                while let Some((text, flags, reply)) = rx.recv().await {
+                    sends.lock().unwrap().push((id.0, text, flags.bot));
+                    let _ = reply.send(Ok(()));
+                }
+            });
+            Ok(Box::new(SourceHandle::new(id, self.id.clone(), mode, tx)))
         }
+    }
+
+    fn adapter(id: &str, types: Vec<&'static str>, max_length: usize) -> Arc<TestAdapter> {
+        Arc::new(TestAdapter {
+            id: id.into(),
+            types,
+            modes: vec![SourceMode::Website, SourceMode::Api],
+            max_length,
+            sends: Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
     }
 
     fn make_test_registry() -> Arc<Registry> {
         let mut registry = Registry::new();
-        let twitch = Arc::new(TestAdapter {
-            id: "twitch".into(),
-            types: vec!["twitch"],
-            modes: vec![SourceMode::Website, SourceMode::Api],
-            capabilities_map: {
-                let mut m = HashMap::new();
-                m.insert(
-                    SourceMode::Website,
-                    Capabilities {
-                        capture: Default::default(),
-                        send: Some(SendCapabilities {
-                            max_length: Some(500),
-                        }),
-                        signin: Default::default(),
-                    },
-                );
-                m.insert(
-                    SourceMode::Api,
-                    Capabilities {
-                        capture: Default::default(),
-                        send: Some(SendCapabilities {
-                            max_length: Some(500),
-                        }),
-                        signin: Default::default(),
-                    },
-                );
-                m
-            },
-        });
-        let youtube = Arc::new(TestAdapter {
-            id: "youtube".into(),
-            types: vec!["youtube", "youtubeshorts"],
-            modes: vec![SourceMode::Website, SourceMode::Api],
-            capabilities_map: {
-                let mut m = HashMap::new();
-                m.insert(
-                    SourceMode::Website,
-                    Capabilities {
-                        capture: Default::default(),
-                        send: Some(SendCapabilities {
-                            max_length: Some(200),
-                        }),
-                        signin: Default::default(),
-                    },
-                );
-                m.insert(
-                    SourceMode::Api,
-                    Capabilities {
-                        capture: Default::default(),
-                        send: Some(SendCapabilities {
-                            max_length: Some(200),
-                        }),
-                        signin: Default::default(),
-                    },
-                );
-                m
-            },
-        });
-        registry.register(twitch);
-        registry.register(youtube);
+        registry.register(adapter("twitch", vec!["twitch"], 500));
+        registry.register(adapter("youtube", vec!["youtube", "youtubeshorts"], 200));
         Arc::new(registry)
     }
 
@@ -1095,6 +1038,76 @@ mod tests {
             .local_addr()
             .unwrap()
             .port()
+    }
+
+    /// A running hub on a fresh profile with `values` stored first.
+    struct TestHub {
+        hub: HubHandle,
+        events: broadcast::Receiver<HubEvent>,
+        settings: Arc<SettingsStore>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for TestHub {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn test_hub(name: &str, registry: Arc<Registry>, values: Value) -> TestHub {
+        let dir = temp_profile(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = Arc::new(SettingsStore::open(&dir).unwrap());
+        for (key, value) in values.as_object().unwrap() {
+            settings.set(key, value.clone()).unwrap();
+        }
+        let (relay_events, _) = broadcast::channel(8);
+        let relay = crate::relay::start(
+            &RelayConfig {
+                port: free_port(),
+                ..Default::default()
+            },
+            relay_events,
+        )
+        .await
+        .unwrap();
+        let (core_events, _) = broadcast::channel(8);
+        let hub = start_hub(HubConfig {
+            registry,
+            settings: Arc::clone(&settings),
+            relay,
+            core_events,
+            stream_id: "test-room".into(),
+            first_source_id: 71,
+        })
+        .await;
+        let events = hub.subscribe();
+        TestHub {
+            hub,
+            events,
+            settings,
+            dir,
+        }
+    }
+
+    /// Published messages so far, after the hub had time to run.
+    async fn published(events: &mut broadcast::Receiver<HubEvent>) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut out = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let HubEvent::Published { message } = event {
+                out.push(message.payload);
+            }
+        }
+        out
+    }
+
+    async fn count_after(test: &mut TestHub, payloads: &[Value]) -> usize {
+        for payload in payloads {
+            test.hub.inject_capture(payload.clone()).unwrap();
+        }
+        published(&mut test.events).await.len()
     }
 
     #[tokio::test]
@@ -1121,388 +1134,290 @@ mod tests {
         assert!(!registry.can("unknown", SourceMode::Api, "send"));
     }
 
-    #[tokio::test]
-    async fn hub_allocates_increasing_ids() {
-        let dir = temp_profile("hub-id-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
-        )
-        .await
-        .unwrap();
-        let (hub_events, _) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "first", "chatname": "user", "textonly": true })).unwrap();
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "second", "chatname": "user", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let _ = std::fs::remove_dir_all(&dir);
+    fn chat(name: &str, text: &str) -> Value {
+        json!({ "type": "twitch", "chatmessage": text, "chatname": name, "textonly": true })
     }
 
     #[tokio::test]
-    async fn hub_preserves_capture_id() {
-        let dir = temp_profile("hub-preserve-id");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
-        )
-        .await
-        .unwrap();
-        let (hub_events, _) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        hub.inject_capture(json!({ "id": 42, "type": "twitch", "chatmessage": "preserved", "chatname": "user", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let _ = std::fs::remove_dir_all(&dir);
+    async fn hub_allocates_increasing_ids_and_keeps_capture_id() {
+        let mut test = test_hub("hub-ids", make_test_registry(), json!({})).await;
+        test.hub.inject_capture(chat("user", "first")).unwrap();
+        test.hub.inject_capture(chat("user", "second")).unwrap();
+        let mut kept = chat("user", "kept");
+        kept["id"] = json!(42);
+        test.hub.inject_capture(kept).unwrap();
+        test.hub.inject_capture(chat("user", "after")).unwrap();
+        let ids: Vec<u64> = published(&mut test.events)
+            .await
+            .iter()
+            .map(|payload| payload["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![1, 2, 42, 3]);
     }
 
     #[tokio::test]
     async fn noduplicates_keyed_by_adapter_user_text() {
-        let dir = temp_profile("hub-nodup");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("noduplicates", json!(true)).unwrap();
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
+        let mut test = test_hub(
+            "hub-nodup",
+            make_test_registry(),
+            json!({ "noduplicates": { "setting": true } }),
         )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        // First message
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "same text", "chatname": "user1", "textonly": true })).unwrap();
-        // Second message with same adapter, user, text (should be filtered)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "same text", "chatname": "user1", "textonly": true })).unwrap();
-        // Different user (should pass)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "same text", "chatname": "user2", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { .. } = event {
-                count += 1;
-            }
-        }
-        assert_eq!(count, 2, "Expected 2 published messages (user1 first passes, user1 second filtered, user2 passes)");
-        let _ = std::fs::remove_dir_all(&dir);
+        .await;
+        let count = count_after(
+            &mut test,
+            &[
+                chat("user1", "same text"),
+                chat("user1", "same text"),
+                chat("user2", "same text"),
+            ],
+        )
+        .await;
+        assert_eq!(count, 2);
     }
 
     #[tokio::test]
-    async fn reflection_window_blocks_own_reply_reflection() {
-        let dir = temp_profile("hub-reflection");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("isExtensionOn", json!(true)).unwrap();
-        settings.set("showdocksentmessages", json!(true)).unwrap();
+    async fn reply_reaches_the_source_and_its_reflection_is_dropped() {
+        let twitch = adapter("twitch", vec!["twitch"], 500);
+        let mut registry = Registry::new();
+        registry.register(twitch.clone());
+        let mut test = test_hub("hub-reflection", Arc::new(registry), json!({})).await;
+        let id = test
+            .hub
+            .start_source(
+                "twitch",
+                SourceMode::Website,
+                SourceInput::Username("x".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(id, SourceId(71));
 
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
-        )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        // Inject a capture (tid 71)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "hello", "chatname": "user", "textonly": true })).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        // Send a reply through the hub (simulating window sending reply frame)
-        hub.send_reply(vec![71], "my reply".to_string()).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        // The echo should be published
-        let mut echo_count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { message } = event {
-                if message.payload.get("host").and_then(Value::as_bool) == Some(true) {
-                    echo_count += 1;
-                }
-            }
-        }
-        assert_eq!(echo_count, 1, "Expected 1 echoed message");
-
-        // Now inject a message that matches the echo (simulating chat's copy coming back)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "my reply", "chatname": "Host", "textonly": true, "tid": 71 })).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        let mut published_after_echo = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { message } = event {
-                if message.payload.get("chatmessage").and_then(Value::as_str) == Some("my reply")
-                    && message.payload.get("host").and_then(Value::as_bool) != Some(true)
-                {
-                    published_after_echo += 1;
-                }
-            }
-        }
-        // The reflection should be dropped (isDisplayedDockReply logic)
+        test.hub
+            .frame(json!({ "dockInput": true, "response": "my reply", "tid": 71 }))
+            .await
+            .unwrap();
+        let echoes = published(&mut test.events).await;
+        assert_eq!(echoes.len(), 1);
+        assert_eq!(echoes[0]["host"], json!(true));
+        assert_eq!(echoes[0]["chatname"], json!("Host"));
         assert_eq!(
-            published_after_echo, 0,
-            "Reflection of own reply should be dropped"
+            twitch.sends.lock().unwrap().clone(),
+            vec![(71, "my reply".to_string(), false)]
         );
 
+        let mut reflection = chat("Host", "my reply");
+        reflection["tid"] = json!(71);
+        test.hub.inject_capture(reflection).unwrap();
+        assert!(published(&mut test.events).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reply_targets_number_array_and_all() {
+        let twitch = adapter("twitch", vec!["twitch"], 5);
+        let mut registry = Registry::new();
+        registry.register(twitch.clone());
+        let test = test_hub("hub-targets", Arc::new(registry), json!({})).await;
+        let mut refused = test.hub.subscribe();
+        for _ in 0..2 {
+            test.hub
+                .start_source("twitch", SourceMode::Api, SourceInput::Username("x".into()))
+                .await
+                .unwrap();
+        }
+        for (tid, text) in [
+            (json!(72), "one"),
+            (json!([71, 99]), "array"),
+            (json!("all"), "everyone"),
+        ] {
+            test.hub
+                .frame(json!({ "response": text, "tid": tid, "bot": true }))
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut sends = twitch.sends.lock().unwrap().clone();
+        sends.sort();
+        assert_eq!(
+            sends,
+            vec![
+                (71, "array".to_string(), true),
+                (71, "every".to_string(), true),
+                (72, "every".to_string(), true),
+                (72, "one".to_string(), true),
+            ]
+        );
+        let mut missing = false;
+        while let Ok(event) = refused.try_recv() {
+            if let HubEvent::SendRefused {
+                source_id: 99,
+                code,
+            } = event
+            {
+                missing = code == CoreErrorCode::SourceMissing;
+            }
+        }
+        assert!(missing);
+    }
+
+    #[tokio::test]
+    async fn requests_answer_like_the_engine() {
+        let test = test_hub("hub-requests", make_test_registry(), json!({})).await;
+        let state = test
+            .hub
+            .frame(json!({ "cmd": "getOnOffState" }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state["state"], json!(true));
+        assert_eq!(state["streamID"], json!("test-room"));
+
+        let off = test
+            .hub
+            .frame(json!({ "cmd": "setOnOffState", "data": { "value": false } }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(off["state"], json!(false));
+
+        let saved = test
+            .hub
+            .frame(json!({ "cmd": "saveSetting", "type": "setting", "setting": "flag", "value": true }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, json!({ "state": false, "saved": true }));
+        assert_eq!(test.settings.get("flag"), json!({ "setting": true }));
+
+        test.hub
+            .frame(json!({ "cmd": "saveSetting", "type": "setting", "setting": "flag", "value": false }))
+            .await
+            .unwrap();
+        assert_eq!(test.settings.get("flag"), Value::Null);
+
+        let settings = test
+            .hub
+            .frame(json!({ "getSettings": true }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(settings["settings"].get("state").is_none());
+    }
+
+    #[test]
+    fn save_setting_keeps_other_fields_and_parses_json() {
+        let dir = temp_profile("hub-save-setting");
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::open(&dir).unwrap();
+        let save = |kind: &str, value: Value| {
+            save_setting(
+                &store,
+                &json!({ "setting": "key", "type": kind, "value": value }),
+            )
+            .unwrap()
+        };
+        save("setting", json!(true));
+        save("textparam1", json!("abc"));
+        assert_eq!(
+            store.get("key"),
+            json!({ "setting": true, "textparam1": "abc" })
+        );
+        save("setting", json!(false));
+        assert_eq!(store.get("key"), json!({ "textparam1": "abc" }));
+        save("json", json!("{\"a\":1}"));
+        assert_eq!(store.get("key")["object"], json!({ "a": 1 }));
+        save("json", json!(""));
+        assert_eq!(store.get("key"), json!({ "textparam1": "abc" }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_readers_follow_the_engine() {
+        let settings = json!({
+            "plain": true,
+            "object": { "setting": true },
+            "off": { "setting": false },
+            "text": { "textsetting": " a,b " },
+            "param": { "textparam1": "c" }
+        });
+        assert!(setting_flag(&settings, "plain"));
+        assert!(setting_flag(&settings, "object"));
+        assert!(!setting_flag(&settings, "off"));
+        assert!(!setting_flag(&settings, "missing"));
+        assert_eq!(setting_text(&settings, "text"), "a,b");
+        assert_eq!(setting_text(&settings, "param"), "c");
+        assert!(show_own_replies(&json!({})));
+        assert!(!show_own_replies(&json!({ "showdocksentmessages": false })));
     }
 
     #[tokio::test]
     async fn hide_bots_filter() {
-        let dir = temp_profile("hub-hide-bots");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("gdvhidebots", json!(true)).unwrap();
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
+        let mut test = test_hub(
+            "hub-hide-bots",
+            make_test_registry(),
+            json!({ "gdvhidebots": { "setting": true } }),
         )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "bot text", "chatname": "bot", "bot": true, "textonly": true })).unwrap();
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "human text", "chatname": "user", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { .. } = event {
-                count += 1;
-            }
-        }
-        assert_eq!(count, 1, "Expected 1 published message (bot filtered)");
-        let _ = std::fs::remove_dir_all(&dir);
+        .await;
+        let mut bot = chat("bot", "bot text");
+        bot["bot"] = json!(true);
+        assert_eq!(
+            count_after(&mut test, &[bot, chat("user", "human")]).await,
+            1
+        );
     }
 
     #[tokio::test]
     async fn blocked_words_filter() {
-        let dir = temp_profile("hub-blocked-words");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("gdvblockedwords", json!("bad,word")).unwrap();
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
+        let mut test = test_hub(
+            "hub-blocked-words",
+            make_test_registry(),
+            json!({ "gdvblockedwords": { "textsetting": "bad,word" } }),
         )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "this is bad", "chatname": "user", "textonly": true })).unwrap();
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "this is good", "chatname": "user", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { .. } = event {
-                count += 1;
-            }
-        }
-        assert_eq!(
-            count, 1,
-            "Expected 1 published message (blocked word filtered)"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        .await;
+        let count = count_after(
+            &mut test,
+            &[chat("user", "this is bad"), chat("user", "this is good")],
+        )
+        .await;
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]
     async fn muted_users_filter_unicode_lowercase() {
-        let dir = temp_profile("hub-muted-users");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("gdvmutedusers", json!("BADUSER")).unwrap(); // Uppercase in settings
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
+        let mut test = test_hub(
+            "hub-muted-users",
+            make_test_registry(),
+            json!({ "gdvmutedusers": "BADUSER" }),
         )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        // Muted user with different case (should be filtered)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "hello", "chatname": "baduser", "textonly": true })).unwrap();
-        // Non-muted user (should pass)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "hello", "chatname": "gooduser", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { .. } = event {
-                count += 1;
-            }
-        }
-        assert_eq!(
-            count, 1,
-            "Expected 1 published message (muted user filtered with unicode lowercase)"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        .await;
+        let count = count_after(
+            &mut test,
+            &[chat("baduser", "hello"), chat("gooduser", "hello")],
+        )
+        .await;
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]
     async fn donation_and_host_never_hidden() {
-        let dir = temp_profile("hub-donation-host");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("gdvhidebots", json!(true)).unwrap();
-        settings.set("gdvblockedwords", json!("bad")).unwrap();
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
+        let mut test = test_hub(
+            "hub-donation-host",
+            make_test_registry(),
+            json!({ "gdvhidebots": true, "gdvblockedwords": "bad" }),
         )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        // Donation message with blocked word (should pass - donations never hidden)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "this is bad", "chatname": "user", "hasDonation": true, "textonly": true })).unwrap();
-        // Host message with blocked word (should pass - host never hidden)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "this is bad", "chatname": "user", "host": true, "textonly": true })).unwrap();
-        // Regular message with blocked word (should be filtered)
-        hub.inject_capture(json!({ "type": "twitch", "chatmessage": "this is bad", "chatname": "user", "textonly": true })).unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { .. } = event {
-                count += 1;
-            }
-        }
-        assert_eq!(
-            count, 2,
-            "Expected 2 published messages (donation and host pass despite blocked word)"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        .await;
+        let mut donation = chat("user", "this is bad");
+        donation["hasDonation"] = json!(true);
+        let mut host = chat("user", "this is bad");
+        host["host"] = json!(true);
+        let count = count_after(&mut test, &[donation, host, chat("user", "this is bad")]).await;
+        assert_eq!(count, 2);
     }
 
     #[tokio::test]
     async fn empty_text_not_hidden() {
-        let dir = temp_profile("hub-empty-text");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = Arc::new(crate::settings::SettingsStore::open(&dir).unwrap());
-        settings.set("isExtensionOn", json!(true)).unwrap();
-
-        let registry = make_test_registry();
-        let relay_port = free_port();
-        let (relay_events, _) = broadcast::channel(8);
-        let relay = crate::relay::start(
-            &RelayConfig {
-                port: relay_port,
-                ..Default::default()
-            },
-            relay_events,
-        )
-        .await
-        .unwrap();
-        let (hub_events, mut hub_rx) = broadcast::channel(8);
-        let hub = start_hub(registry, settings, relay, hub_events).await;
-
-        // Empty text (should not be hidden by filters)
-        hub.inject_capture(
-            json!({ "type": "twitch", "chatmessage": "", "chatname": "user", "textonly": true }),
-        )
-        .unwrap();
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut count = 0;
-        while let Ok(event) = hub_rx.try_recv() {
-            if let HubEvent::Published { .. } = event {
-                count += 1;
-            }
-        }
-        assert_eq!(
-            count, 1,
-            "Expected 1 published message (empty text not hidden)"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        let mut test = test_hub("hub-empty-text", make_test_registry(), json!({})).await;
+        assert_eq!(count_after(&mut test, &[chat("user", "")]).await, 1);
     }
 
     #[tokio::test]

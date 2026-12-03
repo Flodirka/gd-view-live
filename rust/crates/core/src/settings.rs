@@ -16,6 +16,16 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const PROFILE_ENV: &str = "GDV_PROFILE_DIR";
 
+/// Top-level keys that the core services own (file layout, overlay token,
+/// relay port, stream id, on/off state). A hub settings answer never carries them.
+pub const CORE_KEYS: &[&str] = &[
+    "schema_version",
+    "localMediaLibrary",
+    "localWebSocket",
+    "streamID",
+    "state",
+];
+
 /// Resolve the Rust profile folder. No Electron path is touched.
 pub fn profile_dir() -> PathBuf {
     if let Some(value) = std::env::var_os(PROFILE_ENV) {
@@ -113,6 +123,32 @@ impl SettingsStore {
 
     pub fn snapshot(&self) -> Value {
         self.data.read().expect("settings lock poisoned").clone()
+    }
+
+    /// The hub settings: every top-level value except `CORE_KEYS`.
+    pub fn hub_snapshot(&self) -> Value {
+        let mut data = self.snapshot();
+        if let Some(object) = data.as_object_mut() {
+            object.retain(|key, _| !CORE_KEYS.contains(&key.as_str()));
+        }
+        data
+    }
+
+    /// Remove a top-level key and persist. A missing key is not an error.
+    pub fn remove(&self, key: &str) -> Result<(), CoreError> {
+        let mut data = self.data.write().expect("settings lock poisoned");
+        let removed = data
+            .as_object_mut()
+            .and_then(|object| object.remove(key))
+            .is_some();
+        if removed {
+            write_atomic(
+                &self.path,
+                &data,
+                self.path.parent().unwrap_or(Path::new(".")),
+            )?;
+        }
+        Ok(())
     }
 
     fn persist(&self) -> Result<(), CoreError> {

@@ -23,6 +23,10 @@ pub enum CoreErrorCode {
     InputNotAChannel,
     /// The command needs an adapter that is not registered.
     AdapterMissing,
+    /// A reply names a source that is not running.
+    SourceMissing,
+    /// The source's adapter declares no `send` for the source's mode.
+    SendNotDeclared,
     /// A URL was refused by the upstream guard.
     UpstreamBlocked,
     /// The requested service was not running.
@@ -48,6 +52,8 @@ impl CoreErrorCode {
             Self::InvalidSetting => "invalid_setting",
             Self::InputNotAChannel => "input.not_a_channel",
             Self::AdapterMissing => "adapter.missing",
+            Self::SourceMissing => "source.missing",
+            Self::SendNotDeclared => "send.not_declared",
             Self::UpstreamBlocked => "upstream_blocked",
             Self::NotRunning => "not_running",
             Self::AlreadyRunning => "already_running",
