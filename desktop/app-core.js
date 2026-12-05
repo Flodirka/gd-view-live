@@ -2249,7 +2249,8 @@
             return stateManager.getGroup(groupId);
         }
 
-        async function startYouTubeOwnerGroupFlow(target = 'youtube', existingGroupId = null) {
+        // sourceId: GD View Live signs in for one saved channel source; that source joins the hidden group.
+        async function startYouTubeOwnerGroupFlow(target = 'youtube', existingGroupId = null, sourceId = null) {
             if (youtubeOwnerSigninPending) return null;
             const bridge = getYouTubeOwnerBridge();
             if (!bridge) {
@@ -2325,6 +2326,11 @@
                     ...confirmed.profile,
                     customSession
                 }, target, existingGroupId);
+                if (sourceId) {
+                    // The group only carries the sign-in to the channel's own source: no visible capture window.
+                    stateManager.updateGroup(group.id, { groupVisible: false, streams: [...new Set([...(group.streams || []), sourceId])] });
+                    stateManager.updateSource(sourceId, { groupId: group.id, isVisible: false });
+                }
                 await refreshYouTubeOwnerApiSources(group.id, existingGroup, true);
                 if (confirmed.websocketTokenStore && confirmed.websocketTokenStore.success === false && !confirmed.websocketTokenStore.skipped) {
                     Toast.warning('Discovery sign-in worked, but the YouTube chat session may still ask you to sign in.', 'YouTube Sign-In');
@@ -2337,6 +2343,8 @@
                     Toast.success(`Signed in as ${group.channelTitle || group.username}.`, 'YouTube Sign-In');
                 }
 
+                // The channel's own source finds its broadcast at each start; the group adds no source of its own.
+                if (sourceId) return stateManager.getGroup(group.id);
                 youtubeGroupDiscoveryState.delete(group.id);
                 const result = await handleYouTubeActivation(
                     group.username,
