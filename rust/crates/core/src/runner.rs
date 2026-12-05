@@ -159,13 +159,36 @@ fn platform_message_id(payload: &Value) -> Option<String> {
 
 /// Messages one source received lately, with the engine that delivered each.
 /// A message that another engine of the same source already delivered is the
-/// copy a switch produces, and is dropped once. A message with a platform
-/// message id matches on the id only; one without matches on sender, text
-/// and event, and only within [`REPLAY_WINDOW`] after a switch.
+/// copy a switch produces, and is dropped once. Two messages that both carry a
+/// platform message id match on the id only. When one of them has no id, they
+/// match on sender, text and event, and only within [`REPLAY_WINDOW`] after a
+/// switch: one engine can set the id on a row that the other cannot read.
 #[derive(Default)]
 struct SeenAcrossEngines {
-    entries: VecDeque<(Engine, String, Instant)>,
+    entries: VecDeque<Seen>,
     switched_at: Option<Instant>,
+}
+
+/// One message in [`SeenAcrossEngines`]: both keys it can match on.
+struct Seen {
+    engine: Engine,
+    id: Option<String>,
+    text: Option<String>,
+    at: Instant,
+}
+
+/// The sender, text and event key of a payload; `None` when it names neither
+/// sender nor text.
+fn text_key(payload: &Value) -> Option<String> {
+    let (user, text) = sender_and_text(payload);
+    if user.is_empty() && text.is_empty() {
+        return None;
+    }
+    let event = payload
+        .get("event")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    Some(format!("{user}\u{1f}{text}\u{1f}{event}"))
 }
 
 impl SeenAcrossEngines {
@@ -178,39 +201,30 @@ impl SeenAcrossEngines {
     /// another engine delivered.
     fn accept(&mut self, engine: Engine, payload: &Value) -> bool {
         let now = Instant::now();
-        let key = match platform_message_id(payload) {
-            Some(id) => format!("id\u{1f}{id}"),
-            None => {
-                let (user, text) = sender_and_text(payload);
-                if user.is_empty() && text.is_empty() {
-                    return true;
-                }
-                let event = payload
-                    .get("event")
-                    .map(Value::to_string)
-                    .unwrap_or_default();
-                format!("text\u{1f}{user}\u{1f}{text}\u{1f}{event}")
-            }
-        };
-        let by_text = key.starts_with("text\u{1f}");
+        let id = platform_message_id(payload);
+        let text = text_key(payload);
+        if id.is_none() && text.is_none() {
+            return true;
+        }
         let replaying = self
             .switched_at
             .is_some_and(|at| now.saturating_duration_since(at) <= REPLAY_WINDOW);
         while self
             .entries
             .front()
-            .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > SEEN_WINDOW)
+            .is_some_and(|seen| now.saturating_duration_since(seen.at) > SEEN_WINDOW)
         {
             self.entries.pop_front();
         }
-        // Outside the replay window a message without an id is never a copy.
-        let copy = (!by_text || replaying)
-            .then(|| {
-                self.entries
-                    .iter()
-                    .position(|(seen_by, seen, _)| *seen_by != engine && *seen == key)
-            })
-            .flatten();
+        let copy = self.entries.iter().position(|seen| {
+            seen.engine != engine
+                && match (&seen.id, &id) {
+                    (Some(seen_id), Some(id)) => seen_id == id,
+                    // A text match outside the replay window is a viewer who
+                    // repeats a text.
+                    _ => replaying && text.is_some() && seen.text == text,
+                }
+        });
         if let Some(index) = copy {
             self.entries.remove(index);
             return false;
@@ -218,7 +232,12 @@ impl SeenAcrossEngines {
         if self.entries.len() == SEEN_LIMIT {
             self.entries.pop_front();
         }
-        self.entries.push_back((engine, key, now));
+        self.entries.push_back(Seen {
+            engine,
+            id,
+            text,
+            at: now,
+        });
         true
     }
 }
@@ -1016,6 +1035,42 @@ mod tests {
         }
         // native-1 is the replay of the first message; the others pass.
         assert_eq!(bench.drain(), vec!["gg", "gg"]);
+    }
+
+    /// Only one engine sets the platform message id: the copy matches on
+    /// sender and text, is dropped once, and a repeat after the replay window
+    /// passes. Both orders: the id on the old engine, the id on the new one.
+    #[tokio::test]
+    async fn a_copy_with_the_id_on_one_engine_only_is_dropped_once() {
+        let cases = [
+            (
+                "runner-id-old-only",
+                chat_with_id("gift", "native-1"),
+                chat("gift"),
+            ),
+            (
+                "runner-id-new-only",
+                chat("gift"),
+                chat_with_id("gift", "native-1"),
+            ),
+        ];
+        for (name, before, replay) in cases {
+            let (mut bench, id) = switched_bench(name, before);
+            bench
+                .adapter
+                .capture_on(Engine::Page, replay.clone())
+                .unwrap();
+            assert!(bench.drain().is_empty(), "{name}: the replay is a copy");
+            bench
+                .adapter
+                .capture_on(Engine::Page, replay.clone())
+                .unwrap();
+            assert_eq!(bench.drain(), vec!["gift"], "{name}: dropped once");
+            bench.runner.sources.get_mut(&id).unwrap().seen.switched_at =
+                Some(Instant::now() - REPLAY_WINDOW - Duration::from_secs(1));
+            bench.adapter.capture_on(Engine::Page, replay).unwrap();
+            assert_eq!(bench.drain(), vec!["gift"], "{name}: after the window");
+        }
     }
 
     /// A saved source whose adapter is not registered names no engine.
