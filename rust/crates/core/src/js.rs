@@ -15,6 +15,18 @@ pub(crate) const JS_SPACE: &[char] = &[
     '\u{FEFF}',
 ];
 
+/// JavaScript truthiness of a parsed JSON value, as in `msg.out || out`
+/// (`desktop/main.js:7688`) or `message.hasDonation || message.host`
+/// (`app/shared/chat-filters.js:27`).
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(number) => number.as_f64().unwrap_or(0.0) != 0.0,
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
+}
+
 /// `parseInt(text, 10)`: skip leading white space, read an optional sign and
 /// leading decimal digits, then parse them. A query string is ignored by the
 /// digit scan, as in `desktop/main.js:7628-7637`.

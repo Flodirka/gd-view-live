@@ -10,9 +10,11 @@ use crate::adapter::{
 };
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::CoreEvent;
+use crate::htmltag::{get_attrs, parse_attr, scan, TagSink};
+use crate::js::{truthy, JS_SPACE};
 use crate::registry::Registry;
 use crate::relay::RelayHandle;
-use crate::sanitize::{filter_xss, sanitize_url};
+use crate::sanitize::{decode_html_entities, filter_xss, sanitize_url};
 use crate::settings::{SettingsStore, CORE_KEYS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -296,52 +298,141 @@ impl NoduplicatesWindow {
     }
 }
 
-/// State for the reflection duplicate window (checkExactDuplicateAlreadyReceived equivalent).
-/// Key: source_id (tid) -> message text, active for 10s after a send to that source.
-struct ReflectionWindow {
-    entries: HashMap<u64, (String, Instant)>,
+/// Replies shown in the dock, per source, for the last 10 seconds
+/// (`messageStore` entries with `dockText`, `app/background.js:17824-17826`).
+/// The copy of a reply that comes back from that source is the reply itself
+/// and is hidden once (`isDisplayedDockReply`, `app/background.js:9261-9272`).
+struct OwnReplies {
+    entries: HashMap<u64, Vec<(String, Instant)>>,
 }
 
-impl ReflectionWindow {
+impl OwnReplies {
     fn new() -> Self {
         Self {
             entries: HashMap::new(),
         }
     }
 
-    /// Check if a message is a reflection of an own reply sent to this source.
-    /// Returns true if the message should be dropped.
-    fn check(&mut self, source_tid: u64, text: &str, textonly: bool) -> bool {
-        let now = Instant::now();
-        let normalized = if textonly {
-            text.to_string()
-        } else {
-            sanitize_message_for_tracking(text)
+    /// Record a reply that the dock showed and that was sent to `source`.
+    /// Entries older than the window are dropped here as well as in `take`,
+    /// so a chat that sends nothing back keeps at most 10 seconds of replies.
+    fn record(&mut self, source: u64, text: &str) {
+        let entries = self.entries.entry(source).or_default();
+        entries.retain(|(_, at)| at.elapsed().as_millis() <= DUPLICATE_WINDOW_MS as u128);
+        entries.push((normalize_for_tracking(text, true), Instant::now()));
+    }
+
+    /// A stopped source keeps no replies.
+    fn forget(&mut self, source: u64) {
+        self.entries.remove(&source);
+    }
+
+    /// True when `text` from `source` is the copy of a recorded reply. The
+    /// matched reply is used up, so a viewer who types the same words is shown.
+    fn take(&mut self, source: u64, text: &str, textonly: bool) -> bool {
+        let Some(entries) = self.entries.get_mut(&source) else {
+            return false;
         };
+        entries.retain(|(_, at)| at.elapsed().as_millis() <= DUPLICATE_WINDOW_MS as u128);
+        let text = normalize_for_tracking(text, textonly);
+        let found = !text.is_empty()
+            && entries
+                .iter()
+                .position(|(entry, _)| *entry == text)
+                .map(|index| entries.remove(index))
+                .is_some();
+        if entries.is_empty() {
+            self.entries.remove(&source);
+        }
+        found
+    }
+}
 
-        // Clean old entries (10 second window)
-        self.entries
-            .retain(|_, (_, ts)| now.duration_since(*ts).as_millis() < DUPLICATE_WINDOW_MS as u128);
-
-        if let Some((stored_text, _)) = self.entries.get(&source_tid) {
-            if *stored_text == normalized {
-                return true;
+/// `normalizeMessageForTracking` (`app/background.js:9202-9232`). An HTML
+/// message becomes its text, with each `<img>` as its `alt` or `title`.
+/// Differences: no NFC step, and only the numeric and the five XML named
+/// entities are decoded, not the browser's full table.
+fn normalize_for_tracking(text: &str, textonly: bool) -> String {
+    const IMAGE_START: char = '\u{E000}';
+    const IMAGE_END: char = '\u{E001}';
+    const UNKNOWN_IMAGE: char = '\u{E002}';
+    let text = if textonly {
+        text.to_string()
+    } else {
+        struct Text(String);
+        impl TagSink for Text {
+            fn text(&mut self, text: &str) {
+                self.0.push_str(&decode_entities(text));
+            }
+            fn tag(&mut self, name: &str, html: &str, closing: bool) {
+                if name != "img" || closing {
+                    return;
+                }
+                let attrs = parse_attr(&get_attrs(html).0);
+                // `alt || title || marker`: an empty value falls through.
+                let label = ["alt", "title"]
+                    .iter()
+                    .filter_map(|key| attrs.iter().find(|(name, _)| name == key))
+                    .map(|(_, value)| decode_entities(value))
+                    .find(|value| !value.is_empty())
+                    .map(|value| value.trim_matches(JS_SPACE).to_string())
+                    .unwrap_or_else(|| UNKNOWN_IMAGE.to_string());
+                self.0.push(IMAGE_START);
+                self.0.push_str(&label);
+                self.0.push(IMAGE_END);
             }
         }
-
-        false
+        let mut sink = Text(String::new());
+        scan(text, &mut sink);
+        sink.0
+    };
+    // Drop the variation selectors; drop the white space between an image
+    // end marker and `.,!?`; drop the markers; collapse white space; trim.
+    let mut out = String::new();
+    let mut chars = text
+        .chars()
+        .filter(|ch| !matches!(ch, '\u{FE0E}' | '\u{FE0F}'))
+        .peekable();
+    let mut space = false;
+    while let Some(ch) = chars.next() {
+        if ch == IMAGE_END {
+            let mut ahead = chars.clone();
+            while ahead.peek().is_some_and(|next| JS_SPACE.contains(next)) {
+                ahead.next();
+            }
+            if ahead
+                .peek()
+                .is_some_and(|next| matches!(next, '.' | ',' | '!' | '?'))
+            {
+                chars = ahead;
+            }
+            continue;
+        }
+        if ch == IMAGE_START {
+            continue;
+        }
+        if JS_SPACE.contains(&ch) {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        out.push(ch);
     }
+    out
+}
 
-    /// Record a sent message for reflection detection.
-    fn record_send(&mut self, source_tid: u64, text: &str, textonly: bool) {
-        let normalized = if textonly {
-            text.to_string()
-        } else {
-            sanitize_message_for_tracking(text)
-        };
-        self.entries
-            .insert(source_tid, (normalized, Instant::now()));
-    }
+/// Numeric entities and `&amp; &lt; &gt; &quot; &apos;`, as `textContent`
+/// reads them.
+fn decode_entities(text: &str) -> String {
+    let named = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'");
+    decode_html_entities(&named).replace("&amp;", "&")
 }
 
 /// One running source and the facts `CoreHandle` reports about it.
@@ -358,7 +449,7 @@ struct HubRuntime {
     /// The `streamID` that requests report.
     stream_id: String,
     noduplicates_window: NoduplicatesWindow,
-    reflection_window: ReflectionWindow,
+    own_replies: OwnReplies,
     /// Next message id counter (for id allocation)
     next_id: u64,
     events: broadcast::Sender<HubEvent>,
@@ -425,6 +516,7 @@ impl HubRuntime {
     fn stop_source(&mut self, id: SourceId) {
         if let Some(entry) = self.sources.remove(&id) {
             entry.source.stop();
+            self.own_replies.forget(id.0);
             let _ = self.core_events.send(CoreEvent::SourcesChanged);
         }
     }
@@ -491,7 +583,7 @@ impl HubRuntime {
             return None;
         }
 
-        // Step 4b: Reflection check (isDisplayedDockReply / checkExactDuplicateAlreadyReceived)
+        // Step 4b: Own-reply copy check (isDisplayedDockReply)
         let settings_snapshot = self.settings.snapshot();
         if show_own_replies(&settings_snapshot) && self.extension_on() {
             let chatmessage = payload
@@ -502,22 +594,22 @@ impl HubRuntime {
                 .get("textonly")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let has_donation = payload
-                .get("hasDonation")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let is_host = payload
-                .get("host")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let event = payload.get("event").and_then(Value::as_str).is_some();
+            // `message.event || message.hasDonation` (`app/background.js:9263`):
+            // captures send an amount string and `event: true` as well as names.
+            let has_donation = payload.get("hasDonation").is_some_and(truthy);
+            let event = payload.get("event").is_some_and(truthy);
 
             if let Some(tid) = source_tid {
+                let other_sender = self
+                    .sources
+                    .get(&SourceId(tid))
+                    .and_then(|entry| entry.source.posting_account())
+                    .is_some_and(|account| account.names_other_sender(&payload));
                 if !chatmessage.is_empty()
                     && !event
                     && !has_donation
-                    && !is_host
-                    && self.reflection_window.check(tid, chatmessage, textonly)
+                    && !other_sender
+                    && self.own_replies.take(tid, chatmessage, textonly)
                 {
                     return None;
                 }
@@ -591,17 +683,7 @@ impl HubRuntime {
         }
 
         // Donations and host messages are never hidden (chat-filters.js line 27)
-        if payload
-            .get("hasDonation")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        if payload
-            .get("host")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        if payload.get("hasDonation").is_some_and(truthy) || payload.get("host").is_some_and(truthy)
         {
             return false;
         }
@@ -695,13 +777,13 @@ impl HubRuntime {
             .and_then(Value::as_str)
             .unwrap_or(if bot { "" } else { "host" });
         let settings = self.settings.snapshot();
-        if frame.get("dockInput").and_then(Value::as_bool) == Some(true)
+        let shown = frame.get("dockInput").and_then(Value::as_bool) == Some(true)
             && origin == "host"
             && !bot
             && self.extension_on()
             && show_own_replies(&settings)
-            && !response.trim().is_empty()
-        {
+            && !response.trim().is_empty();
+        if shown {
             self.next_id += 1;
             let echo = json!({
                 "id": self.next_id,
@@ -714,7 +796,7 @@ impl HubRuntime {
             self.publish(echo, "", None);
         }
         for id in self.reply_targets(frame.get("tid")) {
-            let _ = self.send_to_source(id, response, bot);
+            let _ = self.send_to_source(id, response, bot, shown);
         }
     }
 
@@ -734,7 +816,13 @@ impl HubRuntime {
 
     /// Send through one source, cut to its `send.maxLength`. The send runs off
     /// the hub task, so a slow platform never holds ingest.
-    fn send_to_source(&mut self, id: u64, response: &str, bot: bool) -> Result<(), CoreError> {
+    fn send_to_source(
+        &mut self,
+        id: u64,
+        response: &str,
+        bot: bool,
+        shown: bool,
+    ) -> Result<(), CoreError> {
         let Some(entry) = self.sources.get(&SourceId(id)) else {
             let _ = self.events.send(HubEvent::SendRefused {
                 source_id: id,
@@ -763,8 +851,8 @@ impl HubRuntime {
             Some(max) => limit_string_utf16(response, max),
             None => response.to_string(),
         };
-        if !bot {
-            self.reflection_window.record_send(id, &text, true);
+        if shown {
+            self.own_replies.record(id, &text);
         }
         let sending = entry.source.send(&text, SendFlags { bot });
         let events = self.events.clone();
@@ -952,11 +1040,6 @@ fn limit_string_utf16(string: &str, max_length: usize) -> String {
     result
 }
 
-/// Normalize message for tracking (matching JS normalizeMessageForTracking)
-fn sanitize_message_for_tracking(text: &str) -> String {
-    text.trim().to_lowercase()
-}
-
 /// What the hub starts with.
 pub struct HubConfig {
     pub registry: Arc<Registry>,
@@ -996,7 +1079,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         relay: relay.clone(),
         stream_id,
         noduplicates_window: NoduplicatesWindow::new(),
-        reflection_window: ReflectionWindow::new(),
+        own_replies: OwnReplies::new(),
         next_id: 0,
         events,
         core_events,
@@ -1052,7 +1135,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             bot,
                             reply,
                         } => {
-                            let _ = reply.send(runtime.send_to_source(id.0, &text, bot));
+                            let _ = reply.send(runtime.send_to_source(id.0, &text, bot, false));
                         }
                         HubCommand::Frame { frame, reply } => {
                             let _ = reply.send(runtime.handle_frame(&frame).await);
@@ -1088,6 +1171,7 @@ mod tests {
         modes: Vec<SourceMode>,
         max_length: usize,
         sends: Arc<std::sync::Mutex<Vec<(u64, String, bool)>>>,
+        account: Option<crate::adapter::PostingAccount>,
     }
 
     impl Adapter for TestAdapter {
@@ -1138,13 +1222,9 @@ mod tests {
                     let _ = reply.send(Ok(()));
                 }
             });
-            Ok(Box::new(SourceHandle::new(
-                id,
-                self.id.clone(),
-                mode,
-                engine,
-                tx,
-            )))
+            let handle = SourceHandle::new(id, self.id.clone(), mode, engine, tx);
+            handle.set_posting_account(self.account.clone());
+            Ok(Box::new(handle))
         }
     }
 
@@ -1155,6 +1235,7 @@ mod tests {
             modes: vec![SourceMode::Website, SourceMode::Api],
             max_length,
             sends: Arc::new(std::sync::Mutex::new(Vec::new())),
+            account: None,
         })
     }
 
@@ -1344,6 +1425,159 @@ mod tests {
         assert!(published(&mut test.events).await.is_empty());
     }
 
+    /// A hub with one running source (id 71) and the replies already sent
+    /// from the window; the echoes are drained.
+    async fn hub_after_replies(name: &str, replies: &[&str]) -> TestHub {
+        hub_with_account(name, None, replies).await
+    }
+
+    async fn hub_with_account(
+        name: &str,
+        account: Option<crate::adapter::PostingAccount>,
+        replies: &[&str],
+    ) -> TestHub {
+        let mut chat = adapter("chat", vec!["chat"], 500);
+        Arc::get_mut(&mut chat).unwrap().account = account;
+        let mut registry = Registry::new();
+        registry.register(chat);
+        let mut test = test_hub(name, Arc::new(registry), json!({})).await;
+        test.hub
+            .start_source(
+                "chat",
+                SourceMode::Website,
+                SourceInput::Username("x".into()),
+            )
+            .await
+            .unwrap();
+        for reply in replies {
+            test.hub
+                .frame(json!({ "dockInput": true, "response": reply, "tid": 71 }))
+                .await
+                .unwrap();
+        }
+        published(&mut test.events).await;
+        test
+    }
+
+    /// Captured messages from source 71 that reach the dock.
+    async fn shown(test: &mut TestHub, copies: &[Value]) -> Vec<String> {
+        for copy in copies {
+            let mut copy = copy.clone();
+            copy["tid"] = json!(71);
+            test.hub.inject_capture(copy).unwrap();
+        }
+        published(&mut test.events)
+            .await
+            .iter()
+            .map(|payload| payload["chatmessage"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    fn html(name: &str, text: &str) -> Value {
+        json!({ "type": "chat", "chatmessage": text, "chatname": name })
+    }
+
+    #[tokio::test]
+    async fn every_reply_of_the_last_ten_seconds_hides_its_copy() {
+        let mut test = hub_after_replies("hub-copy-two", &["a", "b"]).await;
+        let copies = [chat("Host", "a"), chat("Host", "b")];
+        assert!(shown(&mut test, &copies).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_reply_hides_one_copy() {
+        let mut test = hub_after_replies("hub-copy-once", &["gg"]).await;
+        let copies = [chat("Host", "gg"), chat("viewer", "gg")];
+        assert_eq!(shown(&mut test, &copies).await, vec!["gg"]);
+    }
+
+    #[tokio::test]
+    async fn copies_compare_as_the_engine_normalizes_them() {
+        let mut test = hub_after_replies("hub-copy-form", &["Hello  there", "hello"]).await;
+        let copies = [
+            html("Host", "<b>Hello</b> there"),
+            html("viewer", "HELLO"),
+            html("Host", "hello"),
+        ];
+        assert_eq!(shown(&mut test, &copies).await, vec!["HELLO"]);
+    }
+
+    #[tokio::test]
+    async fn an_emote_compares_as_its_alt_text() {
+        let mut test = hub_after_replies("hub-copy-emote", &["nice Kappa!"]).await;
+        let copies = [html("Host", "nice <img src=\"/e.png\" alt=\"Kappa\"> !")];
+        assert!(shown(&mut test, &copies).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_copy_from_another_sender_is_shown() {
+        let account = crate::adapter::PostingAccount::new("100", "@Streamer");
+        let mut test =
+            hub_with_account("hub-copy-sender", Some(account), &["hi", "hi", "hi"]).await;
+        let copies = [
+            json!({ "type": "chat", "chatmessage": "hi", "textonly": true, "userid": "200" }),
+            json!({ "type": "chat", "chatmessage": "hi", "textonly": true, "username": "viewer" }),
+            json!({ "type": "chat", "chatmessage": "hi", "textonly": true, "userid": 100 }),
+            json!({ "type": "chat", "chatmessage": "hi", "textonly": true, "username": "streamer" }),
+            json!({ "type": "chat", "chatmessage": "hi", "textonly": true }),
+        ];
+        // Another account is shown; the own account and an unnamed sender each
+        // hide one reply.
+        assert_eq!(shown(&mut test, &copies).await, vec!["hi", "hi"]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_alt_compares_as_the_title() {
+        let mut test = hub_after_replies("hub-copy-title", &["Kappa"]).await;
+        let copies = [html(
+            "Host",
+            "<img src=\"/e.png\" alt=\"\" title=\"Kappa\">",
+        )];
+        assert!(shown(&mut test, &copies).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_donation_or_an_event_is_never_a_copy() {
+        let mut test = hub_after_replies("hub-copy-flags", &["thanks!", "thanks!"]).await;
+        let copies = [
+            json!({ "type": "chat", "chatmessage": "thanks!", "textonly": true, "hasDonation": "$5.00" }),
+            json!({ "type": "chat", "chatmessage": "thanks!", "textonly": true, "event": true }),
+        ];
+        assert_eq!(shown(&mut test, &copies).await, vec!["thanks!", "thanks!"]);
+    }
+
+    #[test]
+    fn old_replies_are_dropped_when_a_reply_is_recorded() {
+        let mut replies = OwnReplies::new();
+        let old = Instant::now() - Duration::from_millis(DUPLICATE_WINDOW_MS + 1_000);
+        replies
+            .entries
+            .insert(7, vec![("a".into(), old), ("b".into(), old)]);
+        replies.record(7, "c");
+        assert_eq!(replies.entries[&7].len(), 1);
+        replies.forget(7);
+        assert!(replies.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reply_not_shown_in_the_dock_hides_no_copy() {
+        let mut test = hub_after_replies("hub-copy-hidden", &[]).await;
+        test.settings
+            .set("showdocksentmessages", json!({ "setting": false }))
+            .unwrap();
+        test.hub
+            .frame(json!({ "dockInput": true, "response": "quiet", "tid": 71 }))
+            .await
+            .unwrap();
+        test.settings
+            .set("showdocksentmessages", json!({ "setting": true }))
+            .unwrap();
+        assert_eq!(
+            shown(&mut test, &[chat("Host", "quiet")]).await,
+            vec!["quiet"]
+        );
+    }
+
     #[tokio::test]
     async fn reply_targets_number_array_and_all() {
         let twitch = adapter("twitch", vec!["twitch"], 5);
@@ -1512,6 +1746,20 @@ mod tests {
             &[chat("user", "this is bad"), chat("user", "this is good")],
         )
         .await;
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_donation_with_an_amount_is_never_filtered() {
+        let mut test = test_hub(
+            "hub-blocked-donation",
+            make_test_registry(),
+            json!({ "gdvblockedwords": { "textsetting": "bad" } }),
+        )
+        .await;
+        let mut donation = chat("user", "bad");
+        donation["hasDonation"] = json!("$2.00");
+        let count = count_after(&mut test, &[donation, chat("user", "bad")]).await;
         assert_eq!(count, 1);
     }
 

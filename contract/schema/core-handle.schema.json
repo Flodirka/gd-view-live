@@ -1,0 +1,935 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/core-handle.schema.json",
+  "title": "CoreHandle catalog",
+  "description": "Every command and event of CoreHandle (rust/crates/core/src/handle.rs, COMMAND_CATALOG and EVENT_CATALOG): the only surface between the window, the adapters and the Rust core. A command is a call with its arguments; an event is what a listener receives. Names are stable and dotted. Errors answer a CoreErrorCode string with optional data, never a sentence. `settings.reset` exists only with --features test-control and is not listed. A test in handle.rs keeps the names here equal to the catalogs.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/command"
+    },
+    {
+      "$ref": "#/$defs/event"
+    }
+  ],
+  "$defs": {
+    "command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "relay.status"
+            }
+          },
+          "description": "Relay state. Answer: relay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "overlay.status"
+            }
+          },
+          "description": "Overlay file server state. Answer: overlay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "overlay.start"
+            }
+          },
+          "description": "Start the overlay file server. Answer: overlay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "overlay.rotate_token"
+            }
+          },
+          "description": "Replace the overlay access token. Answer: overlay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "hub.frame"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "frame"
+              ],
+              "properties": {
+                "frame": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "description": "A window frame for the hub: a reply or bot post (`response`) or a request (`cmd`). Answer: the request's value, or null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.list"
+            }
+          },
+          "description": "Every running source. Answer: array of source_info."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.state"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "One running source. Answer: source_state; error `source.missing`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.start"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode",
+                "input"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                },
+                "input": {
+                  "$ref": "#/$defs/source_input"
+                }
+              }
+            }
+          },
+          "description": "Start a source of a registered adapter on the mode's preferred engine. Answer: source_id; errors `adapter.missing`, `engine.not_declared`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.stop"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "Stop a running source. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.add"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode",
+                "input"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                },
+                "input": {
+                  "$ref": "#/$defs/source_input"
+                }
+              }
+            }
+          },
+          "description": "Add a saved source. Answer: source_id; `not_implemented` with {\"part\":\"source_store\"} until the source store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.edit"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "mode",
+                "input"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                },
+                "input": {
+                  "$ref": "#/$defs/source_input"
+                }
+              }
+            }
+          },
+          "description": "Edit a saved source. Answer: null; `not_implemented` with {\"part\":\"source_store\"} until the source store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source.remove"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "Remove a saved source. Answer: null; `not_implemented` with {\"part\":\"source_store\"} until the source store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "send"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "text",
+                "bot"
+              ],
+              "properties": {
+                "source_id": {
+                  "$ref": "#/$defs/source_id"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "bot": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "description": "Post text through one running source, cut to the running engine's length limit. Answer: null; refused when the engine does not declare send."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signin.start"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                }
+              }
+            }
+          },
+          "description": "Sign in one mode of an adapter. Answer: null; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signin.cancel"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                }
+              }
+            }
+          },
+          "description": "Cancel a sign-in that waits for the user. Answer: null; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signout"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                }
+              }
+            }
+          },
+          "description": "Sign out one mode of an adapter and drop its stored credential. Answer: null; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "accounts.list"
+            }
+          },
+          "description": "Signed-in accounts of every adapter. No token or cookie value. Answer: array of account; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "settings.get"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "description": "Read a settings value by dotted key. Answer: the value."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "settings.set"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "value"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {}
+              }
+            }
+          },
+          "description": "Write a settings value by dotted key. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "log.tail"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "limit"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "description": "The last `limit` lines of the core log, oldest first. Answer: array of log_entry."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "shutdown"
+            }
+          },
+          "description": "Stop the core. Answer: null."
+        }
+      ]
+    },
+    "event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status"
+          ],
+          "properties": {
+            "event": {
+              "const": "relay.status"
+            },
+            "status": {
+              "$ref": "#/$defs/relay_status"
+            }
+          },
+          "description": "Relay state changed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "code",
+            "port"
+          ],
+          "properties": {
+            "event": {
+              "const": "relay.error"
+            },
+            "code": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "description": "The relay failed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status"
+          ],
+          "properties": {
+            "event": {
+              "const": "overlay.status"
+            },
+            "status": {
+              "$ref": "#/$defs/overlay_status"
+            }
+          },
+          "description": "Overlay file server state changed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "code",
+            "port"
+          ],
+          "properties": {
+            "event": {
+              "const": "overlay.error"
+            },
+            "code": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "description": "The overlay file server failed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "key"
+          ],
+          "properties": {
+            "event": {
+              "const": "settings.changed"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "description": "A settings value changed; `key` is the top-level key of the written path. A listener matches the key or any of its parents."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "info"
+          ],
+          "properties": {
+            "event": {
+              "const": "source.state"
+            },
+            "info": {
+              "$ref": "#/$defs/source_info"
+            }
+          },
+          "description": "One source changed state."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "const": "sources.changed"
+            }
+          },
+          "description": "The set of running sources changed; a screen reloads `source.list`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "adapter_id",
+            "mode",
+            "signed_in"
+          ],
+          "properties": {
+            "event": {
+              "const": "signin.changed"
+            },
+            "adapter_id": {
+              "type": "string",
+              "description": "Registered adapter id."
+            },
+            "mode": {
+              "$ref": "#/$defs/mode"
+            },
+            "signed_in": {
+              "type": "boolean"
+            }
+          },
+          "description": "A mode of an adapter signed in or out."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "port"
+          ],
+          "properties": {
+            "event": {
+              "const": "test_control_ready"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "description": "Test control listens (test-control builds only)."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "const": "shutdown"
+            }
+          },
+          "description": "The core is stopping."
+        }
+      ]
+    },
+    "mode": {
+      "enum": [
+        "website",
+        "api"
+      ]
+    },
+    "engine": {
+      "enum": [
+        "api",
+        "page",
+        "site_protocol"
+      ]
+    },
+    "source_id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source_input": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "video_id": {
+          "type": "string"
+        }
+      }
+    },
+    "source_state": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "connecting",
+            "connected",
+            "switched",
+            "error"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/engine"
+        },
+        "to": {
+          "$ref": "#/$defs/engine"
+        },
+        "code": {
+          "type": "string"
+        }
+      }
+    },
+    "source_info": {
+      "type": "object",
+      "required": [
+        "id",
+        "adapter_id",
+        "mode",
+        "engine",
+        "input",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/source_id"
+        },
+        "adapter_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "engine": {
+          "$ref": "#/$defs/engine"
+        },
+        "input": {
+          "$ref": "#/$defs/source_input"
+        },
+        "state": {
+          "$ref": "#/$defs/source_state"
+        }
+      }
+    },
+    "relay_status": {
+      "type": "object",
+      "required": [
+        "running",
+        "host",
+        "port",
+        "clients"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "clients": {
+          "type": "integer"
+        }
+      }
+    },
+    "overlay_status": {
+      "type": "object",
+      "required": [
+        "running",
+        "host",
+        "port",
+        "has_token"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "has_token": {
+          "type": "boolean"
+        }
+      }
+    },
+    "account": {
+      "type": "object",
+      "required": [
+        "adapter_id",
+        "mode",
+        "name",
+        "id"
+      ],
+      "properties": {
+        "adapter_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "log_entry": {
+      "type": "object",
+      "required": [
+        "stamp",
+        "level",
+        "message"
+      ],
+      "properties": {
+        "stamp": {
+          "type": "integer"
+        },
+        "level": {
+          "enum": [
+            "ERROR",
+            "WARN",
+            "INFO",
+            "DEBUG",
+            "TRACE"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "command": "source.start",
+      "args": {
+        "adapter_id": "test",
+        "mode": "website",
+        "input": {
+          "username": "example"
+        }
+      }
+    },
+    {
+      "command": "send",
+      "args": {
+        "source_id": 0,
+        "text": "hello",
+        "bot": false
+      }
+    },
+    {
+      "command": "source.list"
+    },
+    {
+      "event": "source.state",
+      "info": {
+        "id": 0,
+        "adapter_id": "test",
+        "mode": "website",
+        "engine": "site_protocol",
+        "input": {
+          "username": "example"
+        },
+        "state": {
+          "state": "connected"
+        }
+      }
+    },
+    {
+      "event": "sources.changed"
+    }
+  ]
+}

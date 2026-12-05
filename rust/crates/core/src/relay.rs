@@ -6,7 +6,7 @@
 
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, RelayStatus};
-use crate::js::{js_parse_int, js_to_string, lookup, JS_SPACE};
+use crate::js::{js_parse_int, js_to_string, lookup, truthy, JS_SPACE};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -111,16 +111,6 @@ impl Channel {
                     .unwrap_or(false)
             }
         }
-    }
-}
-
-/// JavaScript truthiness of `msg.out || out` (`desktop/main.js:7688`).
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(number) => number.as_f64().unwrap_or(0.0) != 0.0,
-        Value::String(text) => !text.is_empty(),
-        _ => true,
     }
 }
 

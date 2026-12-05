@@ -1,6 +1,6 @@
 # Boundary contract assets
 
-`schema/` holds the JSON Schemas (draft 2020-12) from T145. `fixtures/` holds the
+`schema/` holds the JSON Schemas (draft 2020-12) from T145 and the `CoreHandle` catalog from T161 (`core-handle.schema.json`). `fixtures/` holds the
 synthetic fixtures from T146. The runner lives in `rust/crates/fixtures` and builds
 as `gdv-fixtures`.
 
@@ -56,6 +56,17 @@ fail a fixture. `expect_none` with a `frame` fails only on a frame that matches
 that subset; `expect_none` without a `frame` fails on any frame that no earlier
 step consumed, so use it only in a room the hub does not publish to.
 
+## Rust-only fixtures
+
+`fixtures-rust/` holds fixtures for rules that the Electron harness cannot show,
+because it has no chat page behind a source. They use the same format and run
+against the Rust core only:
+
+```sh
+./rust/target/debug/gdv-fixtures.exe run --target rust --app app \
+  --core rust/target/debug/gdv-core.exe --fixtures contract/fixtures-rust
+```
+
 ## Covers labels
 
 `covers` names the `docs/CONTRACT.md` row a fixture proves:
@@ -66,6 +77,7 @@ step consumed, so use it only in a room the hub does not publish to.
 | `B1:room-isolation`, `B1:routing-1` … `B1:routing-4`, `B1:routing-99`, `B1:no-in-client` | B1 Join and routing; Channels |
 | `B1:message` | B1 Frames, Chat and event payloads |
 | `B1:relay-reply`, `B1:relay-reply-tid`, `B1:relay-reply-echo` | B1 Frames, Reply |
+| `B1:relay-reply-copy` | B1 Frames, Own-reply copy (`fixtures-rust/` only) |
 | `B1:relay-bot` | B1 Frames, Bot |
 | `B1:featured-message`, `B1:featured-clear` | B1 Frames, Featured message |
 | `B1:relay-viewers-update`, `B1:relay-viewers-snapshot` | B1 Frames, Viewer counts |

@@ -206,12 +206,14 @@ async fn run(
     for adapter in adapters {
         registry.register(adapter);
     }
+    // Test control and its fixture adapter run only when a test-control port
+    // is given, so a caller that brings its own adapters keeps the registry.
     #[cfg(feature = "test-control")]
-    let test_adapter = {
+    let test_control = config.test_control_port.map(|port| {
         let adapter = Arc::new(crate::testkit::TestAdapter::default());
         registry.register(adapter.clone());
-        adapter
-    };
+        (port, adapter)
+    });
     let registry = Arc::new(registry);
 
     // The hub needs the relay; without it the core runs and reports the relay error.
@@ -232,9 +234,9 @@ async fn run(
     };
 
     #[cfg(feature = "test-control")]
-    let mut control = match &hub {
-        Some(hub) => match crate::test_control::start(
-            config.test_control_port.unwrap_or(13003),
+    let mut control = match (&hub, test_control) {
+        (Some(hub), Some((port, test_adapter))) => match crate::test_control::start(
+            port,
             handle.clone(),
             &settings,
             events.clone(),
@@ -250,7 +252,7 @@ async fn run(
                 None
             }
         },
-        None => None,
+        _ => None,
     };
     #[cfg(not(feature = "test-control"))]
     let control: Option<()> = None;

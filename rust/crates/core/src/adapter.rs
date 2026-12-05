@@ -268,6 +268,57 @@ pub trait Source: Send + Sync {
         flags: SendFlags,
     ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>>;
     fn stop(&self);
+    /// The account this source posts with, once its sign-in names it. The hub
+    /// uses it to tell the copy of an own reply from a viewer who typed the
+    /// same words.
+    fn posting_account(&self) -> Option<PostingAccount> {
+        None
+    }
+}
+
+/// The account a source posts with, as the platform names it
+/// (`setAccount`, `app/shared/captions/background.js:1224-1235`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostingAccount {
+    /// The platform user id, trimmed; empty when unknown.
+    pub userid: String,
+    /// The login, trimmed, lower case, without a leading `@`; empty when unknown.
+    pub username: String,
+}
+
+impl PostingAccount {
+    pub fn new(userid: &str, username: &str) -> Self {
+        Self {
+            userid: userid.trim().chars().take(128).collect(),
+            username: username
+                .trim()
+                .to_lowercase()
+                .trim_start_matches('@')
+                .chars()
+                .take(128)
+                .collect(),
+        }
+    }
+
+    /// True when the message names a sender and that sender is another
+    /// account: the user id when both have one, else the login
+    /// (`whoSent` returns "other", `app/shared/captions/background.js:1241-1250`).
+    pub fn names_other_sender(&self, message: &Value) -> bool {
+        let field = |key: &str| match message.get(key) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) => number.to_string(),
+            _ => String::new(),
+        };
+        let userid = field("userid");
+        if !self.userid.is_empty() && !userid.is_empty() {
+            return userid.trim() != self.userid;
+        }
+        let username = field("username");
+        if !self.username.is_empty() && !username.is_empty() {
+            return username.trim().to_lowercase().trim_start_matches('@') != self.username;
+        }
+        false
+    }
 }
 
 /// A concrete source handle that wraps a running capture.
@@ -280,6 +331,7 @@ pub struct SourceHandle {
     engine: Engine,
     /// Channel to send messages to the adapter for posting.
     send_tx: SendChannel,
+    account: Arc<std::sync::Mutex<Option<PostingAccount>>>,
 }
 
 impl SourceHandle {
@@ -297,6 +349,15 @@ impl SourceHandle {
             mode,
             engine,
             send_tx,
+            account: Arc::default(),
+        }
+    }
+
+    /// Set or clear the posting account after the source's sign-in. Clones
+    /// of this handle share it.
+    pub fn set_posting_account(&self, account: Option<PostingAccount>) {
+        if let Ok(mut slot) = self.account.lock() {
+            *slot = account;
         }
     }
 
@@ -350,6 +411,10 @@ impl Source for SourceHandle {
 
     fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
+    }
+
+    fn posting_account(&self) -> Option<PostingAccount> {
+        self.account.lock().ok().and_then(|slot| slot.clone())
     }
 }
 

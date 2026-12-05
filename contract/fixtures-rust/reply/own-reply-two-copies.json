@@ -1,0 +1,101 @@
+{
+  "covers": [
+    "B1:relay-reply-copy"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "own-reply-two-copies",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "first",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "first",
+          "chatname": "Host",
+          "host": true,
+          "textonly": true,
+          "type": "socialstream"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "second",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "second",
+          "chatname": "Host",
+          "host": true,
+          "textonly": true,
+          "type": "socialstream"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "first",
+        "chatname": "host_account",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect_none": {
+        "frame": {
+          "chatmessage": "first",
+          "chatname": "host_account"
+        },
+        "listener": "window",
+        "wait_ms": 800
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "second",
+        "chatname": "host_account",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect_none": {
+        "frame": {
+          "chatmessage": "second",
+          "chatname": "host_account"
+        },
+        "listener": "window",
+        "wait_ms": 800
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

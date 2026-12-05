@@ -688,6 +688,32 @@ mod tests {
         }
     }
 
+    /// The contract schema names the same commands and events as the catalog.
+    #[test]
+    fn the_contract_schema_names_the_catalog() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contract/schema/core-handle.schema.json"
+        ))
+        .expect("core-handle.schema.json parses");
+        let names = |kind: &str, field: &str| {
+            let mut names: Vec<String> = schema["$defs"][kind]["oneOf"]
+                .as_array()
+                .expect("oneOf list")
+                .iter()
+                .map(|entry| {
+                    entry["properties"][field]["const"]
+                        .as_str()
+                        .expect("const name")
+                        .to_string()
+                })
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(names("command", "command"), COMMAND_CATALOG);
+        assert_eq!(names("event", "event"), EVENT_CATALOG);
+    }
+
     #[test]
     fn the_catalog_is_sorted_and_has_no_duplicates() {
         for catalog in [COMMAND_CATALOG, EVENT_CATALOG] {

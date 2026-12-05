@@ -15,7 +15,7 @@
 //! dropped; the Electron hub's page URL is not http(s), so it drops the same
 //! values.
 
-use crate::htmltag::{get_attrs, get_tag_name, parse_attr, remove_ranges, slice_chars};
+use crate::htmltag::{get_attrs, parse_attr, remove_ranges, scan, TagSink};
 use crate::js::JS_SPACE;
 
 /// SVG attributes every SVG tag in the white list may carry.
@@ -184,7 +184,7 @@ fn unescape_quote(text: &str) -> String {
 
 /// `escapeHtmlEntities`: `&#NN;` and `&#xHH;` become the code point that JS
 /// `String.fromCharCode` produces, which is the value modulo 2^16.
-fn decode_html_entities(text: &str) -> String {
+pub(crate) fn decode_html_entities(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("&#") {
@@ -938,6 +938,15 @@ struct FilterRun<'a> {
     body_start: Option<usize>,
 }
 
+impl TagSink for FilterRun<'_> {
+    fn text(&mut self, text: &str) {
+        self.push_text(text);
+    }
+    fn tag(&mut self, name: &str, html: &str, closing: bool) {
+        self.on_tag(name, html, closing);
+    }
+}
+
 impl<'a> FilterRun<'a> {
     fn push_text(&mut self, text: &str) {
         self.out.push_str(&escape_html(text));
@@ -950,61 +959,8 @@ impl<'a> FilterRun<'a> {
     }
 
     fn run(&mut self) -> String {
-        let chars: Vec<char> = self.html.chars().collect();
-        let len = chars.len();
-        let mut last_pos = 0usize;
-        let mut tag_start: Option<usize> = None;
-        let mut quote_start: Option<char> = None;
-        let mut current_pos = 0usize;
-        while current_pos < len {
-            let c = chars[current_pos];
-            let Some(start) = tag_start else {
-                if c == '<' {
-                    tag_start = Some(current_pos);
-                }
-                current_pos += 1;
-                continue;
-            };
-            match quote_start {
-                None => {
-                    if c == '<' {
-                        self.push_text(&slice_chars(&chars, last_pos, current_pos));
-                        tag_start = Some(current_pos);
-                        last_pos = current_pos;
-                    } else if c == '>' || current_pos + 1 == len {
-                        self.push_text(&slice_chars(&chars, last_pos, start));
-                        let current_html = slice_chars(&chars, start, current_pos + 1);
-                        let name = get_tag_name(&current_html);
-                        let closing = current_html.starts_with("</");
-                        self.on_tag(&name, &current_html, closing);
-                        last_pos = current_pos + 1;
-                        tag_start = None;
-                    } else if c == '"' || c == '\'' {
-                        let mut step = 1usize;
-                        while let Some(previous) = current_pos.checked_sub(step) {
-                            let ic = chars[previous];
-                            if ic == '=' {
-                                quote_start = Some(c);
-                                break;
-                            }
-                            if !JS_SPACE.contains(&ic) {
-                                break;
-                            }
-                            step += 1;
-                        }
-                    }
-                }
-                Some(open) => {
-                    if c == open {
-                        quote_start = None;
-                    }
-                }
-            }
-            current_pos += 1;
-        }
-        if last_pos < len {
-            self.push_text(&slice_chars(&chars, last_pos, len));
-        }
+        let html = self.html;
+        scan(html, self);
         if self.remove.is_empty() {
             return std::mem::take(&mut self.out);
         }
