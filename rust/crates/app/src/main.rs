@@ -4,6 +4,7 @@
 
 use gdv_app::locale::Locale;
 use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
+use gdv_app::theme;
 use gdv_app::{AppWindow, Place, PlaceView, Strings, Theme};
 use gdv_core::credentials::oauth::SigninTexts;
 use gdv_core::runtime::start_with_kit;
@@ -44,7 +45,7 @@ fn main() {
         done: locale.t("shell.signin_done"),
         failed: locale.t("shell.signin_failed"),
     });
-    let dark = read("app_theme").as_str() != Some("light");
+    let dark = theme::dark_theme(read("app_theme").as_str(), theme::system_dark());
 
     let window = AppWindow::new().expect("window");
     window.global::<Theme>().set_dark(dark);

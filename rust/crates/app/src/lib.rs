@@ -10,3 +10,4 @@ slint::include_modules!();
 mod design_tokens;
 pub mod locale;
 pub mod shell;
+pub mod theme;

@@ -26,7 +26,8 @@ file screens import.
 | `ui/icons.slint` | The Lucide paths of the 0.2.7 window |
 | `src/shell.rs` | Places, the `Screen` trait and `ScreenContext`; `TestScreen` fills a place until its screen is ported |
 | `src/locale.rs` | `desktop/locales/*.json`, flat keys, English fallback |
-| `src/main.rs` | Core start, window state (`app_window`), theme (`app_theme`, default dark), language (`app_language`, default English) |
+| `src/theme.rs` | The theme choice: a saved `app_theme`, else the Windows app theme |
+| `src/main.rs` | Core start, window state (`app_window`), theme, language (`app_language`, default English) |
 
 ## Screen contract
 
