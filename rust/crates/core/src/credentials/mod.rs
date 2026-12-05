@@ -242,20 +242,18 @@ impl Credentials {
     pub fn accounts(&self) -> Result<Vec<Account>, CoreError> {
         let mut accounts = Vec::new();
         for name in self.vault.namespaces()? {
-            let Some((mode, adapter_id)) = name.split_once('.') else {
+            // Other namespaces (an API client) are not accounts.
+            let Some((mode, adapter_id)) = name
+                .split_once('.')
+                .and_then(|(mode, adapter_id)| Some((SourceMode::from_name(mode)?, adapter_id)))
+            else {
                 continue;
             };
             let account = match mode {
-                "api" => self.api_token(adapter_id)?.and_then(|token| token.account),
-                "website" => self
+                SourceMode::Api => self.api_token(adapter_id)?.and_then(|token| token.account),
+                SourceMode::Website => self
                     .website_session(adapter_id)?
                     .and_then(|session| session.account),
-                _ => continue,
-            };
-            let mode = if mode == "api" {
-                SourceMode::Api
-            } else {
-                SourceMode::Website
             };
             let account = account.unwrap_or_default();
             accounts.push(Account {

@@ -5,7 +5,7 @@
 //! name once, and `as_str`, serde and logs read that table.
 
 /// Declares a unit enum whose names come from one table. Generates `ALL`,
-/// `as_str`, `Serialize` and `Deserialize`.
+/// `as_str`, `from_name`, `Serialize` and `Deserialize`.
 macro_rules! string_enum {
     (
         $(#[$meta:meta])*
@@ -28,6 +28,11 @@ macro_rules! string_enum {
                     $(Self::$variant => $text,)*
                 }
             }
+
+            /// The variant with this name, if any.
+            pub fn from_name(text: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|variant| variant.as_str() == text)
+            }
         }
 
         impl serde::Serialize for $name {
@@ -39,10 +44,7 @@ macro_rules! string_enum {
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 let text = String::deserialize(deserializer)?;
-                Self::ALL
-                    .iter()
-                    .copied()
-                    .find(|variant| variant.as_str() == text)
+                Self::from_name(&text)
                     .ok_or_else(|| serde::de::Error::unknown_variant(&text, &[$($text,)*]))
             }
         }
