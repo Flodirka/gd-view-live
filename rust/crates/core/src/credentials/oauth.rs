@@ -30,6 +30,10 @@ use tokio::net::{TcpListener, TcpStream};
 pub const SIGNIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// The largest request the listener reads: the head and the posted token.
 const REQUEST_LIMIT: usize = 64 * 1024;
+/// How long the listener waits for the full request on one connection. A
+/// connection that sends nothing (a browser's speculative connection, another
+/// local program) is closed after it, and the listener accepts the next one.
+const READ_LIMIT: Duration = Duration::from_secs(3);
 
 /// The two texts the browser shows when the sign-in ends, in the interface
 /// language. The app sets them; the core holds no interface text.
@@ -211,7 +215,8 @@ impl PendingSignin {
         let path = self.signin.loopback.path;
         loop {
             let (mut socket, _) = self.listener.accept().await.map_err(CoreError::from)?;
-            let Some(request) = read_request(&mut socket).await else {
+            let read = tokio::time::timeout(READ_LIMIT, read_request(&mut socket)).await;
+            let Ok(Some(request)) = read else {
                 let _ = socket.write_all(plain_response(400).as_bytes()).await;
                 continue;
             };
@@ -800,6 +805,43 @@ mod tests {
         assert_eq!(other.status, 404);
         assert!(body(&real).contains("test-done"));
         assert_eq!(token.access_token, "a1");
+    }
+
+    /// A connection that sends nothing does not block the listener: it is
+    /// closed after [`READ_LIMIT`] and the real redirect signs in.
+    #[tokio::test]
+    async fn a_silent_connection_then_the_real_redirect_signs_in() {
+        let (port, _token_server) = one_shot(
+            "HTTP/1.1 200 OK
+content-length: 21
+
+{\"access_token\":\"a1\"}",
+        )
+        .await;
+        let token_address = leak(format!("http://127.0.0.1:{port}/token"));
+        let pending = begin(
+            signin(OAuthGrant::CodePkce, Some(token_address)),
+            client(None),
+            texts(),
+        )
+        .await
+        .unwrap();
+        let query = query(&pending);
+        let address = callback(&query);
+        let loopback = url::Url::parse(&address).unwrap();
+        let silent = TcpStream::connect(("127.0.0.1", loopback.port().unwrap()))
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let browser = tokio::spawn(browser_get(format!(
+            "{address}?code=c0de&state={}",
+            query["state"]
+        )));
+        let token = pending.finish().await.unwrap();
+        assert!(body(&browser.await.unwrap()).contains("test-done"));
+        assert_eq!(token.access_token, "a1");
+        assert!(started.elapsed() < READ_LIMIT + Duration::from_secs(2));
+        drop(silent);
     }
 
     #[tokio::test]
