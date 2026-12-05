@@ -215,8 +215,12 @@ impl PendingSignin {
         let path = self.signin.loopback.path;
         loop {
             let (mut socket, _) = self.listener.accept().await.map_err(CoreError::from)?;
-            let read = tokio::time::timeout(READ_LIMIT, read_request(&mut socket)).await;
-            let Ok(Some(request)) = read else {
+            // A connection that sends no full request in time is closed
+            // without an answer.
+            let Ok(read) = tokio::time::timeout(READ_LIMIT, read_request(&mut socket)).await else {
+                continue;
+            };
+            let Some(request) = read else {
                 let _ = socket.write_all(plain_response(400).as_bytes()).await;
                 continue;
             };
@@ -808,7 +812,8 @@ mod tests {
     }
 
     /// A connection that sends nothing does not block the listener: it is
-    /// closed after [`READ_LIMIT`] and the real redirect signs in.
+    /// closed after [`READ_LIMIT`] without an answer, and the real redirect
+    /// signs in.
     #[tokio::test]
     async fn a_silent_connection_then_the_real_redirect_signs_in() {
         let (port, _token_server) = one_shot(
@@ -841,7 +846,10 @@ content-length: 21
         assert!(body(&browser.await.unwrap()).contains("test-done"));
         assert_eq!(token.access_token, "a1");
         assert!(started.elapsed() < READ_LIMIT + Duration::from_secs(2));
-        drop(silent);
+        let mut silent = silent;
+        let mut answer = Vec::new();
+        silent.read_to_end(&mut answer).await.unwrap();
+        assert!(answer.is_empty(), "the silent connection gets no answer");
     }
 
     #[tokio::test]
