@@ -326,7 +326,7 @@ impl SourceRunner {
             id: saved.id,
             adapter_id: saved.adapter_id.clone(),
             mode: saved.mode,
-            engine: engine.unwrap_or(Engine::Api),
+            engine,
             input: saved.input.clone(),
             state,
         }
@@ -601,7 +601,7 @@ impl SourceRunner {
             },
             SourceSignal::Connected => {
                 let entry = self.sources.get_mut(&source_id)?;
-                if entry.source.is_none() || entry.info.engine != engine {
+                if entry.source.is_none() || entry.info.engine != Some(engine) {
                     return None;
                 }
                 entry.info.state = SourceState::Connected;
@@ -623,7 +623,7 @@ impl SourceRunner {
             return;
         };
         // A report of an engine the source already left changes nothing.
-        if entry.info.engine != failed {
+        if entry.info.engine != Some(failed) {
             return;
         }
         let Some(source) = entry.source.take() else {
@@ -683,7 +683,7 @@ impl SourceRunner {
             id,
             adapter_id: adapter.id().to_string(),
             mode,
-            engine: cause.as_ref().map_or(Engine::Api, |(engine, _)| *engine),
+            engine: cause.as_ref().map(|(engine, _)| *engine),
             input: input.clone(),
             state: SourceState::Connecting,
         };
@@ -709,7 +709,7 @@ impl SourceRunner {
                 }
                 None => SourceState::Connecting,
             };
-            info.engine = engine;
+            info.engine = Some(engine);
             self.emit_state(&info);
             let sink = SourceSink::new(id, engine, self.ingest_tx.clone());
             match adapter.start(mode, engine, input.clone(), sink) {
@@ -717,14 +717,21 @@ impl SourceRunner {
                 Err(error) => cause = Some((engine, error)),
             }
         }
-        let (engine, error) = cause.unwrap_or_else(|| {
-            let engine = info.engine;
-            (engine, crate::adapter::engine_not_declared(engine))
-        });
+        // No engine started; without a failed one the mode declares none.
+        let (engine, error) = match cause {
+            Some((engine, error)) => (Some(engine), error),
+            None => (
+                None,
+                CoreError::with_data(
+                    CoreErrorCode::EngineNotDeclared,
+                    json!({ "mode": mode.as_str() }),
+                ),
+            ),
+        };
         log::error!(
             "code=source_stopped source={} engine={} reason={}",
             id.0,
-            engine.as_str(),
+            engine.map_or("none", Engine::as_str),
             error.code.as_str()
         );
         info.engine = engine;
@@ -867,10 +874,10 @@ mod tests {
             .capture_on(Engine::SiteProtocol, chat("from website"))
             .unwrap();
         assert_eq!(bench.drain(), vec!["from api", "from website"]);
-        assert_eq!(bench.runner.info(api).unwrap().engine, Engine::Api);
+        assert_eq!(bench.runner.info(api).unwrap().engine, Some(Engine::Api));
         assert_eq!(
             bench.runner.info(website).unwrap().engine,
-            Engine::SiteProtocol
+            Some(Engine::SiteProtocol)
         );
         assert_eq!(bench.runner.state(api).unwrap(), SourceState::Connected);
         assert_eq!(bench.runner.state(website).unwrap(), SourceState::Connected);
@@ -917,7 +924,7 @@ mod tests {
         let info = bench.runner.info(id).unwrap();
         assert_eq!(info.id, id);
         assert_eq!(info.mode, SourceMode::Website);
-        assert_eq!(info.engine, Engine::Page);
+        assert_eq!(info.engine, Some(Engine::Page));
         assert_eq!(info.state, SourceState::Connected);
         let states = bench.states();
         assert_eq!(switches(&states), 1);
@@ -937,13 +944,16 @@ mod tests {
             .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
             .unwrap();
         bench.drain();
-        assert_eq!(bench.runner.info(id).unwrap().engine, Engine::Page);
+        assert_eq!(bench.runner.info(id).unwrap().engine, Some(Engine::Page));
         assert_eq!(switches(&bench.states()), 0);
 
         // The next start tries the preferred engine again.
         bench.runner.restart(id).unwrap();
         bench.drain();
-        assert_eq!(bench.runner.info(id).unwrap().engine, Engine::SiteProtocol);
+        assert_eq!(
+            bench.runner.info(id).unwrap().engine,
+            Some(Engine::SiteProtocol)
+        );
         assert_eq!(bench.runner.state(id).unwrap(), SourceState::Connected);
     }
 
@@ -977,7 +987,7 @@ mod tests {
             .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
             .unwrap();
         bench.drain();
-        assert_eq!(bench.runner.info(id).unwrap().engine, Engine::Page);
+        assert_eq!(bench.runner.info(id).unwrap().engine, Some(Engine::Page));
         (bench, id)
     }
 
@@ -1006,6 +1016,40 @@ mod tests {
         }
         // native-1 is the replay of the first message; the others pass.
         assert_eq!(bench.drain(), vec!["gg", "gg"]);
+    }
+
+    /// A saved source whose adapter is not registered names no engine.
+    #[tokio::test]
+    async fn a_saved_source_of_a_missing_adapter_has_no_engine() {
+        let dir = crate::settings::temp_profile("runner-missing-adapter");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SourceStore::open(&dir);
+        store
+            .put(SavedSource {
+                id: SourceId(5),
+                adapter_id: "missing".into(),
+                mode: SourceMode::Api,
+                input: SourceInput::Username("a".into()),
+            })
+            .unwrap();
+        let (ingest_tx, _ingest) = mpsc::unbounded_channel();
+        let (core_events, _events) = broadcast::channel(8);
+        let runner = SourceRunner::new(
+            Arc::new(Registry::new()),
+            ingest_tx,
+            core_events,
+            SourceStore::open(&dir),
+            71,
+        );
+        let info = runner.info(SourceId(5)).unwrap();
+        assert_eq!(info.engine, None);
+        assert_eq!(
+            info.state,
+            SourceState::Error {
+                code: CoreErrorCode::AdapterMissing
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A repeated message on one engine is not the copy of a switch.
@@ -1079,7 +1123,7 @@ mod tests {
         bench.drain();
         let info = bench.runner.info(api).unwrap();
         assert_eq!(info.mode, SourceMode::Api);
-        assert_eq!(info.engine, Engine::Api);
+        assert_eq!(info.engine, Some(Engine::Api));
         assert_eq!(
             info.state,
             SourceState::Error {
@@ -1102,7 +1146,7 @@ mod tests {
                 SourceInput::Username("a".into()),
             )
             .unwrap();
-        assert_eq!(bench.runner.info(id).unwrap().engine, Engine::Page);
+        assert_eq!(bench.runner.info(id).unwrap().engine, Some(Engine::Page));
         assert_eq!(switches(&bench.states()), 1);
 
         bench.adapter.refuse(Engine::Page);

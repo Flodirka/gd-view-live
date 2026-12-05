@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(sources[0].id, id);
         assert_eq!(sources[0].adapter_id, "test");
         assert_eq!(sources[0].mode, SourceMode::Website);
-        assert_eq!(sources[0].engine, Engine::SiteProtocol);
+        assert_eq!(sources[0].engine, Some(Engine::SiteProtocol));
         assert_eq!(sources[0].input, SourceInput::Username("chan".into()));
         assert_eq!(
             handle.source_state(id).await.unwrap(),
@@ -710,7 +710,7 @@ mod tests {
 
         handle.source_restart(id).await.unwrap();
         wait_for_state(&mut events, id, &SourceState::Connected).await;
-        assert_eq!(handle.sources().await.unwrap()[0].engine, Engine::Api);
+        assert_eq!(handle.sources().await.unwrap()[0].engine, Some(Engine::Api));
 
         // An edit of a running source restarts it on the new mode.
         handle
@@ -724,7 +724,7 @@ mod tests {
         wait_for_state(&mut events, id, &SourceState::Connected).await;
         let info = handle.sources().await.unwrap().remove(0);
         assert_eq!(info.mode, SourceMode::Website);
-        assert_eq!(info.engine, Engine::SiteProtocol);
+        assert_eq!(info.engine, Some(Engine::SiteProtocol));
         assert_eq!(info.input, SourceInput::Username("other".into()));
 
         handle.source_stop(id).await.unwrap();

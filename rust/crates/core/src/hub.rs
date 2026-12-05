@@ -831,20 +831,21 @@ impl HubRuntime {
         let adapter_id = info.adapter_id.clone();
         let mode = info.mode;
         let engine = info.engine;
-        if !self
-            .registry
-            .can_on(&adapter_id, mode, engine, Capability::Send)
-        {
+        if !engine.is_some_and(|engine| {
+            self.registry
+                .can_on(&adapter_id, mode, engine, Capability::Send)
+        }) {
             let _ = self.events.send(HubEvent::SendRefused {
                 source_id: id,
                 code: CoreErrorCode::SendNotDeclared,
             });
             return Err(CoreError::with_data(
                 CoreErrorCode::SendNotDeclared,
-                json!({ "adapter": adapter_id, "engine": engine.as_str() }),
+                json!({ "adapter": adapter_id, "engine": engine.map(crate::adapter::Engine::as_str) }),
             ));
         }
-        let max_length = self.registry.max_length_on(&adapter_id, mode, engine);
+        let max_length =
+            engine.and_then(|engine| self.registry.max_length_on(&adapter_id, mode, engine));
         let text = match max_length {
             Some(max) => limit_string_utf16(response, max),
             None => response.to_string(),

@@ -268,7 +268,9 @@ pub struct SourceInfo {
     pub id: SourceId,
     pub adapter_id: String,
     pub mode: SourceMode,
-    pub engine: Engine,
+    /// The engine the source runs or last ran on; `None` when the source has
+    /// no engine, as a saved source whose adapter is not registered.
+    pub engine: Option<Engine>,
     pub input: SourceInput,
     pub state: SourceState,
 }

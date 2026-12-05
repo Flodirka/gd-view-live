@@ -883,7 +883,15 @@
           "$ref": "#/$defs/mode"
         },
         "engine": {
-          "$ref": "#/$defs/engine"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/engine"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine the source runs or last ran on; null when it has none, as a saved source whose adapter is not registered."
         },
         "input": {
           "$ref": "#/$defs/source_input"

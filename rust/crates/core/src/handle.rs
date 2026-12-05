@@ -684,7 +684,7 @@ mod tests {
                     id: SourceId(1),
                     adapter_id: "test".into(),
                     mode: SourceMode::Api,
-                    engine: crate::adapter::Engine::Api,
+                    engine: Some(crate::adapter::Engine::Api),
                     input: SourceInput::Username("test".into()),
                     state: SourceState::Connected,
                 },
@@ -772,13 +772,26 @@ mod tests {
                         id: SourceId(1),
                         adapter_id: "test".into(),
                         mode: SourceMode::Website,
-                        engine: crate::adapter::Engine::Page,
+                        engine: Some(crate::adapter::Engine::Page),
                         input: input.clone(),
                         state: state.clone(),
                     },
                 });
             }
         }
+        // A saved source whose adapter is not registered has no engine.
+        events.push(CoreEvent::SourceState {
+            info: SourceInfo {
+                id: SourceId(1),
+                adapter_id: "missing".into(),
+                mode: SourceMode::Api,
+                engine: None,
+                input: SourceInput::Username("test".into()),
+                state: SourceState::Error {
+                    code: CoreErrorCode::AdapterMissing,
+                },
+            },
+        });
         for event in events {
             let wire = serde_json::to_value(&event).unwrap();
             let errors: Vec<String> = validator
