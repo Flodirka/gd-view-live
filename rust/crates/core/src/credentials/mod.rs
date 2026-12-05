@@ -212,21 +212,24 @@ impl Credentials {
     /// cookie with the same name, domain and path is replaced, a new one is
     /// added. Without a stored session this answers `session_missing`.
     pub fn renew_cookies(&self, adapter_id: &str, cookies: &[Cookie]) -> Result<(), CoreError> {
-        let mut session = self
-            .website_session(adapter_id)?
-            .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
-        for cookie in cookies {
-            let same = |stored: &Cookie| {
-                stored.name == cookie.name
-                    && stored.domain == cookie.domain
-                    && stored.path == cookie.path
-            };
-            match session.cookies.iter_mut().find(|stored| same(stored)) {
-                Some(stored) => *stored = cookie.clone(),
-                None => session.cookies.push(cookie.clone()),
+        let name = namespace(adapter_id, SourceMode::Website);
+        self.vault.update(&name, |stored| {
+            let stored = stored.ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+            let mut session: WebsiteSession = serde_json::from_value(stored)
+                .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))?;
+            for cookie in cookies {
+                let same = |stored: &Cookie| {
+                    stored.name == cookie.name
+                        && stored.domain == cookie.domain
+                        && stored.path == cookie.path
+                };
+                match session.cookies.iter_mut().find(|stored| same(stored)) {
+                    Some(stored) => *stored = cookie.clone(),
+                    None => session.cookies.push(cookie.clone()),
+                }
             }
-        }
-        self.set_website_session(adapter_id, &session)
+            serde_json::to_value(&session).map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
+        })
     }
 
     /// Drop the credential of one mode. True when one was stored.
@@ -359,6 +362,52 @@ mod tests {
             credentials.renew_cookies("other", &[]).unwrap_err().code,
             CoreErrorCode::SessionMissing
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two sources of one adapter share one Website session and renew
+    /// different cookies at the same time: neither renewal is lost.
+    #[test]
+    fn concurrent_cookie_renewals_keep_both_cookies() {
+        let dir = crate::settings::temp_profile("credentials-concurrent");
+        let _ = std::fs::remove_dir_all(&dir);
+        let credentials = Credentials::open(&dir);
+        credentials
+            .set_website_session(
+                "test",
+                &WebsiteSession {
+                    account: None,
+                    cookies: vec![cookie("one", "0"), cookie("two", "0")],
+                },
+            )
+            .unwrap();
+        let renewers: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|name| {
+                let credentials = credentials.clone();
+                std::thread::spawn(move || {
+                    for round in 1..=100 {
+                        credentials
+                            .renew_cookies("test", &[cookie(name, &round.to_string())])
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for renewer in renewers {
+            renewer.join().unwrap();
+        }
+        let session = credentials.website_session("test").unwrap().unwrap();
+        let value = |name: &str| {
+            session
+                .cookies
+                .iter()
+                .find(|cookie| cookie.name == name)
+                .map(|cookie| cookie.value.clone())
+        };
+        assert_eq!(session.cookies.len(), 2);
+        assert_eq!(value("one").as_deref(), Some("100"));
+        assert_eq!(value("two").as_deref(), Some("100"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

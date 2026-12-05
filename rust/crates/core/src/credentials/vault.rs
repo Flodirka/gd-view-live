@@ -13,7 +13,9 @@ const EXTENSION: &str = "bin";
 
 pub struct Vault {
     folder: PathBuf,
-    /// One writer at a time, so read-modify-write of a record holds.
+    /// Held across every file operation of the folder: one read, write or
+    /// delete at a time, and across the read, change and write of
+    /// [`Vault::update`], so two changes of one record never lose each other.
     lock: Mutex<()>,
 }
 
@@ -53,17 +55,32 @@ impl Vault {
 
     pub fn put(&self, namespace: &str, value: &Value) -> Result<(), CoreError> {
         let namespace = checked(namespace)?;
-        let plain = serde_json::to_vec(value).map_err(|_| credential_io())?;
-        let sealed = dpapi::protect(&plain, namespace.as_bytes())?;
         let _guard = self.lock.lock().map_err(|_| credential_io())?;
-        std::fs::create_dir_all(&self.folder).map_err(|_| credential_io())?;
-        write_atomic_bytes(&self.path(namespace), &sealed, &self.folder)
-            .map_err(|_| credential_io())
+        self.write_record(namespace, value)
     }
 
     pub fn get(&self, namespace: &str) -> Result<Option<Value>, CoreError> {
         let namespace = checked(namespace)?;
         let _guard = self.lock.lock().map_err(|_| credential_io())?;
+        self.read_record(namespace)
+    }
+
+    /// Read a record, change it and write it back with the lock held from the
+    /// read to the write. `change` gets the stored value, or `None`, and
+    /// returns the value to store; an error from it writes nothing.
+    pub fn update(
+        &self,
+        namespace: &str,
+        change: impl FnOnce(Option<Value>) -> Result<Value, CoreError>,
+    ) -> Result<(), CoreError> {
+        let namespace = checked(namespace)?;
+        let _guard = self.lock.lock().map_err(|_| credential_io())?;
+        let changed = change(self.read_record(namespace)?)?;
+        self.write_record(namespace, &changed)
+    }
+
+    /// Call with the lock held.
+    fn read_record(&self, namespace: &str) -> Result<Option<Value>, CoreError> {
         let sealed = match std::fs::read(self.path(namespace)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -72,6 +89,15 @@ impl Vault {
         let plain = dpapi::unprotect(&sealed, namespace.as_bytes())?;
         serde_json::from_slice(&plain)
             .map(Some)
+            .map_err(|_| credential_io())
+    }
+
+    /// Call with the lock held.
+    fn write_record(&self, namespace: &str, value: &Value) -> Result<(), CoreError> {
+        let plain = serde_json::to_vec(value).map_err(|_| credential_io())?;
+        let sealed = dpapi::protect(&plain, namespace.as_bytes())?;
+        std::fs::create_dir_all(&self.folder).map_err(|_| credential_io())?;
+        write_atomic_bytes(&self.path(namespace), &sealed, &self.folder)
             .map_err(|_| credential_io())
     }
 
