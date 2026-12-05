@@ -150,7 +150,7 @@ impl Shell {
 }
 
 /// Fills a place until its screen moves to the new window. It shows its empty
-/// state until a source connects or the core publishes a message, then the
+/// state while no source is connected and no message arrived; otherwise the
 /// count of connected sources and messages and the text of the last message.
 /// It follows the resync rule of `docs/CONTRACT.md` B9: it reads the source
 /// list at start and again after each gap in the core events.
@@ -196,16 +196,25 @@ impl TestScreenState {
         }
     }
 
-    fn view(&self, icon: IconName, locale: &Locale) -> Option<ScreenView> {
+    /// The view of the state: the empty state while no source is connected
+    /// and no message arrived.
+    fn view(&self, icon: IconName, locale: &Locale) -> ScreenView {
         let connected = self.connected.values().filter(|on| **on).count();
-        (connected > 0 || self.count > 0).then(|| ScreenView {
+        if connected == 0 && self.count == 0 {
+            return ScreenView {
+                icon,
+                title: locale.t("shell.screen_pending"),
+                text: locale.t("shell.screen_pending_text"),
+            };
+        }
+        ScreenView {
             icon,
             title: locale
                 .t("shell.test_screen_state")
                 .replace("{sources}", &connected.to_string())
                 .replace("{count}", &self.count.to_string()),
             text: self.text.clone(),
-        })
+        }
     }
 }
 
@@ -215,11 +224,7 @@ impl Screen for TestScreen {
         // Subscribe before the first view and the first read, so no event
         // falls between them.
         let mut events = context.core.subscribe();
-        context.publish(ScreenView {
-            icon,
-            title: context.locale.t("shell.screen_pending"),
-            text: context.locale.t("shell.screen_pending_text"),
-        });
+        context.publish(TestScreenState::default().view(icon, &context.locale));
         let spawned = std::thread::Builder::new()
             .name("gdv-test-screen".into())
             .stack_size(256 * 1024)
@@ -254,9 +259,7 @@ impl Screen for TestScreen {
                         Ok(CoreEvent::Shutdown) | Err(RecvError::Closed) => break,
                         Ok(_) => continue,
                     }
-                    if let Some(view) = state.view(icon, &context.locale) {
-                        context.publish(view);
-                    }
+                    context.publish(state.view(icon, &context.locale));
                 }
             });
         if let Err(error) = spawned {
@@ -431,6 +434,46 @@ mod tests {
             assert!(Instant::now() < deadline, "the screen never resynced");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The last source stops before any message: the screen shows its empty
+    /// state again and keeps no stale count.
+    #[test]
+    fn the_test_screen_returns_to_its_empty_state() {
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let (core, mut commands) = CoreHandle::new(events);
+        let locale = Arc::new(Locale::new("en"));
+        let mut shell = Shell::new(core.clone(), Arc::clone(&locale), |_, _: &ScreenView| {});
+        shell
+            .register(
+                Place::Stream,
+                Box::new(TestScreen::for_place(Place::Stream)),
+            )
+            .expect("free place");
+        match commands.blocking_recv() {
+            Some(gdv_core::CoreCommand::Sources { reply }) => {
+                let _ = reply.send(Ok(Vec::new()));
+            }
+            _ => panic!("the screen reads source_list"),
+        }
+        let wait_for = |expected: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while shell.view(Place::Stream).map(|view| view.title).as_deref() != Some(expected) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the screen never showed {expected:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        core.emit(CoreEvent::SourceState {
+            info: source(1, SourceState::Connected),
+        });
+        wait_for("Sources connected: 1. Messages: 0");
+        core.emit(CoreEvent::SourceState {
+            info: source(1, SourceState::Connecting),
+        });
+        wait_for(&locale.t("shell.screen_pending"));
     }
 
     #[test]
