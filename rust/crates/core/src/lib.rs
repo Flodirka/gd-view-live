@@ -8,19 +8,23 @@
 mod names;
 
 pub mod adapter;
+pub mod credentials;
 pub mod error;
 pub mod guard;
 pub mod handle;
 pub mod htmltag;
 pub mod hub;
 pub(crate) mod js;
+pub mod kit;
 pub mod logging;
 pub mod overlay;
 pub mod registry;
 pub mod relay;
+pub mod runner;
 pub mod runtime;
 pub mod sanitize;
 pub mod settings;
+pub mod transport;
 
 #[cfg(any(test, feature = "test-control"))]
 pub mod testkit;
@@ -30,10 +34,10 @@ pub mod test_control;
 
 pub use adapter::{
     engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, Capability,
-    CaptureCapabilities, Engine, InputKind, InsertInto, SendCapabilities, SendFlags,
+    CaptureCapabilities, Engine, Ingest, InputKind, InsertInto, SendCapabilities, SendFlags,
     SigninCapabilities, SigninData, SiteProtocolModule, Source, SourceHandle, SourceId, SourceInfo,
-    SourceInput, SourceMode, SourceSink, SourceState, Submit, Support, WebsiteChat, WebsiteData,
-    WebsiteSignin,
+    SourceInput, SourceMode, SourceSignal, SourceSink, SourceState, Submit, Support, WebsiteChat,
+    WebsiteData, WebsiteSignin,
 };
 pub use error::{CoreError, CoreErrorCode};
 pub use handle::{
@@ -41,6 +45,8 @@ pub use handle::{
     RelayStatus, COMMAND_CATALOG, EVENT_CATALOG,
 };
 pub use hub::{HubEvent, HubHandle, HubMessage};
+pub use kit::Kit;
 pub use registry::{declared_for_mode, Registry};
+pub use runner::{SavedSource, SourceStore};
 pub use runtime::{start, CoreConfig};
 pub use settings::{profile_dir, temp_profile, SettingsStore, SCHEMA_VERSION};

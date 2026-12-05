@@ -1,7 +1,8 @@
-# Rust workspace: boundary contract, fixture runner and the GD View Live core.
+# Rust workspace: boundary contract, fixture runner, the GD View Live core and
+# the app (core and window in one process).
 [workspace]
 resolver = "2"
-members = ["crates/contract", "crates/core", "crates/fixtures"]
+members = ["crates/app", "crates/contract", "crates/core", "crates/fixtures"]
 
 [workspace.package]
 version = "0.1.0"

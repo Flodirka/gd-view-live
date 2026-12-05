@@ -1,0 +1,195 @@
+//! GD View Live: the core and the main window in one process.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use gdv_app::locale::Locale;
+use gdv_app::shell::{place_from_name, place_name, Shell, TestScreen, PLACES};
+use gdv_app::{AppWindow, Place, Strings, Theme};
+use gdv_core::{settings, start, CoreConfig, CoreHandle};
+use serde_json::{json, Value};
+use slint::winit_030::{winit, WinitWindowAccessor};
+use slint::ComponentHandle;
+
+/// The 0.2.7 first-start size, in logical units.
+const DEFAULT_SIZE: (f64, f64) = (1280.0, 800.0);
+
+fn main() {
+    let config = CoreConfig::from_env();
+    let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
+    if let Err(error) = gdv_core::logging::init(&profile) {
+        eprintln!("log init failed: {error}");
+    }
+    let core = match start(config) {
+        Ok(core) => core,
+        Err(error) => {
+            log::error!("code={} data={}", error.code.as_str(), error.data);
+            std::process::exit(1);
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let read = |key: &str| {
+        runtime
+            .block_on(core.settings_get(key))
+            .unwrap_or(Value::Null)
+    };
+    let saved = read("app_window");
+    let locale = Locale::new(read("app_language").as_str().unwrap_or("en"));
+    let dark = read("app_theme").as_str() != Some("light");
+
+    let window = AppWindow::new().expect("window");
+    window.global::<Theme>().set_dark(dark);
+    set_strings(&window, &locale);
+
+    let mut shell = Shell::default();
+    for place in PLACES {
+        shell
+            .register(place, Box::new(TestScreen::for_place(place)))
+            .expect("one screen per place");
+    }
+    let place = saved
+        .get("place")
+        .and_then(Value::as_str)
+        .and_then(place_from_name)
+        .unwrap_or(Place::Stream);
+    show_place(&window, &shell, &locale, place);
+
+    let weak = window.as_weak();
+    window.on_place_selected(move |place| {
+        if let Some(window) = weak.upgrade() {
+            show_place(&window, &shell, &locale, place);
+        }
+    });
+    window.on_session_clicked(|| log::info!("code=session_clicked"));
+    window.on_session_options_clicked(|| log::info!("code=session_options_clicked"));
+    let weak = window.as_weak();
+    window.on_drag_window(move || {
+        if let Some(window) = weak.upgrade() {
+            window.window().with_winit_window(|w| w.drag_window());
+        }
+    });
+    let weak = window.as_weak();
+    window.on_close_window(move || {
+        if let Some(window) = weak.upgrade() {
+            let _ = window.hide();
+        }
+    });
+
+    // The winit window, and with it the monitor list, exists once the window shows.
+    window.show().expect("show window");
+    restore_bounds(&window, &saved);
+    slint::run_event_loop().expect("event loop");
+
+    let bounds = current_bounds(&window, &saved);
+    let _ = runtime.block_on(core.settings_set("app_window", bounds));
+    shut_down(&runtime, &core);
+}
+
+fn set_strings(window: &AppWindow, locale: &Locale) {
+    let strings = window.global::<Strings>();
+    strings.set_workspace(locale.t("shell.workspace").into());
+    strings.set_tab_stream(locale.t("shell.tab.stream").into());
+    strings.set_tab_setup(locale.t("shell.tab.setup").into());
+    strings.set_tab_overlays(locale.t("shell.tab.overlays").into());
+    strings.set_tab_automation(locale.t("auto.automation").into());
+    strings.set_start_session(locale.t("shell.start_session").into());
+    strings.set_session_options(locale.t("panels.session_options").into());
+    strings.set_settings(locale.t("shell.settings").into());
+}
+
+fn show_place(window: &AppWindow, shell: &Shell, locale: &Locale, place: Place) {
+    window.set_place(place);
+    if let Some(view) = shell.view(place, locale) {
+        window.set_view(view);
+    }
+}
+
+/// Place the window at its saved bounds when they lie on a monitor, else
+/// center it on the primary monitor at the saved or first-start size.
+fn restore_bounds(window: &AppWindow, saved: &Value) {
+    let number = |key: &str| saved.get(key).and_then(Value::as_f64);
+    let (width, height) = match (number("width"), number("height")) {
+        (Some(width), Some(height)) if width >= 100.0 && height >= 100.0 => (width, height),
+        _ => DEFAULT_SIZE,
+    };
+    let slint_window = window.window();
+    slint_window.set_size(slint::LogicalSize::new(width as f32, height as f32));
+    let scale = f64::from(slint_window.scale_factor());
+    // Monitor rectangles in physical pixels: (x, y, width, height).
+    let (monitors, primary) = slint_window
+        .with_winit_window(|w| {
+            let rect = |m: winit::monitor::MonitorHandle| {
+                let (origin, extent) = (m.position(), m.size());
+                (
+                    origin.x,
+                    origin.y,
+                    extent.width as i32,
+                    extent.height as i32,
+                )
+            };
+            let monitors: Vec<_> = w.available_monitors().map(rect).collect();
+            let primary = w
+                .primary_monitor()
+                .or_else(|| w.current_monitor())
+                .map(rect);
+            (monitors, primary)
+        })
+        .unwrap_or_default();
+    let saved_position = number("x")
+        .zip(number("y"))
+        .map(|(x, y)| ((x * scale) as i32, (y * scale) as i32));
+    let on_screen = |(x, y): (i32, i32)| {
+        monitors.iter().any(|(mx, my, mw, mh)| {
+            x + 100 > *mx && y >= *my && x < mx + mw - 100 && y < my + mh - 48
+        })
+    };
+    let position = saved_position
+        .filter(|position| on_screen(*position))
+        .or_else(|| {
+            primary.map(|(mx, my, mw, mh)| {
+                (
+                    mx + (mw - (width * scale) as i32) / 2,
+                    my + (mh - (height * scale) as i32) / 2,
+                )
+            })
+        });
+    if let Some((x, y)) = position {
+        slint_window.set_position(slint::PhysicalPosition::new(x, y));
+    }
+    if saved.get("maximized").and_then(Value::as_bool) == Some(true) {
+        slint_window.set_maximized(true);
+    }
+}
+
+/// The bounds to store. A maximized window keeps its last normal bounds.
+fn current_bounds(window: &AppWindow, saved: &Value) -> Value {
+    let place = place_name(window.get_place());
+    let maximized = window.window().is_maximized();
+    if maximized || window.window().is_minimized() {
+        let mut kept = saved.clone();
+        if !kept.is_object() {
+            kept = json!({});
+        }
+        kept["maximized"] = json!(maximized);
+        kept["place"] = json!(place);
+        return kept;
+    }
+    let scale = f64::from(window.window().scale_factor());
+    let position = window.window().position();
+    let size = window.window().size();
+    json!({
+        "x": (f64::from(position.x) / scale).round(),
+        "y": (f64::from(position.y) / scale).round(),
+        "width": (f64::from(size.width) / scale).round(),
+        "height": (f64::from(size.height) / scale).round(),
+        "maximized": false,
+        "place": place,
+    })
+}
+
+fn shut_down(runtime: &tokio::runtime::Runtime, core: &CoreHandle) {
+    if let Err(error) = runtime.block_on(core.shutdown()) {
+        log::error!("code={} data={}", error.code.as_str(), error.data);
+    }
+}

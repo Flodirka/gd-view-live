@@ -111,7 +111,8 @@ pub enum CoreCommand {
         frame: Value,
         reply: oneshot::Sender<Result<Option<Value>, CoreError>>,
     },
-    /// Every running source.
+    /// Every known source: running, failed, and saved sources that are
+    /// stopped.
     Sources {
         reply: oneshot::Sender<Result<Vec<SourceInfo>, CoreError>>,
     },
@@ -132,22 +133,28 @@ pub enum CoreCommand {
         id: SourceId,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// Add a saved source. The saved-source store is the source-runner part of
-    /// T161; until it lands this answers `not_implemented`.
+    /// Start a known source again from the mode's preferred engine: a saved
+    /// source that is stopped, a source that failed, or a running one.
+    SourceRestart {
+        id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Save a new source in the profile. It is not started.
     SourceAdd {
         adapter_id: String,
         mode: SourceMode,
         input: SourceInput,
         reply: oneshot::Sender<Result<SourceId, CoreError>>,
     },
-    /// Edit a saved source. See [`CoreCommand::SourceAdd`].
+    /// Change the mode or the channel of a saved source. A running source
+    /// restarts on the new values.
     SourceEdit {
         id: SourceId,
         mode: SourceMode,
         input: SourceInput,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// Remove a saved source. See [`CoreCommand::SourceAdd`].
+    /// Stop and delete a saved source.
     SourceRemove {
         id: SourceId,
         reply: oneshot::Sender<Result<(), CoreError>>,
@@ -230,6 +237,7 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "source_edit",
     "source_list",
     "source_remove",
+    "source_restart",
     "source_start",
     "source_state",
     "source_stop",
@@ -351,6 +359,11 @@ impl CoreHandle {
 
     pub async fn source_stop(&self, id: SourceId) -> Result<(), CoreError> {
         self.request(|reply| CoreCommand::SourceStop { id, reply })
+            .await
+    }
+
+    pub async fn source_restart(&self, id: SourceId) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::SourceRestart { id, reply })
             .await
     }
 
@@ -484,6 +497,7 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::SourceState { .. } => "source_state",
         CoreCommand::SourceStart { .. } => "source_start",
         CoreCommand::SourceStop { .. } => "source_stop",
+        CoreCommand::SourceRestart { .. } => "source_restart",
         CoreCommand::SourceAdd { .. } => "source_add",
         CoreCommand::SourceEdit { .. } => "source_edit",
         CoreCommand::SourceRemove { .. } => "source_remove",
@@ -555,6 +569,10 @@ mod tests {
                 reply: oneshot::channel().0,
             },
             "source_stop" => CoreCommand::SourceStop {
+                id: SourceId(1),
+                reply: oneshot::channel().0,
+            },
+            "source_restart" => CoreCommand::SourceRestart {
                 id: SourceId(1),
                 reply: oneshot::channel().0,
             },
@@ -696,11 +714,19 @@ mod tests {
             SourceState::Switched {
                 from: crate::adapter::Engine::SiteProtocol,
                 to: crate::adapter::Engine::Page,
-                code: CoreErrorCode::EngineNotDeclared,
+                code: CoreErrorCode::ConnectFailed,
+                lost: vec![],
+            },
+            SourceState::Switched {
+                from: crate::adapter::Engine::SiteProtocol,
+                to: crate::adapter::Engine::Page,
+                code: CoreErrorCode::ConnectionLost,
+                lost: vec![crate::adapter::Capability::CaptureUserId],
             },
             SourceState::Error {
                 code: CoreErrorCode::AdapterMissing,
             },
+            SourceState::Stopped,
         ];
         let inputs = [
             SourceInput::Username("test".into()),
@@ -712,7 +738,8 @@ mod tests {
                 SourceState::Connecting
                 | SourceState::Connected
                 | SourceState::Switched { .. }
-                | SourceState::Error { .. } => {}
+                | SourceState::Error { .. }
+                | SourceState::Stopped => {}
             }
         }
         for input in &inputs {

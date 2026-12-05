@@ -1,0 +1,194 @@
+// The main window: the 0.2.7 dock, the title bar overlay and one place at a time.
+
+import { Tokens, Theme } from "tokens.slint";
+import { IconName } from "icons.slint";
+import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
+
+export { Theme, IconName }
+
+export enum Place { stream, setup, overlays, automation, settings }
+
+// What the screen of the current place shows when it has nothing to show.
+export struct PlaceView {
+    icon: IconName,
+    title: string,
+    text: string,
+}
+
+// Interface text, set from the locale.
+export global Strings {
+    in property <string> workspace;
+    in property <string> tab-stream;
+    in property <string> tab-setup;
+    in property <string> tab-overlays;
+    in property <string> tab-automation;
+    in property <string> start-session;
+    in property <string> session-options;
+    in property <string> settings;
+}
+
+export component AppWindow inherits Window {
+    in-out property <Place> place;
+    in property <PlaceView> view;
+    in property <bool> session-ready;
+    callback place-selected(Place);
+    callback session-clicked();
+    callback session-options-clicked();
+    callback drag-window();
+    callback close-window();
+
+    title: "GD View Live";
+    no-frame: true;
+    resize-border-width: Tokens.resize-edge;
+    default-font-family: Tokens.font-sans;
+    default-font-size: Tokens.font-size-small;
+
+    // The software renderer takes only a literal window background; a themed
+    // one goes on a child that fills the window.
+    Rectangle {
+        background: Tokens.surface-base;
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: Tokens.dock-height;
+            background: Tokens.surface-raised;
+
+            TouchArea {
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        root.drag-window();
+                    }
+                }
+                double-clicked => { root.maximized = !root.maximized; }
+            }
+
+            HorizontalLayout {
+                padding-left: Tokens.space-4;
+                padding-right: 3 * Tokens.caption-button-width + Tokens.dock-gap;
+                padding-bottom: Tokens.line-hairline;
+                spacing: Tokens.dock-gap;
+
+                HorizontalLayout {
+                    spacing: Tokens.tab-gap;
+                    horizontal-stretch: 0;
+                    accessible-role: tab-list;
+                    accessible-label: Strings.workspace;
+                    Tab {
+                        text: Strings.tab-stream;
+                        icon: IconName.radio;
+                        selected: root.place == Place.stream;
+                        clicked => { root.place-selected(Place.stream); }
+                    }
+                    Tab {
+                        text: Strings.tab-setup;
+                        icon: IconName.plug;
+                        selected: root.place == Place.setup;
+                        clicked => { root.place-selected(Place.setup); }
+                    }
+                    Tab {
+                        text: Strings.tab-overlays;
+                        icon: IconName.monitor;
+                        selected: root.place == Place.overlays;
+                        clicked => { root.place-selected(Place.overlays); }
+                    }
+                    Tab {
+                        text: Strings.tab-automation;
+                        icon: IconName.bot;
+                        selected: root.place == Place.automation;
+                        clicked => { root.place-selected(Place.automation); }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    spacing: Tokens.dock-right-gap;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            Button {
+                                text: Strings.start-session;
+                                icon: IconName.play;
+                                kind: ButtonKind.primary;
+                                enabled: root.session-ready;
+                                radius-right: 0;
+                                clicked => { root.session-clicked(); }
+                            }
+                            Rectangle {
+                                width: Tokens.session-more-width;
+                                height: Tokens.control-height;
+                                clip: true;
+                                Button {
+                                    x: -Tokens.line-hairline;
+                                    width: parent.width + Tokens.line-hairline;
+                                    icon: IconName.more;
+                                    icon-only: true;
+                                    radius-left: 0;
+                                    text: Strings.session-options;
+                                    clicked => { root.session-options-clicked(); }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            width: Tokens.control-height;
+                            icon: IconName.settings;
+                            kind: ButtonKind.ghost;
+                            icon-only: true;
+                            pressed-state: root.place == Place.settings;
+                            text: Strings.settings;
+                            clicked => { root.place-selected(Place.settings); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - Tokens.line-hairline;
+                height: Tokens.line-hairline;
+                background: Tokens.line-soft;
+            }
+
+            // The overlay covers the dock line, as in 0.2.7.
+            Rectangle {
+                x: parent.width - 3 * Tokens.caption-button-width;
+                width: 3 * Tokens.caption-button-width;
+                background: Tokens.surface-raised;
+                HorizontalLayout {
+                CaptionButton {
+                    glyph: "\u{E921}";
+                    clicked => { root.minimized = true; }
+                }
+                CaptionButton {
+                    glyph: root.maximized ? "\u{E923}" : "\u{E922}";
+                    clicked => { root.maximized = !root.maximized; }
+                }
+                CaptionButton {
+                    glyph: "\u{E8BB}";
+                    close: true;
+                    clicked => { root.close-window(); }
+                }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Tokens.space-5;
+                alignment: start;
+                EmptyState {
+                    icon: root.view.icon;
+                    title: root.view.title;
+                    text: root.view.text;
+                }
+            }
+        }
+    }
+}

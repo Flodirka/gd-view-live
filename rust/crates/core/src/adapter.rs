@@ -187,6 +187,8 @@ pub struct WebsiteSignin {
 /// API sign-in data for the OAuth loopback kit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiSignin {
+    /// The app's public client id at the provider.
+    pub client_id: &'static str,
     pub authorize_address: &'static str,
     pub token_address: &'static str,
     pub scopes: &'static [&'static str],
@@ -217,16 +219,21 @@ pub struct SourceId(pub u64);
 pub enum SourceState {
     Connecting,
     Connected,
-    /// The source moved to another engine of the same mode.
+    /// The source moved to another engine of the same mode. `lost` names the
+    /// capabilities the new engine does not declare.
     Switched {
         from: Engine,
         to: Engine,
         code: CoreErrorCode,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lost: Vec<Capability>,
     },
     /// The source stopped because no engine of the mode is available.
     Error {
         code: CoreErrorCode,
     },
+    /// A saved source that is not running.
+    Stopped,
 }
 
 /// One running source as `CoreHandle` reports it.
@@ -240,17 +247,44 @@ pub struct SourceInfo {
     pub state: SourceState,
 }
 
-/// The sink an adapter uses to push payloads to the hub.
-/// Carries the source id so the hub knows which source the payload came from.
+/// What an engine reports through its sink.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceSignal {
+    /// A captured payload for the hub.
+    Payload(Value),
+    /// The engine reached the chat.
+    Connected,
+    /// The engine cannot go on. The source runner moves the source to the
+    /// next engine of its mode or stops it with this code.
+    Failed(CoreError),
+}
+
+/// One signal with the source and the engine that sent it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ingest {
+    pub source_id: SourceId,
+    pub engine: Engine,
+    pub signal: SourceSignal,
+}
+
+/// The sink an engine uses to reach the hub: payloads and its own state.
+/// It carries the source id and the engine, so the hub knows where each
+/// signal came from.
 pub struct SourceSink {
     source_id: SourceId,
-    ingest_tx: mpsc::UnboundedSender<Value>,
+    engine: Engine,
+    ingest_tx: mpsc::UnboundedSender<Ingest>,
 }
 
 impl SourceSink {
-    pub fn new(source_id: SourceId, ingest_tx: mpsc::UnboundedSender<Value>) -> Self {
+    pub fn new(
+        source_id: SourceId,
+        engine: Engine,
+        ingest_tx: mpsc::UnboundedSender<Ingest>,
+    ) -> Self {
         Self {
             source_id,
+            engine,
             ingest_tx,
         }
     }
@@ -258,11 +292,33 @@ impl SourceSink {
     /// The only ingest path: push a payload with the source's tid already set.
     pub fn push(&self, mut payload: Value) {
         payload["tid"] = Value::from(self.source_id.0);
-        let _ = self.ingest_tx.send(payload);
+        self.signal(SourceSignal::Payload(payload));
+    }
+
+    /// Report that the engine reached the chat.
+    pub fn connected(&self) {
+        self.signal(SourceSignal::Connected);
+    }
+
+    /// Report that the engine cannot go on, with a reason code.
+    pub fn failed(&self, error: CoreError) {
+        self.signal(SourceSignal::Failed(error));
     }
 
     pub fn source_id(&self) -> SourceId {
         self.source_id
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.engine
+    }
+
+    fn signal(&self, signal: SourceSignal) {
+        let _ = self.ingest_tx.send(Ingest {
+            source_id: self.source_id,
+            engine: self.engine,
+            signal,
+        });
     }
 }
 
@@ -429,18 +485,24 @@ impl Source for SourceHandle {
     }
 }
 
-/// A platform's site-protocol engine, registered by its adapter
-/// (`docs/PLATFORMS.md`, Website transport, Engines).
-///
-/// The site-protocol contract itself is T159; this is the place where an
-/// adapter hands its module to the core.
+/// The site-protocol engine contract: a platform's module that speaks the
+/// website's own chat protocol with the Website session
+/// (`docs/PLATFORMS.md`, Website transport, Engines). It connects with the
+/// session, delivers what it receives through the sink, reports its state
+/// there, and sends through the returned [`Source`]. Its network parts are
+/// the transport kit.
 pub trait SiteProtocolModule: Send + Sync {
-    /// Protocol id, for logs and the capability check.
+    /// Protocol id, for logs.
     fn id(&self) -> &str;
 
-    /// Start the engine for one source. The source reports
-    /// [`Engine::SiteProtocol`].
-    fn start(&self, input: SourceInput, sink: SourceSink) -> Result<Box<dyn Source>, CoreError>;
+    /// Start the engine for one source with the stored session. The source
+    /// reports [`Engine::SiteProtocol`].
+    fn start(
+        &self,
+        input: SourceInput,
+        session: crate::credentials::WebsiteSession,
+        sink: SourceSink,
+    ) -> Result<Box<dyn Source>, CoreError>;
 }
 
 /// One platform, reached through the contract in `docs/PLATFORMS.md`.
@@ -580,7 +642,7 @@ mod tests {
     async fn site_protocol_engine_starts_through_the_module() {
         let adapter = TestAdapter::default();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let sink = SourceSink::new(SourceId(71), tx);
+        let sink = SourceSink::new(SourceId(71), Engine::SiteProtocol, tx);
         let source = adapter
             .start(
                 SourceMode::Website,
@@ -598,7 +660,7 @@ mod tests {
     async fn an_engine_the_mode_does_not_offer_is_refused_with_a_code() {
         let adapter = TestAdapter::default();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let sink = SourceSink::new(SourceId(71), tx);
+        let sink = SourceSink::new(SourceId(71), Engine::Page, tx);
         let error = adapter
             .start(
                 SourceMode::Api,

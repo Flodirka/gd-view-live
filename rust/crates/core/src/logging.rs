@@ -104,8 +104,24 @@ mod tests {
     fn logger_writes_to_profile_and_keeps_codes_only() {
         let profile = crate::settings::temp_profile("logging-test");
         let _ = fs::remove_dir_all(&profile);
-        init(&profile).unwrap();
-        log::error!("code=port_in_use data={{\"port\":3003}}");
+        fs::create_dir_all(&profile).unwrap();
+        // One logger instance, not the global one: other tests own that.
+        let logger = FileLogger {
+            file: Mutex::new(Some(
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(profile.join("gdv-core.log"))
+                    .unwrap(),
+            )),
+            min_level: LevelFilter::Info,
+        };
+        logger.log(
+            &Record::builder()
+                .level(log::Level::Error)
+                .args(format_args!("code=port_in_use data={{\"port\":3003}}"))
+                .build(),
+        );
         let text = fs::read_to_string(profile.join("gdv-core.log")).unwrap();
         assert!(text.contains("port_in_use"));
         assert!(text.contains("3003"));

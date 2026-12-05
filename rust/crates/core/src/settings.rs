@@ -17,13 +17,17 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub const PROFILE_ENV: &str = "GDV_PROFILE_DIR";
 
 /// Top-level keys that the core services own (file layout, overlay token,
-/// relay port, stream id, on/off state). A hub settings answer never carries them.
+/// relay port, stream id, on/off state) and the window (place and size, theme,
+/// language). A hub settings answer never carries them.
 pub const CORE_KEYS: &[&str] = &[
     "schema_version",
     "localMediaLibrary",
     "localWebSocket",
     "streamID",
     "state",
+    "app_window",
+    "app_theme",
+    "app_language",
 ];
 
 /// Resolve the Rust profile folder. No Electron path is touched.
@@ -164,6 +168,17 @@ impl SettingsStore {
 /// Write a temp file in the same folder, flush it, then rename it into place.
 /// A failed write leaves the old target file untouched.
 pub(crate) fn write_atomic(target: &Path, data: &Value, folder: &Path) -> Result<(), CoreError> {
+    let bytes = serde_json::to_vec_pretty(data)
+        .map_err(|_| CoreError::new(CoreErrorCode::SettingsFormat))?;
+    write_atomic_bytes(target, &bytes, folder)
+}
+
+/// [`write_atomic`] for bytes that are not JSON, such as encrypted records.
+pub(crate) fn write_atomic_bytes(
+    target: &Path,
+    bytes: &[u8],
+    folder: &Path,
+) -> Result<(), CoreError> {
     let name = format!(
         "{}.{:x}.tmp",
         target.file_name().unwrap_or_default().to_string_lossy(),
@@ -180,9 +195,7 @@ pub(crate) fn write_atomic(target: &Path, data: &Value, folder: &Path) -> Result
                 json!({ "path": temp.to_string_lossy() }),
             )
         })?;
-        let bytes = serde_json::to_vec_pretty(data)
-            .map_err(|_| CoreError::new(CoreErrorCode::SettingsFormat))?;
-        file.write_all(&bytes).map_err(|_| {
+        file.write_all(bytes).map_err(|_| {
             CoreError::with_data(
                 CoreErrorCode::SettingsIo,
                 json!({ "path": temp.to_string_lossy() }),

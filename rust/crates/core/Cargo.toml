@@ -23,12 +23,24 @@ log = { workspace = true }
 tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros", "io-util", "fs", "signal"] }
 tokio-tungstenite = { version = "0.28", features = ["connect"] }
 futures-util = "0.3.34"
-hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.20", features = ["tokio"] }
 http-body-util = "0.1.3"
 url = "2.5.9"
 rand = "0.9.5"
 gdv-contract = { path = "../contract" }
+# TLS for the transport kit: one client config shared by HTTP and WebSocket.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1.0.12"
+# PKCE for the OAuth loopback kit.
+sha2 = "0.11.3"
+base64 = "0.23.1"
+
+[target.'cfg(windows)'.dependencies]
+# DPAPI for the token vault and the session store; ShellExecuteW for the
+# system browser.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # Validates serialized events against contract/schema/core-handle.schema.json.

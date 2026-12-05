@@ -103,7 +103,7 @@
               "const": "source_list"
             }
           },
-          "description": "Every running source. Answer: array of source_info."
+          "description": "Every known source: running, failed, and saved sources that are stopped. Answer: array of source_info."
         },
         {
           "type": "object",
@@ -129,7 +129,7 @@
               }
             }
           },
-          "description": "One running source. Answer: source_state; error `source_missing`."
+          "description": "One known source. Answer: source_state; error `source_missing`."
         },
         {
           "type": "object",
@@ -164,7 +164,7 @@
               }
             }
           },
-          "description": "Start a source of a registered adapter on the mode's preferred engine. Answer: source_id; errors `adapter_missing`, `engine_not_declared`."
+          "description": "Start a source that is not saved, on the mode's engines in order of preference. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, or the last engine's failure code."
         },
         {
           "type": "object",
@@ -201,6 +201,32 @@
           ],
           "properties": {
             "command": {
+              "const": "source_restart"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "Start a known source again from the mode's preferred engine: a saved source that is stopped, a source that failed, or a running one. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, or the last engine's failure code."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
               "const": "source_add"
             },
             "args": {
@@ -225,7 +251,7 @@
               }
             }
           },
-          "description": "Add a saved source. Answer: source_id; `not_implemented` with {\"part\":\"source_store\"} until the source store lands."
+          "description": "Save a new source in the profile; it is not started. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `settings_io`."
         },
         {
           "type": "object",
@@ -259,7 +285,7 @@
               }
             }
           },
-          "description": "Edit a saved source. Answer: null; `not_implemented` with {\"part\":\"source_store\"} until the source store lands."
+          "description": "Change the mode or the channel of a saved source; a running source restarts. Answer: null; errors `source_missing`, `engine_not_declared`, `settings_io`."
         },
         {
           "type": "object",
@@ -285,7 +311,7 @@
               }
             }
           },
-          "description": "Remove a saved source. Answer: null; `not_implemented` with {\"part\":\"source_store\"} until the source store lands."
+          "description": "Stop and delete a saved source. Answer: null; error `source_missing`."
         },
         {
           "type": "object",
@@ -350,7 +376,7 @@
               }
             }
           },
-          "description": "Sign in one mode of an adapter. Answer: null; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+          "description": "Sign in one mode of an adapter. The answer comes when the sign-in ends: null, and `signin_changed` with `signed_in` true; or `adapter_missing`, `signin_not_declared`, `signin_cancelled`, `signin_refused`, `credential_io`, or `not_implemented` with {\"part\":\"website_signin\"} while the app gives no website sign-in flow. A new sign-in of the same mode cancels the one that waits."
         },
         {
           "type": "object",
@@ -381,7 +407,7 @@
               }
             }
           },
-          "description": "Cancel a sign-in that waits for the user. Answer: null; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+          "description": "Cancel a sign-in that waits for the user. Answer: null, also when no sign-in waits. The cancelled `signin_start` answers `signin_cancelled`."
         },
         {
           "type": "object",
@@ -412,7 +438,7 @@
               }
             }
           },
-          "description": "Sign out one mode of an adapter and drop its stored credential. Answer: null; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+          "description": "Sign out one mode of an adapter and drop its stored credential. Answer: null, and `signin_changed` with `signed_in` false when a credential was stored; or `credential_io`."
         },
         {
           "type": "object",
@@ -425,7 +451,7 @@
               "const": "accounts_list"
             }
           },
-          "description": "Signed-in accounts of every adapter. No token or cookie value. Answer: array of account; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
+          "description": "Signed-in accounts of every adapter, read from the vault. No token or cookie value. Answer: array of account; or `credential_io`."
         },
         {
           "type": "object",
@@ -732,6 +758,17 @@
         "source_missing",
         "send_not_declared",
         "engine_not_declared",
+        "connect_failed",
+        "connection_lost",
+        "session_missing",
+        "session_expired",
+        "protocol_error",
+        "http_status",
+        "rate_limited",
+        "signin_not_declared",
+        "signin_cancelled",
+        "signin_refused",
+        "credential_io",
         "upstream_blocked",
         "not_running",
         "already_running",
@@ -772,7 +809,8 @@
             "connecting",
             "connected",
             "switched",
-            "error"
+            "error",
+            "stopped"
           ]
         },
         "from": {
@@ -783,6 +821,13 @@
         },
         "code": {
           "$ref": "#/$defs/error_code"
+        },
+        "lost": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          },
+          "description": "Capabilities the new engine does not declare. Present only when the switch loses one."
         }
       }
     },
@@ -910,6 +955,19 @@
           "type": "string"
         }
       }
+    },
+    "capability": {
+      "description": "A capability path (docs/CONTRACT.md, Names).",
+      "enum": [
+        "modes",
+        "send",
+        "send.max_length",
+        "capture.chat",
+        "capture.events",
+        "capture.user_id",
+        "signin.website",
+        "signin.api"
+      ]
     }
   },
   "examples": [

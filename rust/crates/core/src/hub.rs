@@ -6,8 +6,7 @@
 //! ownership and capabilities; it never compares a platform name.
 
 use crate::adapter::{
-    Capability, SendFlags, Source, SourceId, SourceInfo, SourceInput, SourceMode, SourceSink,
-    SourceState,
+    Capability, Ingest, SendFlags, SourceId, SourceInfo, SourceInput, SourceMode, SourceState,
 };
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::CoreEvent;
@@ -15,6 +14,7 @@ use crate::htmltag::{get_attrs, parse_attr, scan, TagSink};
 use crate::js::{truthy, JS_SPACE};
 use crate::registry::Registry;
 use crate::relay::RelayHandle;
+use crate::runner::{sender_and_text, SourceRunner, SourceStore};
 use crate::sanitize::{decode_html_entities, filter_xss, sanitize_url};
 use crate::settings::{SettingsStore, CORE_KEYS};
 use serde::{Deserialize, Serialize};
@@ -128,7 +128,7 @@ pub struct HubMessage {
 #[derive(Clone)]
 pub struct HubHandle {
     #[cfg_attr(not(test), allow(dead_code))]
-    ingest_tx: mpsc::UnboundedSender<Value>,
+    ingest_tx: mpsc::UnboundedSender<Ingest>,
     command_tx: mpsc::UnboundedSender<HubCommand>,
     events: broadcast::Sender<HubEvent>,
 }
@@ -174,7 +174,63 @@ impl HubHandle {
         self.command(HubCommand::StopSource { id })
     }
 
-    /// Every running source, lowest id first.
+    /// Start a known source again from its preferred engine.
+    pub async fn restart_source(&self, id: SourceId) -> Result<(), CoreError> {
+        self.ask(|reply| HubCommand::RestartSource { id, reply })
+            .await
+    }
+
+    /// Save a new source without starting it.
+    pub async fn add_source(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.ask(|reply| HubCommand::AddSource {
+            adapter_id,
+            mode,
+            input,
+            reply,
+        })
+        .await
+    }
+
+    /// Change a saved source; a running one restarts.
+    pub async fn edit_source(
+        &self,
+        id: SourceId,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<(), CoreError> {
+        self.ask(|reply| HubCommand::EditSource {
+            id,
+            mode,
+            input,
+            reply,
+        })
+        .await
+    }
+
+    /// Stop and delete a saved source.
+    pub async fn remove_source(&self, id: SourceId) -> Result<(), CoreError> {
+        self.ask(|reply| HubCommand::RemoveSource { id, reply })
+            .await
+    }
+
+    async fn ask<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<Result<T, CoreError>>) -> HubCommand,
+    ) -> Result<T, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.command(make(reply))?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err(CoreError::new(CoreErrorCode::NotRunning)))
+    }
+
+    /// Every known source, lowest id first.
     pub async fn sources(&self) -> Result<Vec<SourceInfo>, CoreError> {
         let (reply, answer) = oneshot::channel();
         self.command(HubCommand::ListSources { reply })?;
@@ -228,8 +284,13 @@ impl HubHandle {
     /// Push a raw payload into ingest, as a sink does. Unit tests only.
     #[cfg(test)]
     pub fn inject_capture(&self, payload: Value) -> Result<(), CoreError> {
+        let source_id = SourceId(payload.get("tid").and_then(Value::as_u64).unwrap_or(0));
         self.ingest_tx
-            .send(payload)
+            .send(Ingest {
+                source_id,
+                engine: crate::adapter::Engine::Api,
+                signal: crate::adapter::SourceSignal::Payload(payload),
+            })
             .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))
     }
 
@@ -249,6 +310,26 @@ enum HubCommand {
     },
     StopSource {
         id: SourceId,
+    },
+    RestartSource {
+        id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    AddSource {
+        adapter_id: String,
+        mode: SourceMode,
+        input: SourceInput,
+        reply: oneshot::Sender<Result<SourceId, CoreError>>,
+    },
+    EditSource {
+        id: SourceId,
+        mode: SourceMode,
+        input: SourceInput,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    RemoveSource {
+        id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
     },
     ListSources {
         reply: oneshot::Sender<Result<Vec<SourceInfo>, CoreError>>,
@@ -436,12 +517,6 @@ fn decode_entities(text: &str) -> String {
     decode_html_entities(&named).replace("&amp;", "&")
 }
 
-/// One running source and the facts `CoreHandle` reports about it.
-struct RunningSource {
-    source: Box<dyn Source>,
-    info: SourceInfo,
-}
-
 /// The message hub runtime.
 struct HubRuntime {
     registry: Arc<Registry>,
@@ -456,89 +531,14 @@ struct HubRuntime {
     events: broadcast::Sender<HubEvent>,
     /// Settings writes reach window listeners as `SettingsChanged`.
     core_events: broadcast::Sender<CoreEvent>,
-    /// Sinks of started sources push here.
-    ingest_tx: mpsc::UnboundedSender<Value>,
-    /// The id the next started source gets.
-    next_source_id: u64,
-    /// Running sources, started through `Adapter::start`.
-    sources: HashMap<SourceId, RunningSource>,
+    /// Starts, stops and switches every source.
+    runner: SourceRunner,
 }
 
 impl HubRuntime {
-    fn start_source(
-        &mut self,
-        adapter_id: &str,
-        mode: SourceMode,
-        input: SourceInput,
-    ) -> Result<SourceId, CoreError> {
-        let adapter = self.registry.get(adapter_id).ok_or_else(|| {
-            CoreError::with_data(
-                CoreErrorCode::AdapterMissing,
-                json!({ "adapter": adapter_id }),
-            )
-        })?;
-        // The preferred engine of the mode is tried first (`docs/PLATFORMS.md`,
-        // Website transport, Fallback and switching). Engine switching inside a
-        // source is the source runner's job; it keeps this id.
-        let engine = *adapter.engines(mode).first().ok_or_else(|| {
-            CoreError::with_data(
-                CoreErrorCode::EngineNotDeclared,
-                json!({ "adapter": adapter_id, "mode": mode }),
-            )
-        })?;
-        let id = SourceId(self.next_source_id);
-        let source = adapter.start(
-            mode,
-            engine,
-            input.clone(),
-            SourceSink::new(id, self.ingest_tx.clone()),
-        )?;
-        self.next_source_id += 1;
-        let info = SourceInfo {
-            id,
-            adapter_id: adapter.id().to_string(),
-            mode,
-            engine,
-            input,
-            state: SourceState::Connected,
-        };
-        self.sources.insert(
-            id,
-            RunningSource {
-                source,
-                info: info.clone(),
-            },
-        );
-        let _ = self.core_events.send(CoreEvent::SourceState { info });
-        let _ = self.core_events.send(CoreEvent::SourcesChanged);
-        Ok(id)
-    }
-
     fn stop_source(&mut self, id: SourceId) {
-        if let Some(entry) = self.sources.remove(&id) {
-            entry.source.stop();
-            self.own_replies.forget(id.0);
-            let _ = self.core_events.send(CoreEvent::SourcesChanged);
-        }
-    }
-
-    fn source_list(&self) -> Vec<SourceInfo> {
-        let mut list: Vec<SourceInfo> = self
-            .sources
-            .values()
-            .map(|entry| entry.info.clone())
-            .collect();
-        list.sort_by_key(|info| info.id.0);
-        list
-    }
-
-    fn source_state(&self, id: SourceId) -> Result<SourceState, CoreError> {
-        self.sources
-            .get(&id)
-            .map(|entry| entry.info.state.clone())
-            .ok_or_else(|| {
-                CoreError::with_data(CoreErrorCode::SourceMissing, json!({ "source": id.0 }))
-            })
+        self.runner.stop(id);
+        self.own_replies.forget(id.0);
     }
 
     /// The on/off state (`isExtensionOn`). A profile with no stored state is on,
@@ -569,8 +569,8 @@ impl HubRuntime {
             .map(|adapter| adapter.id().to_string())
             .or_else(|| {
                 source_tid
-                    .and_then(|tid| self.sources.get(&SourceId(tid)))
-                    .map(|entry| entry.info.adapter_id.clone())
+                    .and_then(|tid| self.runner.info(SourceId(tid)))
+                    .map(|info| info.adapter_id.clone())
             })
             .unwrap_or_else(|| "unknown".to_string());
 
@@ -602,9 +602,9 @@ impl HubRuntime {
 
             if let Some(tid) = source_tid {
                 let other_sender = self
-                    .sources
-                    .get(&SourceId(tid))
-                    .and_then(|entry| entry.source.posting_account())
+                    .runner
+                    .running(SourceId(tid))
+                    .and_then(|source| source.posting_account())
                     .is_some_and(|account| account.names_other_sender(&payload));
                 if !chatmessage.is_empty()
                     && !event
@@ -659,16 +659,7 @@ impl HubRuntime {
             return false;
         }
 
-        let text = payload
-            .get("chatmessage")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let user = payload
-            .get("userid")
-            .and_then(Value::as_str)
-            .or_else(|| payload.get("chatname").and_then(Value::as_str))
-            .unwrap_or("");
-
+        let (user, text) = sender_and_text(payload);
         self.noduplicates_window
             .check(source_adapter_id, user, text)
     }
@@ -807,11 +798,7 @@ impl HubRuntime {
         match tid {
             Some(Value::Number(number)) => number.as_u64().into_iter().collect(),
             Some(Value::Array(items)) => items.iter().filter_map(Value::as_u64).collect(),
-            _ => {
-                let mut all: Vec<u64> = self.sources.keys().map(|id| id.0).collect();
-                all.sort_unstable();
-                all
-            }
+            _ => self.runner.running_ids().iter().map(|id| id.0).collect(),
         }
     }
 
@@ -824,7 +811,10 @@ impl HubRuntime {
         bot: bool,
         shown: bool,
     ) -> Result<(), CoreError> {
-        let Some(entry) = self.sources.get(&SourceId(id)) else {
+        let (Some(source), Some(info)) = (
+            self.runner.running(SourceId(id)),
+            self.runner.info(SourceId(id)),
+        ) else {
             let _ = self.events.send(HubEvent::SendRefused {
                 source_id: id,
                 code: CoreErrorCode::SourceMissing,
@@ -834,9 +824,9 @@ impl HubRuntime {
                 json!({ "source": id }),
             ));
         };
-        let adapter_id = entry.info.adapter_id.clone();
-        let mode = entry.info.mode;
-        let engine = entry.info.engine;
+        let adapter_id = info.adapter_id.clone();
+        let mode = info.mode;
+        let engine = info.engine;
         if !self
             .registry
             .can_on(&adapter_id, mode, engine, Capability::Send)
@@ -858,7 +848,7 @@ impl HubRuntime {
         if shown {
             self.own_replies.record(id, &text);
         }
-        let sending = entry.source.send(&text, SendFlags { bot });
+        let sending = source.send(&text, SendFlags { bot });
         let events = self.events.clone();
         tokio::spawn(async move {
             let event = match sending.await {
@@ -1054,6 +1044,8 @@ pub struct HubConfig {
     pub stream_id: String,
     /// The id of the first started source.
     pub first_source_id: u64,
+    /// The saved sources of the profile.
+    pub sources: SourceStore,
 }
 
 /// Start the hub and return its handle.
@@ -1065,6 +1057,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         core_events,
         stream_id,
         first_source_id,
+        sources,
     } = config;
     let (events, _) = broadcast::channel(256);
     let (ingest_tx, mut ingest_rx) = mpsc::unbounded_channel();
@@ -1077,6 +1070,13 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         events: events.clone(),
     };
 
+    let runner = SourceRunner::new(
+        Arc::clone(&registry),
+        ingest_tx,
+        core_events.clone(),
+        sources,
+        first_source_id,
+    );
     let mut runtime = HubRuntime {
         registry,
         settings,
@@ -1086,10 +1086,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         own_replies: OwnReplies::new(),
         next_id: 0,
         events,
+        runner,
         core_events,
-        ingest_tx,
-        next_source_id: first_source_id,
-        sources: HashMap::new(),
     };
 
     // Window frames for the hub: replies, bot posts and hub requests.
@@ -1110,8 +1108,10 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                Some(payload) = ingest_rx.recv() => {
-                    runtime.process_capture(payload).await;
+                Some(ingest) = ingest_rx.recv() => {
+                    if let Some(payload) = runtime.runner.signal(ingest) {
+                        runtime.process_capture(payload).await;
+                    }
                 }
                 Some(frame) = relay_frame_rx.recv() => {
                     let answer = runtime.handle_frame(&frame).await;
@@ -1124,14 +1124,28 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 Some(command) = command_rx.recv() => {
                     match command {
                         HubCommand::StartSource { adapter_id, mode, input, reply } => {
-                            let _ = reply.send(runtime.start_source(&adapter_id, mode, input));
+                            let _ = reply.send(runtime.runner.start(&adapter_id, mode, input));
                         }
                         HubCommand::StopSource { id } => runtime.stop_source(id),
+                        HubCommand::RestartSource { id, reply } => {
+                            let _ = reply.send(runtime.runner.restart(id));
+                        }
+                        HubCommand::AddSource { adapter_id, mode, input, reply } => {
+                            let _ = reply.send(runtime.runner.add(&adapter_id, mode, input));
+                        }
+                        HubCommand::EditSource { id, mode, input, reply } => {
+                            let _ = reply.send(runtime.runner.edit(id, mode, input));
+                        }
+                        HubCommand::RemoveSource { id, reply } => {
+                            let result = runtime.runner.remove(id);
+                            runtime.own_replies.forget(id.0);
+                            let _ = reply.send(result);
+                        }
                         HubCommand::ListSources { reply } => {
-                            let _ = reply.send(Ok(runtime.source_list()));
+                            let _ = reply.send(Ok(runtime.runner.list()));
                         }
                         HubCommand::SourceState { id, reply } => {
-                            let _ = reply.send(runtime.source_state(id));
+                            let _ = reply.send(runtime.runner.state(id));
                         }
                         HubCommand::Send {
                             id,
@@ -1149,9 +1163,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 else => break,
             }
         }
-        for (_, entry) in runtime.sources.drain() {
-            entry.source.stop();
-        }
+        runtime.runner.stop_all();
     });
 
     handle
@@ -1161,7 +1173,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
 mod tests {
     use super::*;
     use crate::adapter::{
-        Adapter, Capabilities, Engine, InputKind, SendCapabilities, SourceHandle, Support,
+        Adapter, Capabilities, Engine, InputKind, SendCapabilities, Source, SourceHandle,
+        SourceSink, Support,
     };
     use crate::relay::RelayConfig;
     use crate::settings::temp_profile;
@@ -1218,6 +1231,7 @@ mod tests {
                 oneshot::Sender<Result<(), CoreError>>,
             )>();
             let id = sink.source_id();
+            sink.connected();
             let sends = Arc::clone(&self.sends);
             tokio::spawn(async move {
                 while let Some((text, flags, reply)) = rx.recv().await {
@@ -1289,6 +1303,7 @@ mod tests {
             core_events,
             stream_id: "test-room".into(),
             first_source_id: 71,
+            sources: SourceStore::open(&dir),
         })
         .await;
         let events = hub.subscribe();

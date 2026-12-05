@@ -31,6 +31,28 @@ string_enum! {
         /// The adapter does not offer the engine for the mode it was asked for
         /// (`docs/PLATFORMS.md`, Website transport, Engines).
         EngineNotDeclared = "engine_not_declared",
+        /// The engine could not reach the chat.
+        ConnectFailed = "connect_failed",
+        /// The engine lost the chat after it was connected.
+        ConnectionLost = "connection_lost",
+        /// The mode needs a sign-in and none is stored.
+        SessionMissing = "session_missing",
+        /// The stored sign-in is no longer accepted.
+        SessionExpired = "session_expired",
+        /// The chat answered with data the engine cannot read.
+        ProtocolError = "protocol_error",
+        /// The service answered with an HTTP status that is not a success.
+        HttpStatus = "http_status",
+        /// The service asked the client to slow down.
+        RateLimited = "rate_limited",
+        /// The adapter declares no sign-in for the mode.
+        SigninNotDeclared = "signin_not_declared",
+        /// The user cancelled the sign-in, or it timed out.
+        SigninCancelled = "signin_cancelled",
+        /// The provider refused the sign-in.
+        SigninRefused = "signin_refused",
+        /// The credential store could not read, write or decrypt an entry.
+        CredentialIo = "credential_io",
         /// A URL was refused by the upstream guard.
         UpstreamBlocked = "upstream_blocked",
         /// The requested service was not running.

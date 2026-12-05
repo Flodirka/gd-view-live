@@ -1,0 +1,189 @@
+// Window parts with the look of the 0.2.7 classes: `.button`, `.tab`, `.empty`
+// and the caption buttons of the title bar overlay.
+
+import { Tokens, DashedOutline } from "tokens.slint";
+import { Icon, IconName } from "icons.slint";
+
+export enum ButtonKind { normal, primary, ghost }
+
+// `.button`, `.button.primary`, `.button.ghost`, `.button.icon-only` and `[aria-pressed=true]`.
+export component Button {
+    in property <string> text;
+    in property <IconName> icon;
+    in property <ButtonKind> kind;
+    in property <bool> enabled: true;
+    in property <bool> pressed-state;
+    in property <bool> icon-only;
+    in property <length> radius-left: Tokens.radius-md;
+    in property <length> radius-right: Tokens.radius-md;
+    callback clicked;
+
+    property <bool> hover: touch.has-hover && root.enabled;
+    property <color> clear: Tokens.surface-base.transparentize(100%);
+    property <brush> ink: root.pressed-state ? Tokens.text-accent
+        : root.kind == ButtonKind.primary ? Tokens.text-on-accent : Tokens.text-body;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    height: Tokens.control-height;
+    min-width: root.icon-only ? Tokens.control-height : 0;
+    opacity: root.enabled ? 1 : 0.42;
+
+    face := Rectangle {
+        border-top-left-radius: root.radius-left;
+        border-bottom-left-radius: root.radius-left;
+        border-top-right-radius: root.radius-right;
+        border-bottom-right-radius: root.radius-right;
+        border-width: Tokens.line-hairline;
+        border-color: root.kind == ButtonKind.normal ? Tokens.line-control : root.clear;
+        background: root.kind == ButtonKind.primary
+            ? (root.hover ? Tokens.accent.mix(Tokens.surface-base, 0.9) : Tokens.accent)
+            : root.pressed-state ? Tokens.surface-hover
+            : root.hover ? Tokens.control-hover-bg : root.clear;
+        drop-shadow-offset-y: root.kind == ButtonKind.ghost ? 0 : Tokens.shadow-xs.offset-y;
+        drop-shadow-blur: root.kind == ButtonKind.ghost ? 0 : Tokens.shadow-xs.blur;
+        drop-shadow-color: root.kind == ButtonKind.ghost ? root.clear : Tokens.shadow-xs.color;
+        animate background { duration: Tokens.duration-fast; easing: ease-out; }
+    }
+
+    HorizontalLayout {
+        padding-left: root.icon-only ? 0 : Tokens.space-3;
+        padding-right: root.icon-only ? 0 : Tokens.space-3;
+        spacing: Tokens.button-gap;
+        alignment: center;
+        Icon {
+            name: root.icon;
+            color: root.ink;
+            y: (parent.height - self.height) / 2;
+        }
+        if !root.icon-only: Text {
+            text: root.text;
+            color: root.ink;
+            font-size: Tokens.font-size-ui;
+            font-weight: Tokens.font-weight-ui;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// `.tab`: icon and name over a 2-unit indicator line.
+export component Tab {
+    in property <string> text;
+    in property <IconName> icon;
+    in property <bool> selected;
+    callback clicked;
+
+    horizontal-stretch: 0;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-1;
+        padding-right: Tokens.space-1;
+        padding-bottom: Tokens.line-indicator;
+        spacing: Tokens.tab-icon-gap;
+        Icon {
+            name: root.icon;
+            color: root.selected ? Tokens.text-accent : Tokens.text-muted;
+            y: (parent.height - Tokens.line-indicator - self.height) / 2;
+        }
+        Text {
+            text: root.text;
+            color: root.selected ? Tokens.text-body : Tokens.text-muted;
+            font-weight: 550;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.selected: Rectangle {
+        y: root.height - Tokens.line-indicator;
+        height: Tokens.line-indicator;
+        background: Tokens.accent;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// `.empty`: a dashed box with an icon, a title and one line of text.
+export component EmptyState {
+    in property <IconName> icon;
+    in property <string> title;
+    in property <string> text;
+
+    DashedOutline {
+        width: root.width;
+        height: root.height;
+        radius: Tokens.radius-md;
+        stroke: Tokens.line-soft;
+        stroke-width: Tokens.line-hairline;
+    }
+
+    VerticalLayout {
+        padding-top: Tokens.empty-padding-y;
+        padding-bottom: Tokens.empty-padding-y;
+        padding-left: Tokens.space-4;
+        padding-right: Tokens.space-4;
+        spacing: Tokens.space-2;
+        HorizontalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                color: Tokens.text-faint;
+                width: Tokens.icon-lg;
+                height: Tokens.icon-lg;
+                stroke-width: Tokens.icon-stroke-lg;
+            }
+        }
+        Text {
+            text: root.title;
+            color: Tokens.text-body;
+            font-weight: 600;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.text;
+            color: Tokens.text-muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// One button of the title bar overlay: minimize, maximize or restore, close.
+export component CaptionButton {
+    in property <string> glyph;
+    in property <bool> close;
+    callback clicked;
+
+    property <color> clear: Tokens.surface-base.transparentize(100%);
+
+    width: Tokens.caption-button-width;
+
+    Rectangle {
+        background: !touch.has-hover ? root.clear
+            : root.close ? Tokens.caption-close-hover : Tokens.control-hover-bg;
+    }
+    Text {
+        text: root.glyph;
+        font-family: "Segoe Fluent Icons";
+        font-size: Tokens.caption-glyph;
+        color: root.close && touch.has-hover ? Tokens.on-caption-close : Tokens.text-body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}

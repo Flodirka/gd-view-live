@@ -1,9 +1,11 @@
 //! Core runtime: one current-thread Tokio runtime on one background thread.
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, SourceMode};
+use crate::credentials::oauth;
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
 use crate::hub::{self, HubConfig, HubHandle};
+use crate::kit::Kit;
 use crate::logging;
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::registry::Registry;
@@ -74,14 +76,25 @@ pub fn start(config: CoreConfig) -> Result<CoreHandle, CoreError> {
     start_with_adapters(config, Vec::new())
 }
 
-/// Start the core and return its one public handle. Each adapter registers
-/// before the hub starts; the registry does not change while the core runs.
+/// Start the core with the kit of its profile and the given adapters.
 pub fn start_with_adapters(
     config: CoreConfig,
     adapters: Vec<Arc<dyn Adapter>>,
 ) -> Result<CoreHandle, CoreError> {
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
-    let profile_hint = profile.clone();
+    start_with_kit(config, Kit::open(&profile), adapters)
+}
+
+/// Start the core and return its one public handle. The app builds the kit,
+/// gives a clone to each adapter, and passes the same kit here. Each adapter
+/// registers before the hub starts; the registry does not change while the
+/// core runs.
+pub fn start_with_kit(
+    config: CoreConfig,
+    kit: Kit,
+    adapters: Vec<Arc<dyn Adapter>>,
+) -> Result<CoreHandle, CoreError> {
+    let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
     let settings = Arc::new(SettingsStore::open(&profile)?);
     let (events, _) = broadcast::channel(256);
     let (handle, commands) = CoreHandle::new(events.clone());
@@ -104,13 +117,7 @@ pub fn start_with_adapters(
                     }
                 };
                 runtime.block_on(run(
-                    config,
-                    adapters,
-                    settings,
-                    profile_hint,
-                    handle,
-                    events,
-                    commands,
+                    config, kit, adapters, settings, handle, events, commands,
                 ));
             }
         })
@@ -150,15 +157,61 @@ fn no_hub() -> CoreError {
     CoreError::new(CoreErrorCode::NotRunning)
 }
 
+/// Run one sign-in: the OAuth loopback kit in the system browser for API
+/// mode, the kit's Website sign-in flow for Website mode. The credential is
+/// stored on success.
+async fn sign_in(
+    kit: Kit,
+    registry: Arc<Registry>,
+    adapter_id: String,
+    mode: SourceMode,
+) -> Result<(), CoreError> {
+    if registry.get(&adapter_id).is_none() {
+        return Err(CoreError::with_data(
+            CoreErrorCode::AdapterMissing,
+            serde_json::json!({ "adapter": adapter_id }),
+        ));
+    }
+    let data = registry.signin(&adapter_id);
+    let not_declared = || {
+        CoreError::with_data(
+            CoreErrorCode::SigninNotDeclared,
+            serde_json::json!({ "adapter": adapter_id, "mode": mode }),
+        )
+    };
+    match mode {
+        SourceMode::Api => {
+            let signin = data.api.ok_or_else(not_declared)?;
+            let pending = oauth::begin(signin).await?;
+            oauth::open_in_browser(&pending.authorize_url)?;
+            let token = pending.finish().await?;
+            kit.credentials.set_api_token(&adapter_id, &token)
+        }
+        SourceMode::Website => {
+            let signin = data.website.ok_or_else(not_declared)?;
+            let flow = kit
+                .website_signin
+                .clone()
+                .ok_or_else(|| not_implemented("website_signin"))?;
+            let session = flow.sign_in(&adapter_id, signin).await?;
+            kit.credentials.set_website_session(&adapter_id, &session)
+        }
+    }
+}
+
 async fn run(
     config: CoreConfig,
+    kit: Kit,
     adapters: Vec<Arc<dyn Adapter>>,
     settings: Arc<SettingsStore>,
-    profile: PathBuf,
     handle: CoreHandle,
     events: broadcast::Sender<CoreEvent>,
     mut commands: tokio::sync::mpsc::UnboundedReceiver<CoreCommand>,
 ) {
+    let profile = config
+        .profile
+        .clone()
+        .unwrap_or_else(crate::settings::profile_dir);
     let initial = settings.snapshot();
     let relay_config = RelayConfig {
         host: relay::DEFAULT_HOST,
@@ -222,6 +275,7 @@ async fn run(
                 core_events: events.clone(),
                 stream_id: stream_id.clone(),
                 first_source_id: FIRST_SOURCE_ID,
+                sources: crate::runner::SourceStore::open(&profile),
             })
             .await,
         ),
@@ -251,6 +305,11 @@ async fn run(
     };
     #[cfg(not(feature = "test-control"))]
     let control: Option<()> = None;
+
+    let mut signins: std::collections::HashMap<
+        (String, SourceMode),
+        tokio::sync::oneshot::Sender<()>,
+    > = std::collections::HashMap::new();
 
     // Ctrl+C is a development-binary convenience. It sends a normal command.
     let ctrl_handle = handle.clone();
@@ -352,25 +411,100 @@ async fn run(
                     None => reply.send(Err(no_hub())),
                 };
             }
-            // The saved-source store and the credential store are the parts
-            // that own these commands; they answer with the part name until it
-            // lands, never with a silent success.
-            CoreCommand::SourceAdd { reply, .. } => {
-                let _ = reply.send(Err(not_implemented("source_store")));
+            CoreCommand::SourceRestart { id, reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.restart_source(id).await),
+                    None => reply.send(Err(no_hub())),
+                };
             }
-            CoreCommand::SourceEdit { reply, .. } => {
-                let _ = reply.send(Err(not_implemented("source_store")));
+            CoreCommand::SourceAdd {
+                adapter_id,
+                mode,
+                input,
+                reply,
+            } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.add_source(&adapter_id, mode, input).await),
+                    None => reply.send(Err(no_hub())),
+                };
             }
-            CoreCommand::SourceRemove { reply, .. } => {
-                let _ = reply.send(Err(not_implemented("source_store")));
+            CoreCommand::SourceEdit {
+                id,
+                mode,
+                input,
+                reply,
+            } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.edit_source(id, mode, input).await),
+                    None => reply.send(Err(no_hub())),
+                };
             }
-            CoreCommand::SigninStart { reply, .. }
-            | CoreCommand::SigninCancel { reply, .. }
-            | CoreCommand::Signout { reply, .. } => {
-                let _ = reply.send(Err(not_implemented("credentials")));
+            CoreCommand::SourceRemove { id, reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.remove_source(id).await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            CoreCommand::SigninStart {
+                adapter_id,
+                mode,
+                reply,
+            } => {
+                // A sign-in waits for the user, so it runs beside the command
+                // loop. A new sign-in of the same mode cancels the old one.
+                let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+                signins.insert((adapter_id.clone(), mode), cancel);
+                let work = sign_in(kit.clone(), Arc::clone(&registry), adapter_id.clone(), mode);
+                let events = events.clone();
+                tokio::spawn(async move {
+                    let result = tokio::select! {
+                        result = work => result,
+                        _ = cancelled => Err(CoreError::new(CoreErrorCode::SigninCancelled)),
+                    };
+                    match &result {
+                        Ok(()) => {
+                            let _ = events.send(CoreEvent::SigninChanged {
+                                adapter_id,
+                                mode,
+                                signed_in: true,
+                            });
+                        }
+                        Err(error) => log::warn!(
+                            "code=signin_failed adapter={adapter_id} mode={} reason={}",
+                            mode.as_str(),
+                            error.code.as_str()
+                        ),
+                    }
+                    let _ = reply.send(result);
+                });
+            }
+            CoreCommand::SigninCancel {
+                adapter_id,
+                mode,
+                reply,
+            } => {
+                if let Some(cancel) = signins.remove(&(adapter_id, mode)) {
+                    let _ = cancel.send(());
+                }
+                let _ = reply.send(Ok(()));
+            }
+            CoreCommand::Signout {
+                adapter_id,
+                mode,
+                reply,
+            } => {
+                let result = kit.credentials.sign_out(&adapter_id, mode);
+                if let Ok(true) = result {
+                    let _ = events.send(CoreEvent::SigninChanged {
+                        adapter_id,
+                        mode,
+                        signed_in: false,
+                    });
+                }
+                let _ = reply.send(result.map(|_| ()));
             }
             CoreCommand::Accounts { reply } => {
-                let _ = reply.send(Err(not_implemented("credentials")));
+                let _ = reply.send(kit.credentials.accounts());
             }
             CoreCommand::LogTail { limit, reply } => {
                 let _ = reply.send(Ok(logging::tail(&profile, limit)));
@@ -459,6 +593,7 @@ mod tests {
         )
         .unwrap();
 
+        let mut events = handle.subscribe();
         let id = handle
             .source_start(
                 "test",
@@ -467,6 +602,7 @@ mod tests {
             )
             .await
             .unwrap();
+        wait_for_state(&mut events, id, &SourceState::Connected).await;
 
         let sources = handle.sources().await.unwrap();
         assert_eq!(sources.len(), 1);
@@ -486,20 +622,13 @@ mod tests {
         assert_eq!(sends[0]["data"]["tid"], json!(id.0));
         assert_eq!(sends[0]["data"]["response"], json!("hello"));
 
-        // The places whose store is not built yet name their part.
+        // Without a Website sign-in flow in the kit the place names its part.
         let error = handle
-            .source_add("test", SourceMode::Api, SourceInput::Username("x".into()))
+            .signin_start("test", SourceMode::Website)
             .await
             .unwrap_err();
-        assert_eq!(error.code, CoreErrorCode::NotImplemented);
-        assert_eq!(error.data["part"], json!("source_store"));
-        let error = handle
-            .signin_start("test", SourceMode::Api)
-            .await
-            .unwrap_err();
-        assert_eq!(error.data["part"], json!("credentials"));
-        let error = handle.accounts().await.unwrap_err();
-        assert_eq!(error.data["part"], json!("credentials"));
+        assert_eq!(error.data["part"], json!("website_signin"));
+        assert!(handle.accounts().await.unwrap().is_empty());
 
         handle.source_stop(id).await.unwrap();
         assert!(handle.sources().await.unwrap().is_empty());
@@ -509,6 +638,169 @@ mod tests {
         );
         assert!(handle.log_tail(10).await.unwrap().is_empty());
 
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wait until a `source_state` event reports `state` for `id`.
+    async fn wait_for_state(
+        events: &mut broadcast::Receiver<CoreEvent>,
+        id: crate::adapter::SourceId,
+        state: &SourceState,
+    ) {
+        let deadline = std::time::Duration::from_secs(2);
+        tokio::time::timeout(deadline, async {
+            loop {
+                if let Ok(CoreEvent::SourceState { info }) = events.recv().await {
+                    if info.id == id && &info.state == state {
+                        return;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {state:?} for source {}", id.0));
+    }
+
+    /// Saved sources survive a core restart, start on the preferred engine,
+    /// stop back to `stopped`, and leave the list when removed.
+    #[tokio::test]
+    async fn saved_sources_are_kept_in_the_profile() {
+        let dir = settings::temp_profile("runtime-saved-sources");
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        };
+        let adapter = Arc::new(TestAdapter::default());
+        let handle = start_with_adapters(config.clone(), vec![adapter.clone()]).unwrap();
+        let id = handle
+            .source_add(
+                "test",
+                SourceMode::Api,
+                SourceInput::Username("chan".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(handle.source_state(id).await.unwrap(), SourceState::Stopped);
+        let error = handle
+            .source_add(
+                "missing",
+                SourceMode::Api,
+                SourceInput::Username("x".into()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::AdapterMissing);
+        handle.shutdown().await.unwrap();
+
+        let handle = start_with_adapters(config, vec![adapter.clone()]).unwrap();
+        let mut events = handle.subscribe();
+        let sources = handle.sources().await.unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, id);
+        assert_eq!(sources[0].state, SourceState::Stopped);
+
+        handle.source_restart(id).await.unwrap();
+        wait_for_state(&mut events, id, &SourceState::Connected).await;
+        assert_eq!(handle.sources().await.unwrap()[0].engine, Engine::Api);
+
+        // An edit of a running source restarts it on the new mode.
+        handle
+            .source_edit(
+                id,
+                SourceMode::Website,
+                SourceInput::Username("other".into()),
+            )
+            .await
+            .unwrap();
+        wait_for_state(&mut events, id, &SourceState::Connected).await;
+        let info = handle.sources().await.unwrap().remove(0);
+        assert_eq!(info.mode, SourceMode::Website);
+        assert_eq!(info.engine, Engine::SiteProtocol);
+        assert_eq!(info.input, SourceInput::Username("other".into()));
+
+        handle.source_stop(id).await.unwrap();
+        assert_eq!(handle.source_state(id).await.unwrap(), SourceState::Stopped);
+        handle.source_remove(id).await.unwrap();
+        assert!(handle.sources().await.unwrap().is_empty());
+        assert_eq!(
+            handle.source_remove(id).await.unwrap_err().code,
+            CoreErrorCode::SourceMissing
+        );
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Website sign-in through the kit's flow stores the session, lists the
+    /// account, and signs out; a waiting sign-in can be cancelled.
+    #[tokio::test]
+    async fn signin_places_store_list_and_drop_credentials() {
+        use crate::testkit::TestSigninFlow;
+        let dir = settings::temp_profile("runtime-signin");
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        };
+        let mut kit = Kit::open(&dir);
+        kit.website_signin = Some(Arc::new(TestSigninFlow::default()));
+        let adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(TestAdapter::default())];
+        let handle = start_with_kit(config.clone(), kit.clone(), adapters.clone()).unwrap();
+        let mut events = handle.subscribe();
+
+        handle
+            .signin_start("test", SourceMode::Website)
+            .await
+            .unwrap();
+        let changed = loop {
+            if let Ok(CoreEvent::SigninChanged { signed_in, .. }) = events.recv().await {
+                break signed_in;
+            }
+        };
+        assert!(changed);
+        let accounts = handle.accounts().await.unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].mode, SourceMode::Website);
+        assert_eq!(accounts[0].name, "viewer_one");
+        let session = kit.credentials.website_session("test").unwrap().unwrap();
+        assert_eq!(session.cookies[0].domain, "test.invalid");
+
+        assert_eq!(
+            handle
+                .signin_start("missing", SourceMode::Api)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::AdapterMissing
+        );
+
+        handle.signout("test", SourceMode::Website).await.unwrap();
+        assert!(handle.accounts().await.unwrap().is_empty());
+        handle.shutdown().await.unwrap();
+
+        // A sign-in that waits for the user ends with `signin_cancelled`.
+        kit.website_signin = Some(Arc::new(TestSigninFlow { wait_forever: true }));
+        let handle = start_with_kit(config, kit, adapters).unwrap();
+        let waiting = {
+            let handle = handle.clone();
+            tokio::spawn(async move { handle.signin_start("test", SourceMode::Website).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        handle
+            .signin_cancel("test", SourceMode::Website)
+            .await
+            .unwrap();
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().code,
+            CoreErrorCode::SigninCancelled
+        );
         handle.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

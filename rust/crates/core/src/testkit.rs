@@ -15,8 +15,13 @@ use crate::adapter::{
     Source, SourceHandle, SourceInput, SourceMode, SourceSink, Submit, Support, WebsiteChat,
     WebsiteData, WebsiteSignin,
 };
+use crate::credentials::{WebsiteSession, WebsiteSigninFlow};
 use crate::error::{CoreError, CoreErrorCode};
+use crate::transport::page::{PageEvent, PageFuture, PageHost, PageId, PageSpec};
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -32,6 +37,10 @@ pub struct TestAdapter {
     modes: Vec<SourceMode>,
     sinks: Arc<Mutex<Vec<SourceSink>>>,
     sends: SendLog,
+    /// Engines whose start fails, as a refused connect does.
+    refused: Arc<Mutex<HashSet<Engine>>>,
+    /// The Website session the site-protocol engine starts with.
+    session: Arc<Mutex<Option<WebsiteSession>>>,
 }
 
 impl Default for TestAdapter {
@@ -41,18 +50,57 @@ impl Default for TestAdapter {
             modes: vec![SourceMode::Api, SourceMode::Website],
             sinks: Arc::new(Mutex::new(Vec::new())),
             sends: Arc::new(Mutex::new(Vec::new())),
+            refused: Arc::default(),
+            session: Arc::new(Mutex::new(Some(WebsiteSession::default()))),
         }
     }
 }
 
 impl TestAdapter {
-    /// Push a capture through the first source's sink, as a platform would.
+    /// Push a capture through the newest sink, as a platform would.
     pub fn capture(&self, payload: Value) -> Result<(), CoreError> {
         let sinks = self.sinks.lock().expect("sink lock poisoned");
         let sink = sinks
-            .first()
+            .last()
             .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
         sink.push(payload);
+        Ok(())
+    }
+
+    /// Push a capture through the newest sink of one engine: the engine
+    /// delivers it, even after the source left that engine.
+    pub fn capture_on(&self, engine: Engine, payload: Value) -> Result<(), CoreError> {
+        self.with_sink(engine, |sink| sink.push(payload))
+    }
+
+    /// Make the running engine report a failure with a code, as a lost
+    /// connection does.
+    pub fn fail(&self, engine: Engine, code: CoreErrorCode) -> Result<(), CoreError> {
+        self.with_sink(engine, |sink| sink.failed(CoreError::new(code)))
+    }
+
+    /// Set or clear the Website session; without one the site-protocol
+    /// engine answers `session_missing`.
+    pub fn set_session(&self, session: Option<WebsiteSession>) {
+        *self.session.lock().expect("session lock poisoned") = session;
+    }
+
+    /// Make every later start of an engine fail with `connect_failed`.
+    pub fn refuse(&self, engine: Engine) {
+        self.refused
+            .lock()
+            .expect("refused lock poisoned")
+            .insert(engine);
+    }
+
+    fn with_sink(&self, engine: Engine, run: impl FnOnce(&SourceSink)) -> Result<(), CoreError> {
+        let sinks = self.sinks.lock().expect("sink lock poisoned");
+        let sink = sinks
+            .iter()
+            .rev()
+            .find(|sink| sink.engine() == engine)
+            .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
+        run(sink);
         Ok(())
     }
 
@@ -88,8 +136,8 @@ impl TestAdapter {
     }
 }
 
-/// Start one test source on one engine. The sink is kept so `capture` can push
-/// through the first source.
+/// Start one test source on one engine. It reports `connected` at once. The
+/// sink is kept so `capture` can push through it.
 fn start_test_source(
     mode: SourceMode,
     engine: Engine,
@@ -98,6 +146,7 @@ fn start_test_source(
     sink: SourceSink,
 ) -> Result<Box<dyn Source>, CoreError> {
     let id = sink.source_id();
+    sink.connected();
     let (send_tx, mut send_rx) =
         mpsc::unbounded_channel::<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>();
     let sends = Arc::clone(sends);
@@ -132,7 +181,12 @@ impl SiteProtocolModule for TestSiteProtocol {
         "test-protocol"
     }
 
-    fn start(&self, _input: SourceInput, sink: SourceSink) -> Result<Box<dyn Source>, CoreError> {
+    fn start(
+        &self,
+        _input: SourceInput,
+        _session: WebsiteSession,
+        sink: SourceSink,
+    ) -> Result<Box<dyn Source>, CoreError> {
         start_test_source(
             SourceMode::Website,
             Engine::SiteProtocol,
@@ -229,6 +283,7 @@ impl Adapter for TestAdapter {
                 account_check: "https://chat.test.invalid/api/me",
             }),
             api: Some(ApiSignin {
+                client_id: "test-client",
                 authorize_address: "https://auth.test.invalid/authorize",
                 token_address: "https://auth.test.invalid/token",
                 scopes: &["chat:read", "chat:write"],
@@ -253,12 +308,173 @@ impl Adapter for TestAdapter {
         if !self.engines(mode).contains(&engine) {
             return Err(engine_not_declared(engine));
         }
+        if self
+            .refused
+            .lock()
+            .expect("refused lock poisoned")
+            .contains(&engine)
+        {
+            return Err(CoreError::new(CoreErrorCode::ConnectFailed));
+        }
         if engine == Engine::SiteProtocol {
             let module = self
                 .site_protocol()
                 .ok_or_else(|| engine_not_declared(engine))?;
-            return module.start(input, sink);
+            let session = self
+                .session
+                .lock()
+                .expect("session lock poisoned")
+                .clone()
+                .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+            return module.start(input, session, sink);
         }
         start_test_source(mode, engine, &self.sinks, &self.sends, sink)
+    }
+}
+
+/// One page of the test host.
+struct TestPage {
+    spec: PageSpec,
+    events: mpsc::UnboundedSender<PageEvent>,
+}
+
+/// The test page host: keeps pages in memory, answers every DevTools command
+/// with `{}`, and logs each call. It registers through `Kit::page_host` as a
+/// real host will.
+#[derive(Default)]
+pub struct TestPageHost {
+    pages: Arc<Mutex<Vec<(PageId, TestPage)>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl TestPageHost {
+    /// The spec a page was opened with.
+    pub fn spec(&self, page: PageId) -> Option<PageSpec> {
+        let pages = self.pages.lock().expect("page lock poisoned");
+        pages
+            .iter()
+            .find(|(id, _)| *id == page)
+            .map(|(_, p)| p.spec.clone())
+    }
+
+    /// Send a message from the page's scripts, as the shim does.
+    pub fn emit(&self, page: PageId, data: Value) {
+        self.event(page, PageEvent::Message { page, data });
+    }
+
+    /// The operations called so far, in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("call log lock poisoned").clone()
+    }
+
+    fn event(&self, page: PageId, event: PageEvent) {
+        let pages = self.pages.lock().expect("page lock poisoned");
+        if let Some((_, p)) = pages.iter().find(|(id, _)| *id == page) {
+            let _ = p.events.send(event);
+        }
+    }
+
+    /// Log the call and answer `source_missing` for a page that is not open.
+    fn call(&self, page: PageId, name: String) -> Result<(), CoreError> {
+        self.calls
+            .lock()
+            .expect("call log lock poisoned")
+            .push(name);
+        let pages = self.pages.lock().expect("page lock poisoned");
+        if pages.iter().any(|(id, _)| *id == page) {
+            Ok(())
+        } else {
+            Err(CoreError::new(CoreErrorCode::SourceMissing))
+        }
+    }
+}
+
+impl PageHost for TestPageHost {
+    fn open(&self, spec: PageSpec, events: mpsc::UnboundedSender<PageEvent>) -> PageFuture<PageId> {
+        let mut pages = self.pages.lock().expect("page lock poisoned");
+        let page = PageId(pages.len() as u64 + 1);
+        let _ = events.send(PageEvent::Loaded { page });
+        pages.push((page, TestPage { spec, events }));
+        self.calls
+            .lock()
+            .expect("call log lock poisoned")
+            .push("open".into());
+        Box::pin(async move { Ok(page) })
+    }
+
+    fn inject(&self, page: PageId, script: String) -> PageFuture<()> {
+        let result = self.call(page, "inject".into()).map(|()| {
+            let mut pages = self.pages.lock().expect("page lock poisoned");
+            if let Some((_, p)) = pages.iter_mut().find(|(id, _)| *id == page) {
+                p.spec.document_start.push(script);
+            }
+        });
+        Box::pin(async move { result })
+    }
+
+    fn devtools(&self, page: PageId, method: String, _params: Value) -> PageFuture<Value> {
+        let result = self
+            .call(page, format!("devtools {method}"))
+            .map(|()| json!({}));
+        Box::pin(async move { result })
+    }
+
+    fn close(&self, page: PageId) -> PageFuture<()> {
+        let result = self.call(page, "close".into());
+        self.pages
+            .lock()
+            .expect("page lock poisoned")
+            .retain(|(id, _)| *id != page);
+        Box::pin(async move { result })
+    }
+
+    fn trim_memory(&self, page: PageId) -> PageFuture<()> {
+        let result = self.call(page, "trim_memory".into());
+        Box::pin(async move { result })
+    }
+
+    fn restart(&self, page: PageId) -> PageFuture<()> {
+        let result = self.call(page, "restart".into());
+        if result.is_ok() {
+            self.event(page, PageEvent::Loaded { page });
+        }
+        Box::pin(async move { result })
+    }
+}
+
+/// The test Website sign-in flow: answers a session with one cookie of the
+/// cookie domain, or waits forever when told to, so a cancel can be tested.
+#[derive(Default)]
+pub struct TestSigninFlow {
+    pub wait_forever: bool,
+}
+
+impl WebsiteSigninFlow for TestSigninFlow {
+    fn sign_in(
+        &self,
+        _adapter_id: &str,
+        signin: crate::adapter::WebsiteSignin,
+    ) -> Pin<Box<dyn Future<Output = Result<WebsiteSession, CoreError>> + Send>> {
+        let wait_forever = self.wait_forever;
+        Box::pin(async move {
+            if wait_forever {
+                std::future::pending::<()>().await;
+            }
+            Ok(WebsiteSession {
+                account: Some(crate::credentials::AccountName {
+                    id: "1".into(),
+                    name: "viewer_one".into(),
+                }),
+                cookies: vec![crate::credentials::Cookie {
+                    name: "session".into(),
+                    value: "test-cookie".into(),
+                    domain: signin.cookie_domain.into(),
+                    path: "/".into(),
+                    expires: None,
+                    secure: true,
+                    http_only: true,
+                }],
+            })
+        })
     }
 }

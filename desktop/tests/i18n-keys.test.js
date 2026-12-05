@@ -16,6 +16,8 @@ const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
 const sources = ['app.js', 'index.html'];
+// The Rust window reads the same files: locale.t("area.key"), or a `*_key: "area.key"` field.
+const rustSources = ['../rust/crates/app/src/main.rs', '../rust/crates/app/src/shell.rs'];
 const localeDir = path.join(root, 'locales');
 
 const sandbox = { window: {}, document: { currentScript: null, baseURI: 'file:///', documentElement: {} }, URL, Intl, console };
@@ -32,6 +34,12 @@ function usedKeys() {
 		const text = fs.readFileSync(path.join(root, file), 'utf8');
 		for (const m of text.matchAll(/\b_[tk]\(\s*(['"])([^'"]+)\1/g)) {
 			if (!used.has(m[2])) used.set(m[2], file);
+		}
+	}
+	for (const file of rustSources) {
+		const text = fs.readFileSync(path.join(root, file), 'utf8');
+		for (const m of text.matchAll(/(?:\bt\(|_key:)\s*"([^"]+)"/g)) {
+			if (!used.has(m[1])) used.set(m[1], file);
 		}
 	}
 	return used;
