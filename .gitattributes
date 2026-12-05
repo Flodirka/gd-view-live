@@ -64,3 +64,6 @@
 **/.dev.vars.* export-ignore
 **/.env.example -export-ignore
 **/.dev.vars.example -export-ignore
+
+# Build scripts compare these files byte for byte with generated LF text.
+*.slint text eol=lf
