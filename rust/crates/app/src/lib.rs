@@ -9,5 +9,4 @@ slint::include_modules!();
 #[cfg(test)]
 mod design_tokens;
 pub mod locale;
-pub mod platform_look;
 pub mod shell;
