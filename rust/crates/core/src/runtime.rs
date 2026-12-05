@@ -168,12 +168,7 @@ async fn run(
     let mut relay: Option<RelayHandle> = match relay::start(&relay_config, events.clone()).await {
         Ok(server) => {
             let _ = events.send(CoreEvent::RelayStatus {
-                status: RelayStatus {
-                    running: true,
-                    host: relay_config.host.to_string(),
-                    port: relay_config.port,
-                    clients: 0,
-                },
+                status: server.status().await,
             });
             Some(server)
         }
@@ -455,8 +450,8 @@ mod tests {
         let handle = start_with_adapters(
             CoreConfig {
                 profile: Some(dir.clone()),
-                relay_port: Some(free_port()),
-                overlay_port: Some(free_port()),
+                relay_port: Some(0),
+                overlay_port: Some(0),
                 overlay_root: Some(dir.clone()),
                 test_control_port: None,
             },
@@ -518,15 +513,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A port that is free right now for the test to bind.
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
     #[tokio::test]
     async fn explicit_overlay_port_wins_over_the_stored_port() {
         let dir = settings::temp_profile("runtime-overlay-port");
@@ -536,19 +522,18 @@ mod tests {
         store.set("localMediaLibrary.port", json!(31450)).unwrap();
         drop(store);
 
-        let relay_port = free_port();
-        let overlay_port = free_port();
-        assert_ne!(overlay_port, 31450);
+        // Port 0 is explicit too: the system picks the port, not the store.
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
-            relay_port: Some(relay_port),
-            overlay_port: Some(overlay_port),
+            relay_port: Some(0),
+            overlay_port: Some(0),
             overlay_root: Some(dir.clone()),
             test_control_port: None,
         })
         .unwrap();
         let status = handle.overlay_status().await.unwrap();
-        assert_eq!(status.port, overlay_port);
+        assert_ne!(status.port, 31450);
+        assert_ne!(status.port, 0);
         handle.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -561,12 +546,10 @@ mod tests {
     async fn nested_reset_emits_its_top_level_key() {
         let dir = settings::temp_profile("runtime-reset-key");
         let _ = std::fs::remove_dir_all(&dir);
-        let port = free_port();
-        let overlay_port = free_port();
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
-            relay_port: Some(port),
-            overlay_port: Some(overlay_port),
+            relay_port: Some(0),
+            overlay_port: Some(0),
             overlay_root: Some(dir.clone()),
             test_control_port: None,
         })
@@ -605,19 +588,18 @@ mod tests {
     async fn handle_reports_real_service_status() {
         let dir = settings::temp_profile("runtime-test");
         let _ = std::fs::remove_dir_all(&dir);
-        let port = free_port();
-        let overlay_port = free_port();
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
-            relay_port: Some(port),
-            overlay_port: Some(overlay_port),
+            relay_port: Some(0),
+            overlay_port: Some(0),
             overlay_root: Some(dir.clone()),
             test_control_port: None,
         })
         .unwrap();
         let status = handle.relay_status().await.unwrap();
         assert!(status.running);
-        assert_eq!(status.port, port);
+        // The status names the port the relay holds.
+        assert!(std::net::TcpStream::connect(("127.0.0.1", status.port)).is_ok());
         handle.settings_set("probe", json!(true)).await.unwrap();
         assert_eq!(handle.settings_get("probe").await.unwrap(), json!(true));
         handle.shutdown().await.unwrap();

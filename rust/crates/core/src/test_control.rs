@@ -161,6 +161,9 @@ mod tests {
     use tokio::time::timeout;
     use tokio_tungstenite::{client_async, tungstenite::Message as WsMessage};
 
+    /// A free port for the control port. The test must know the port before
+    /// the core starts, so it is probed and freed; every other server in the
+    /// tests binds port 0 and keeps its port.
     fn free_port() -> u16 {
         TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
@@ -210,8 +213,8 @@ mod tests {
         let control_port = free_port();
         let handle = runtime::start(CoreConfig {
             profile: Some(dir.clone()),
-            relay_port: Some(free_port()),
-            overlay_port: Some(free_port()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
             overlay_root: Some(dir.clone()),
             test_control_port: Some(control_port),
         })
@@ -254,8 +257,8 @@ mod tests {
         let control_port = free_port();
         let handle = runtime::start(CoreConfig {
             profile: Some(dir.clone()),
-            relay_port: Some(free_port()),
-            overlay_port: Some(free_port()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
             overlay_root: Some(dir.clone()),
             test_control_port: Some(control_port),
         })

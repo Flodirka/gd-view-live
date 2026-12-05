@@ -1165,7 +1165,6 @@ mod tests {
     };
     use crate::relay::RelayConfig;
     use crate::settings::temp_profile;
-    use std::net::TcpListener;
     use std::time::Duration;
 
     /// Records each send; a source of this adapter starts with a `send.max_length`.
@@ -1250,14 +1249,6 @@ mod tests {
         Arc::new(registry)
     }
 
-    fn free_port() -> u16 {
-        TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
     /// A running hub on a fresh profile with `values` stored first.
     struct TestHub {
         hub: HubHandle,
@@ -1283,7 +1274,7 @@ mod tests {
         let (relay_events, _) = broadcast::channel(8);
         let relay = crate::relay::start(
             &RelayConfig {
-                port: free_port(),
+                port: 0,
                 ..Default::default()
             },
             relay_events,
