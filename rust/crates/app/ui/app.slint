@@ -104,7 +104,10 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                 }
 
+                // As 0.2.7 `justify-content: space-between`: the group keeps its
+                // own width and stands at the end; the spacer takes the rest.
                 HorizontalLayout {
+                    horizontal-stretch: 0;
                     spacing: Tokens.dock-right-gap;
                     alignment: center;
                     VerticalLayout {
