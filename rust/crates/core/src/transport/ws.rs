@@ -16,7 +16,7 @@ pub async fn open(url: &str, headers: &[(&str, &str)]) -> Result<WsStream, CoreE
     if !matches!(parsed.scheme(), "ws" | "wss") {
         return Err(CoreError::new(CoreErrorCode::InvalidAddress));
     }
-    let (host, port, tls) = endpoint(&parsed)?;
+    let (host, _, _) = endpoint(&parsed)?;
     let mut request = url
         .into_client_request()
         .map_err(|_| CoreError::new(CoreErrorCode::InvalidAddress))?;
@@ -27,7 +27,7 @@ pub async fn open(url: &str, headers: &[(&str, &str)]) -> Result<WsStream, CoreE
             .map_err(|_| CoreError::new(CoreErrorCode::InvalidAddress))?;
         request.headers_mut().insert(name, value);
     }
-    let stream = connect(&host, port, tls).await?;
+    let stream = connect(&parsed).await?;
     let handshake = tokio_tungstenite::client_async(request, stream);
     let (socket, _) = tokio::time::timeout(super::connect::CONNECT_TIMEOUT, handshake)
         .await

@@ -115,12 +115,12 @@ impl HttpResponse {
 pub async fn request(request: HttpRequest) -> Result<HttpResponse, CoreError> {
     let url =
         url::Url::parse(&request.url).map_err(|_| CoreError::new(CoreErrorCode::InvalidAddress))?;
-    let (host, port, tls) = endpoint(&url)?;
+    let (host, _, _) = endpoint(&url)?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(CoreError::new(CoreErrorCode::InvalidAddress));
     }
     let exchange = async {
-        let stream = connect(&host, port, tls).await?;
+        let stream = connect(&url).await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|_| super::connect::connect_failed(&host))?;

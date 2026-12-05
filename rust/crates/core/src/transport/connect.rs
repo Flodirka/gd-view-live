@@ -40,8 +40,14 @@ pub(crate) fn connect_failed(host: &str) -> CoreError {
     )
 }
 
-/// Open a stream to `host:port`, with TLS when `tls` is set.
-pub async fn connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Io>, CoreError> {
+/// Open a stream to the host of an `http`, `https`, `ws` or `wss` address,
+/// with TLS for `https` and `wss`. Every client of the kit connects here, so
+/// the upstream guard checks every address in this one place: a blocked host
+/// answers `upstream_blocked` and no socket opens.
+pub async fn connect(url: &url::Url) -> Result<Box<dyn Io>, CoreError> {
+    crate::guard::check_request(url)?;
+    let (host, port, tls) = endpoint(url)?;
+    let host = host.as_str();
     let open = async {
         let tcp = TcpStream::connect((host, port))
             .await
@@ -113,7 +119,33 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let error = connect("127.0.0.1", port, false).await.err().unwrap();
+        let url = url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let error = connect(&url).await.err().unwrap();
         assert_eq!(error.code, CoreErrorCode::ConnectFailed);
+    }
+
+    /// The guard answers before any socket opens: a listener on the port
+    /// the address names would see a connection otherwise.
+    #[tokio::test]
+    async fn a_blocked_host_answers_the_guard_code_and_opens_no_socket() {
+        for address in [
+            "https://io.socialstream.ninja/api",
+            "wss://wss.vdo.ninja:443/",
+        ] {
+            let url = url::Url::parse(address).unwrap();
+            let error = connect(&url).await.err().unwrap();
+            assert_eq!(error.code, CoreErrorCode::UpstreamBlocked, "{address}");
+        }
+        let error = crate::transport::http::request(crate::transport::HttpRequest::get(
+            "https://socialstream.ninja/",
+        ))
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::UpstreamBlocked);
+        let error = crate::transport::ws::open("wss://vdo.ninja/", &[])
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, CoreErrorCode::UpstreamBlocked);
     }
 }
