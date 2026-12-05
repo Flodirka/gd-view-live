@@ -925,7 +925,7 @@ render=function(){renderBase();try{require('electron').ipcRenderer.send('gdv:tit
 // OBS: listens for stream state only; it never starts or stops OBS output. A lost connection is not a stream end.
 const obs={client:null,state:'off',timer:null,userClosed:false,scenes:[],scene:''};
 function obsLibrary(){return new Promise((resolve,reject)=>{if(window.OBSWebSocket)return resolve(window.OBSWebSocket);const el=document.createElement('script');el.src=SSAPP_APP_CORE_BASE+'/thirdparty/obs-websocket.min.js';el.onload=()=>window.OBSWebSocket?resolve(window.OBSWebSocket):reject(new Error('OBS client did not load.'));el.onerror=()=>reject(new Error('OBS client did not load.'));document.head.append(el);});}
-function obsSetState(state){obs.state=state;if(s.view==='setup')render();if($('#modal').open&&$('#obs-form'))obsModal();}
+function obsSetState(state){obs.state=state;if(s.view==='setup')render();else obsDockMark();if($('#modal').open&&$('#obs-form'))obsModal();}
 function obsStreamState(active,fromEvent){
 	if(!!s.obsLive===active){render();return;}
 	s.obsLive=active;
@@ -941,12 +941,21 @@ async function obsConnect(typedPassword){
 	try{
 		const Lib=await obsLibrary();
 		const password=typedPassword||await require('electron').ipcRenderer.invoke('gdv:obs-secret:get')||undefined;
-		const client=new Lib();obs.client=client;
-		client.on('StreamStateChanged',e=>{if(e.outputState==='OBS_WEBSOCKET_OUTPUT_STARTED')obsStreamState(true,true);else if(e.outputState==='OBS_WEBSOCKET_OUTPUT_STOPPED')obsStreamState(false,true);});
-		client.on('CurrentProgramSceneChanged',e=>{if(obs.client!==client)return;obs.scene=e.sceneName||obs.scene;if(settingTopic==='OBS actions')render();});
-		for(const event of ['SceneCreated','SceneRemoved','SceneNameChanged','SceneListChanged'])client.on(event,()=>{if(obs.client===client)obsLoadScenes();});
+		// OBS on this PC always answers on 127.0.0.1. A saved address of a network adapter
+		// (OBS "Show connect info") stops working when that adapter is gone, so 127.0.0.1 is tried next.
+		const hosts=[s.obsHost,...(/^(127\.|localhost$|\[?::1\]?$)/i.test(s.obsHost)?[]:['127.0.0.1'])];
+		let client=null,failure=null;
+		for(const host of hosts){
+			const c=new Lib();obs.client=c;
+			c.on('StreamStateChanged',e=>{if(e.outputState==='OBS_WEBSOCKET_OUTPUT_STARTED')obsStreamState(true,true);else if(e.outputState==='OBS_WEBSOCKET_OUTPUT_STOPPED')obsStreamState(false,true);});
+			c.on('CurrentProgramSceneChanged',e=>{if(obs.client!==c)return;obs.scene=e.sceneName||obs.scene;if(settingTopic==='OBS actions')render();});
+			for(const event of ['SceneCreated','SceneRemoved','SceneNameChanged','SceneListChanged'])c.on(event,()=>{if(obs.client===c)obsLoadScenes();});
+			try{await c.connect(`ws://${host}:${s.obsPort}`,password,{eventSubscriptions:(Lib.EventSubscription&&((Lib.EventSubscription.Outputs||64)|(Lib.EventSubscription.Scenes||4)))||68});client=c;break;}
+			catch(e){failure=e;if((e&&e.code===4009)||obs.userClosed||obs.client!==c)break;}
+		}
+		if(!client)throw failure;
+		// Registered after the connection opens: a failed attempt is handled by the catch below, not here.
 		client.on('ConnectionClosed',err=>{if(obs.client!==client)return;obs.client=null;if(obs.userClosed)return;const auth=err&&err.code===4009;obsSetState(auth?'auth':'lost');if(!auth)obs.timer=setTimeout(()=>obsConnect(),5000);});
-		await client.connect(`ws://${s.obsHost}:${s.obsPort}`,password,{eventSubscriptions:(Lib.EventSubscription&&((Lib.EventSubscription.Outputs||64)|(Lib.EventSubscription.Scenes||4)))||68});
 		obsSetState('connected');
 		const st=await client.call('GetStreamStatus');
 		obsStreamState(!!st.outputActive,false);
@@ -958,6 +967,14 @@ async function obsConnect(typedPassword){
 	}
 }
 function obsLabel(){return obs.state==='connected'?(s.obsLive?['Streaming','good']:['Connected · not streaming','']):obs.state==='connecting'?['Connecting','warn']:obs.state==='auth'?['Wrong password','error']:obs.state==='lost'?['OBS not reachable · retrying','warn']:['Not connected',''];}
+// With auto start on, the dock shows when OBS cannot be reached, so a missed stream start is visible on every view.
+function obsDockMark(){
+	document.querySelector('.dock .obs-mark')?.remove();
+	const group=$('.dock .v11-session');
+	if(!group||!s.auto||!s.obsConfigured||!['lost','auth'].includes(obs.state))return;
+	group.insertAdjacentHTML('beforebegin',`<button class="button ghost obs-mark" data-action="v11:obs" title="${esc(_t('obs.connect_obs'))}">${stateHTML(...obsLabel())}</button>`);
+}
+const renderObsMark=render;render=function(){renderObsMark();obsDockMark();};
 obsModal=function(){modal(_t('obs.connect_obs'),`<p class="help">${_t('obs.in_obs_open_tools_websocket_server')}</p><div class="row between">${stateHTML(...obsLabel())}</div><div id="obs-form" class="stack"><div class="field-grid"><label class="field">${_t('obs.host')}<input name="host" value="${esc(s.obsHost)}" required></label><label class="field">${_t('obs.port')}<input name="port" type="number" min="1" max="65535" value="${esc(s.obsPort)}" required></label></div><label class="field">${_t('obs.password')}<input type="password" name="password" placeholder="${s.obsConfigured?_t('obs.leave_empty_to_keep_the_saved'):_t('obs.obs_websocket_password')}" autocomplete="off"><small>${_t('obs.stored_encrypted_by_your_operating_system')}</small></label></div>`,`${s.obsConfigured?btn(_t('obs.disconnect'),'obs-disconnect','','ghost'):''}<span class="grow"></span>${btn(s.obsConfigured?_t('obs.reconnect'):_t('obs.connect'),'obs-save','','primary')}`);};
 saveObs=async function(){
 	const d=readFields($('#obs-form'));const host=String(d.get('host')||'').trim(),port=Number(d.get('port')),password=String(d.get('password')||'');
