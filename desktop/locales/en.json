@@ -47,6 +47,7 @@
  "shell.settings": "Settings",
  "shell.screen_pending": "Not ready yet",
  "shell.screen_pending_text": "This screen moves to the new window in a later version.",
+ "shell.test_screen_messages": "Messages: {count}",
  "shell.workspace": "Workspace",
  "shell.reply": "Reply",
  "shell.feature_on_overlay": "Feature on overlay",

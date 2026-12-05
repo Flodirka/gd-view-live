@@ -679,6 +679,36 @@
           "additionalProperties": false,
           "required": [
             "event",
+            "source_id",
+            "payload"
+          ],
+          "properties": {
+            "event": {
+              "const": "message"
+            },
+            "source_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/source_id"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The source that captured the message; null for a message the hub made itself (host or bot echo)."
+            },
+            "payload": {
+              "type": "object",
+              "description": "The message as the hub publishes it on the dock channel (out 4): message.schema.json."
+            }
+          },
+          "description": "The hub published a message on the dock channel."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
             "adapter_id",
             "mode",
             "signed_in"

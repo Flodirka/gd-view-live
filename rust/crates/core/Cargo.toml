@@ -14,7 +14,9 @@ path = "src/bin/gdv-core.rs"
 
 [features]
 default = []
-test-control = []
+test-control = ["testkit"]
+# The test implementations of the core contracts, for tests of other crates.
+testkit = []
 
 [dependencies]
 serde = { workspace = true }

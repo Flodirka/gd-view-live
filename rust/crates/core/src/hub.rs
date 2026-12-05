@@ -647,6 +647,10 @@ impl HubRuntime {
             source_tid: tid,
         };
         let _ = self.relay.publish(message.payload.to_string());
+        let _ = self.core_events.send(CoreEvent::Message {
+            source_id: tid,
+            payload: message.payload.clone(),
+        });
         let _ = self.events.send(HubEvent::Published {
             message: message.clone(),
         });

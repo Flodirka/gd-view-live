@@ -18,10 +18,14 @@ gdv-core = { path = "../core" }
 serde_json = { workspace = true }
 log = { workspace = true }
 # Blocks on the core for settings at start and at exit.
-tokio = { version = "1.54.1", features = ["rt"] }
+tokio = { version = "1.54.1", features = ["rt", "sync"] }
 # The window: winit backend, software renderer, winit access for the frameless
 # window (drag, monitor list).
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+
+[dev-dependencies]
+# The test adapter, for the test that sends a message to the test screen.
+gdv-core = { path = "../core", features = ["testkit"] }
 
 [build-dependencies]
 serde_json = "1"

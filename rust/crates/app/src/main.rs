@@ -3,12 +3,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use gdv_app::locale::Locale;
-use gdv_app::shell::{place_from_name, place_name, Shell, TestScreen, PLACES};
-use gdv_app::{AppWindow, Place, Strings, Theme};
+use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
+use gdv_app::{AppWindow, Place, PlaceView, Strings, Theme};
 use gdv_core::{settings, start, CoreConfig, CoreHandle};
 use serde_json::{json, Value};
 use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::ComponentHandle;
+use std::sync::Arc;
 
 /// The 0.2.7 first-start size, in logical units.
 const DEFAULT_SIZE: (f64, f64) = (1280.0, 800.0);
@@ -35,14 +36,24 @@ fn main() {
             .unwrap_or(Value::Null)
     };
     let saved = read("app_window");
-    let locale = Locale::new(read("app_language").as_str().unwrap_or("en"));
+    let locale = Arc::new(Locale::new(read("app_language").as_str().unwrap_or("en")));
     let dark = read("app_theme").as_str() != Some("light");
 
     let window = AppWindow::new().expect("window");
     window.global::<Theme>().set_dark(dark);
     set_strings(&window, &locale);
 
-    let mut shell = Shell::default();
+    // A published view reaches the window on its event loop; the window shows
+    // it when its place is the current one.
+    let weak = window.as_weak();
+    let mut shell = Shell::new(core.clone(), Arc::clone(&locale), move |place, view| {
+        let view = view.clone();
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            if window.get_place() == place {
+                window.set_view(place_view(&view));
+            }
+        });
+    });
     for place in PLACES {
         shell
             .register(place, Box::new(TestScreen::for_place(place)))
@@ -53,12 +64,12 @@ fn main() {
         .and_then(Value::as_str)
         .and_then(place_from_name)
         .unwrap_or(Place::Stream);
-    show_place(&window, &shell, &locale, place);
+    show_place(&window, &shell, place);
 
     let weak = window.as_weak();
     window.on_place_selected(move |place| {
         if let Some(window) = weak.upgrade() {
-            show_place(&window, &shell, &locale, place);
+            show_place(&window, &shell, place);
         }
     });
     window.on_session_clicked(|| log::info!("code=session_clicked"));
@@ -98,10 +109,18 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_settings(locale.t("shell.settings").into());
 }
 
-fn show_place(window: &AppWindow, shell: &Shell, locale: &Locale, place: Place) {
+fn show_place(window: &AppWindow, shell: &Shell, place: Place) {
     window.set_place(place);
-    if let Some(view) = shell.view(place, locale) {
-        window.set_view(view);
+    if let Some(view) = shell.view(place) {
+        window.set_view(place_view(&view));
+    }
+}
+
+fn place_view(view: &ScreenView) -> PlaceView {
+    PlaceView {
+        icon: view.icon,
+        title: view.title.as_str().into(),
+        text: view.text.as_str().into(),
     }
 }
 

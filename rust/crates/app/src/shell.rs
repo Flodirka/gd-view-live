@@ -1,10 +1,15 @@
 //! The window's places and the screens that fill them.
 //!
-//! A screen registers into one place. The shell asks the screen of the current
-//! place what to show; it holds no screen logic itself.
+//! A screen registers into one place and gets a [`ScreenContext`]: the
+//! `CoreHandle`, the locale and the one path to publish its view. The shell
+//! keeps the last view of each place and tells the window when one changes;
+//! it holds no screen logic itself.
 
 use crate::locale::Locale;
-use crate::{IconName, Place, PlaceView};
+use crate::{IconName, Place};
+use gdv_core::{CoreEvent, CoreHandle};
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast::error::RecvError;
 
 /// Every place, in dock order. Settings opens from its button, not from a tab.
 pub const PLACES: [Place; 5] = [
@@ -30,16 +35,62 @@ pub fn place_from_name(name: &str) -> Option<Place> {
     PLACES.into_iter().find(|place| place_name(*place) == name)
 }
 
-/// What a screen shows when it has nothing to show: an icon and two locale keys.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EmptyState {
+/// What a place shows: an icon, a title and a text in the interface language.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenView {
     pub icon: IconName,
-    pub title_key: &'static str,
-    pub text_key: &'static str,
+    pub title: String,
+    pub text: String,
+}
+
+/// Called with the place and its new view each time a screen publishes.
+type ViewListener = Arc<dyn Fn(Place, &ScreenView) + Send + Sync>;
+
+/// The last view of each place.
+#[derive(Clone)]
+struct Board {
+    views: Arc<Mutex<Vec<(Place, ScreenView)>>>,
+    listener: ViewListener,
+}
+
+impl Board {
+    fn publish(&self, place: Place, view: ScreenView) {
+        {
+            let mut views = self.views.lock().expect("view lock poisoned");
+            match views.iter_mut().find(|(taken, _)| *taken == place) {
+                Some((_, current)) => *current = view.clone(),
+                None => views.push((place, view.clone())),
+            }
+        }
+        (self.listener)(place, &view);
+    }
+}
+
+/// What a screen gets at registration. A screen reads and calls the core only
+/// through `core`, and shows itself only through [`ScreenContext::publish`].
+#[derive(Clone)]
+pub struct ScreenContext {
+    pub core: CoreHandle,
+    pub locale: Arc<Locale>,
+    place: Place,
+    board: Board,
+}
+
+impl ScreenContext {
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Show a view in the screen's place. Any thread may call it.
+    pub fn publish(&self, view: ScreenView) {
+        self.board.publish(self.place, view);
+    }
 }
 
 pub trait Screen {
-    fn empty_state(&self) -> EmptyState;
+    /// Called once, when the screen takes its place. The screen keeps the
+    /// context and publishes its first view before it returns.
+    fn attach(self: Box<Self>, context: ScreenContext);
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,34 +99,58 @@ pub enum ShellError {
     PlaceTaken(Place),
 }
 
-#[derive(Default)]
 pub struct Shell {
-    screens: Vec<(Place, Box<dyn Screen>)>,
+    core: CoreHandle,
+    locale: Arc<Locale>,
+    taken: Vec<Place>,
+    board: Board,
 }
 
 impl Shell {
+    /// `on_view` hears every view a screen publishes, from any thread.
+    pub fn new(
+        core: CoreHandle,
+        locale: Arc<Locale>,
+        on_view: impl Fn(Place, &ScreenView) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            core,
+            locale,
+            taken: Vec::new(),
+            board: Board {
+                views: Arc::default(),
+                listener: Arc::new(on_view),
+            },
+        }
+    }
+
     pub fn register(&mut self, place: Place, screen: Box<dyn Screen>) -> Result<(), ShellError> {
-        if self.screens.iter().any(|(taken, _)| *taken == place) {
+        if self.taken.contains(&place) {
             return Err(ShellError::PlaceTaken(place));
         }
-        self.screens.push((place, screen));
+        self.taken.push(place);
+        screen.attach(ScreenContext {
+            core: self.core.clone(),
+            locale: Arc::clone(&self.locale),
+            place,
+            board: self.board.clone(),
+        });
         Ok(())
     }
 
-    /// The view of a place, or `None` when no screen fills it.
-    pub fn view(&self, place: Place, locale: &Locale) -> Option<PlaceView> {
-        let (_, screen) = self.screens.iter().find(|(taken, _)| *taken == place)?;
-        let empty = screen.empty_state();
-        Some(PlaceView {
-            icon: empty.icon,
-            title: locale.t(empty.title_key).into(),
-            text: locale.t(empty.text_key).into(),
-        })
+    /// The last view of a place, or `None` when no screen fills it.
+    pub fn view(&self, place: Place) -> Option<ScreenView> {
+        let views = self.board.views.lock().expect("view lock poisoned");
+        views
+            .iter()
+            .find(|(taken, _)| *taken == place)
+            .map(|(_, view)| view.clone())
     }
 }
 
-/// Fills a place until its screen moves to the new window. It shows only its
-/// empty state.
+/// Fills a place until its screen moves to the new window. It shows its empty
+/// state until the core publishes a message, then the count of messages and
+/// the text of the last one.
 pub struct TestScreen {
     icon: IconName,
 }
@@ -98,11 +173,45 @@ impl TestScreen {
 }
 
 impl Screen for TestScreen {
-    fn empty_state(&self) -> EmptyState {
-        EmptyState {
-            icon: self.icon,
-            title_key: "shell.screen_pending",
-            text_key: "shell.screen_pending_text",
+    fn attach(self: Box<Self>, context: ScreenContext) {
+        let icon = self.icon;
+        // Subscribe before the first view, so no message falls between them.
+        let mut events = context.core.subscribe();
+        context.publish(ScreenView {
+            icon,
+            title: context.locale.t("shell.screen_pending"),
+            text: context.locale.t("shell.screen_pending_text"),
+        });
+        let spawned = std::thread::Builder::new()
+            .name("gdv-test-screen".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut count: u64 = 0;
+                loop {
+                    match events.blocking_recv() {
+                        Ok(CoreEvent::Message { payload, .. }) => {
+                            count += 1;
+                            let text = payload
+                                .get("chatmessage")
+                                .and_then(|text| text.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            context.publish(ScreenView {
+                                icon,
+                                title: context
+                                    .locale
+                                    .t("shell.test_screen_messages")
+                                    .replace("{count}", &count.to_string()),
+                                text,
+                            });
+                        }
+                        Ok(CoreEvent::Shutdown) | Err(RecvError::Closed) => break,
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            log::error!("code=screen_start data={error}");
         }
     }
 }
@@ -110,17 +219,31 @@ impl Screen for TestScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gdv_core::runtime::start_with_adapters;
+    use gdv_core::testkit::TestAdapter;
+    use gdv_core::{settings, CoreConfig, SourceInput, SourceMode};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn idle_core() -> CoreHandle {
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        CoreHandle::new(events).0
+    }
 
     #[test]
     fn the_test_screen_fills_every_place_once() {
-        let locale = Locale::new("en");
-        let mut shell = Shell::default();
+        let locale = Arc::new(Locale::new("en"));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let mut shell = Shell::new(idle_core(), Arc::clone(&locale), {
+            let heard = Arc::clone(&heard);
+            move |place, _: &ScreenView| heard.lock().unwrap().push(place)
+        });
         for place in PLACES {
-            assert!(shell.view(place, &locale).is_none());
+            assert!(shell.view(place).is_none());
             shell
                 .register(place, Box::new(TestScreen::for_place(place)))
                 .expect("free place");
-            let view = shell.view(place, &locale).expect("filled place");
+            let view = shell.view(place).expect("filled place");
             assert_eq!(view.title, locale.t("shell.screen_pending"));
             assert_ne!(view.title, "shell.screen_pending", "key missing in en.json");
             assert_ne!(
@@ -128,10 +251,81 @@ mod tests {
                 "key missing in en.json"
             );
         }
+        assert_eq!(*heard.lock().unwrap(), PLACES.to_vec());
         assert_eq!(
             shell.register(Place::Setup, Box::new(TestScreen::new(IconName::Plug))),
             Err(ShellError::PlaceTaken(Place::Setup))
         );
+    }
+
+    /// A test-adapter source pushes a message through the hub; the test
+    /// screen hears it on the core events and shows it.
+    #[test]
+    fn a_test_adapter_message_reaches_the_test_screen() {
+        let dir = settings::temp_profile("app-test-screen");
+        let _ = std::fs::remove_dir_all(&dir);
+        let adapter = Arc::new(TestAdapter::default());
+        let core = start_with_adapters(
+            CoreConfig {
+                profile: Some(dir.clone()),
+                relay_port: Some(0),
+                overlay_port: Some(0),
+                overlay_root: Some(dir.clone()),
+                test_control_port: None,
+            },
+            vec![adapter.clone()],
+        )
+        .expect("core starts");
+        let locale = Arc::new(Locale::new("en"));
+        let mut shell = Shell::new(core.clone(), Arc::clone(&locale), |_, _: &ScreenView| {});
+        shell
+            .register(
+                Place::Stream,
+                Box::new(TestScreen::for_place(Place::Stream)),
+            )
+            .expect("free place");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime
+            .block_on(core.source_start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("test_channel".into()),
+            ))
+            .expect("source starts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let shown = |view: &ScreenView| view.text == "hello from the test adapter";
+        let mut captured = false;
+        loop {
+            if shell.view(Place::Stream).is_some_and(|view| shown(&view)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the message never reached the screen"
+            );
+            // The sink exists once the engine has started.
+            if !captured {
+                captured = adapter
+                    .capture(json!({
+                        "type": "test",
+                        "chatname": "viewer_one",
+                        "chatmessage": "hello from the test adapter",
+                    }))
+                    .is_ok();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let view = shell.view(Place::Stream).unwrap();
+        assert_eq!(view.title, "Messages: 1");
+        assert_eq!(view.icon, IconName::Radio);
+        // The other places keep no screen.
+        assert!(shell.view(Place::Setup).is_none());
+
+        let _ = runtime.block_on(core.shutdown());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

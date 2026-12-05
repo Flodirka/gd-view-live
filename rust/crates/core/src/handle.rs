@@ -77,6 +77,13 @@ pub enum CoreEvent {
     },
     /// The set of running sources changed. A screen reloads `source_list`.
     SourcesChanged,
+    /// The hub published a message on the dock channel (out 4). The payload
+    /// is the dock payload; `source_id` is `None` for a message the hub made
+    /// itself (host or bot echo).
+    Message {
+        source_id: Option<u64>,
+        payload: Value,
+    },
     /// A mode of an adapter signed in or out.
     SigninChanged {
         adapter_id: String,
@@ -246,6 +253,7 @@ pub const COMMAND_CATALOG: &[&str] = &[
 /// Every event name in the catalog, in the form a screen matches on. Sorted,
 /// no duplicates.
 pub const EVENT_CATALOG: &[&str] = &[
+    "message",
     "overlay_error",
     "overlay_status",
     "relay_error",
@@ -525,6 +533,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::SettingsChanged { .. } => "settings_changed",
         CoreEvent::SourceState { .. } => "source_state",
         CoreEvent::SourcesChanged => "sources_changed",
+        CoreEvent::Message { .. } => "message",
         CoreEvent::SigninChanged { .. } => "signin_changed",
         CoreEvent::TestControlReady { .. } => "test_control_ready",
         CoreEvent::Shutdown => "shutdown",
@@ -681,6 +690,10 @@ mod tests {
                 },
             },
             "sources_changed" => CoreEvent::SourcesChanged,
+            "message" => CoreEvent::Message {
+                source_id: Some(1),
+                payload: serde_json::json!({ "chatmessage": "hello", "out": 4 }),
+            },
             "signin_changed" => CoreEvent::SigninChanged {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,

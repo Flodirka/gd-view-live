@@ -26,7 +26,7 @@ pub mod sanitize;
 pub mod settings;
 pub mod transport;
 
-#[cfg(any(test, feature = "test-control"))]
+#[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
 #[cfg(feature = "test-control")]
