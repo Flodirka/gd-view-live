@@ -238,6 +238,7 @@ impl Screen for TestScreen {
                 };
                 let mut state = TestScreenState::default();
                 state.resync(&context.core, &runtime);
+                context.publish(state.view(icon, &context.locale));
                 loop {
                     match events.blocking_recv() {
                         Ok(CoreEvent::Message { payload, .. }) => {
@@ -474,6 +475,38 @@ mod tests {
             info: source(1, SourceState::Connecting),
         });
         wait_for(&locale.t("shell.screen_pending"));
+    }
+
+    /// A source is already connected when the screen starts: the first read
+    /// of the source list shows it without waiting for a core event.
+    #[test]
+    fn the_test_screen_shows_a_source_connected_before_it_started() {
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let (core, mut commands) = CoreHandle::new(events);
+        let locale = Arc::new(Locale::new("en"));
+        let mut shell = Shell::new(core.clone(), Arc::clone(&locale), |_, _: &ScreenView| {});
+        shell
+            .register(
+                Place::Stream,
+                Box::new(TestScreen::for_place(Place::Stream)),
+            )
+            .expect("free place");
+        match commands.blocking_recv() {
+            Some(gdv_core::CoreCommand::Sources { reply }) => {
+                let _ = reply.send(Ok(vec![source(1, SourceState::Connected)]));
+            }
+            _ => panic!("the screen reads source_list"),
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.view(Place::Stream).map(|view| view.title).as_deref()
+            != Some("Sources connected: 1. Messages: 0")
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the screen never showed the source"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
