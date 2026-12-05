@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gd-view-live/contract/schema/core-handle.schema.json",
   "title": "CoreHandle catalog",
-  "description": "Every command and event of CoreHandle (rust/crates/core/src/handle.rs, COMMAND_CATALOG and EVENT_CATALOG): the only surface between the window, the adapters and the Rust core. A command is a call with its arguments; an event is what a listener receives. Names are stable and dotted. Errors answer a CoreErrorCode string with optional data, never a sentence. `settings.reset` exists only with --features test-control and is not listed. A test in handle.rs keeps the names here equal to the catalogs.",
+  "description": "Every command and event of CoreHandle (rust/crates/core/src/handle.rs, COMMAND_CATALOG and EVENT_CATALOG): the only surface between the window, the adapters and the Rust core. A command is a call with its arguments; an event is what a listener receives. Names are stable and dotted. Errors answer a CoreErrorCode string with optional data, never a sentence. `settings_reset` exists only with --features test-control and is not listed. A test in handle.rs keeps the names here equal to the catalogs.",
   "oneOf": [
     {
       "$ref": "#/$defs/command"
@@ -22,7 +22,7 @@
           ],
           "properties": {
             "command": {
-              "const": "relay.status"
+              "const": "relay_status"
             }
           },
           "description": "Relay state. Answer: relay_status."
@@ -35,7 +35,7 @@
           ],
           "properties": {
             "command": {
-              "const": "overlay.status"
+              "const": "overlay_status"
             }
           },
           "description": "Overlay file server state. Answer: overlay_status."
@@ -48,7 +48,7 @@
           ],
           "properties": {
             "command": {
-              "const": "overlay.start"
+              "const": "overlay_start"
             }
           },
           "description": "Start the overlay file server. Answer: overlay_status."
@@ -61,7 +61,7 @@
           ],
           "properties": {
             "command": {
-              "const": "overlay.rotate_token"
+              "const": "overlay_rotate_token"
             }
           },
           "description": "Replace the overlay access token. Answer: overlay_status."
@@ -75,7 +75,7 @@
           ],
           "properties": {
             "command": {
-              "const": "hub.frame"
+              "const": "hub_frame"
             },
             "args": {
               "type": "object",
@@ -100,7 +100,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.list"
+              "const": "source_list"
             }
           },
           "description": "Every running source. Answer: array of source_info."
@@ -114,7 +114,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.state"
+              "const": "source_state"
             },
             "args": {
               "type": "object",
@@ -129,7 +129,7 @@
               }
             }
           },
-          "description": "One running source. Answer: source_state; error `source.missing`."
+          "description": "One running source. Answer: source_state; error `source_missing`."
         },
         {
           "type": "object",
@@ -140,7 +140,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.start"
+              "const": "source_start"
             },
             "args": {
               "type": "object",
@@ -164,7 +164,7 @@
               }
             }
           },
-          "description": "Start a source of a registered adapter on the mode's preferred engine. Answer: source_id; errors `adapter.missing`, `engine.not_declared`."
+          "description": "Start a source of a registered adapter on the mode's preferred engine. Answer: source_id; errors `adapter_missing`, `engine_not_declared`."
         },
         {
           "type": "object",
@@ -175,7 +175,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.stop"
+              "const": "source_stop"
             },
             "args": {
               "type": "object",
@@ -201,7 +201,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.add"
+              "const": "source_add"
             },
             "args": {
               "type": "object",
@@ -236,7 +236,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.edit"
+              "const": "source_edit"
             },
             "args": {
               "type": "object",
@@ -270,7 +270,7 @@
           ],
           "properties": {
             "command": {
-              "const": "source.remove"
+              "const": "source_remove"
             },
             "args": {
               "type": "object",
@@ -330,7 +330,7 @@
           ],
           "properties": {
             "command": {
-              "const": "signin.start"
+              "const": "signin_start"
             },
             "args": {
               "type": "object",
@@ -361,7 +361,7 @@
           ],
           "properties": {
             "command": {
-              "const": "signin.cancel"
+              "const": "signin_cancel"
             },
             "args": {
               "type": "object",
@@ -422,7 +422,7 @@
           ],
           "properties": {
             "command": {
-              "const": "accounts.list"
+              "const": "accounts_list"
             }
           },
           "description": "Signed-in accounts of every adapter. No token or cookie value. Answer: array of account; `not_implemented` with {\"part\":\"credentials\"} until the credential store lands."
@@ -436,7 +436,7 @@
           ],
           "properties": {
             "command": {
-              "const": "settings.get"
+              "const": "settings_get"
             },
             "args": {
               "type": "object",
@@ -462,7 +462,7 @@
           ],
           "properties": {
             "command": {
-              "const": "settings.set"
+              "const": "settings_set"
             },
             "args": {
               "type": "object",
@@ -490,7 +490,7 @@
           ],
           "properties": {
             "command": {
-              "const": "log.tail"
+              "const": "log_tail"
             },
             "args": {
               "type": "object",
@@ -534,7 +534,7 @@
           ],
           "properties": {
             "event": {
-              "const": "relay.status"
+              "const": "relay_status"
             },
             "status": {
               "$ref": "#/$defs/relay_status"
@@ -552,10 +552,10 @@
           ],
           "properties": {
             "event": {
-              "const": "relay.error"
+              "const": "relay_error"
             },
             "code": {
-              "type": "string"
+              "$ref": "#/$defs/error_code"
             },
             "port": {
               "type": "integer"
@@ -572,7 +572,7 @@
           ],
           "properties": {
             "event": {
-              "const": "overlay.status"
+              "const": "overlay_status"
             },
             "status": {
               "$ref": "#/$defs/overlay_status"
@@ -590,10 +590,10 @@
           ],
           "properties": {
             "event": {
-              "const": "overlay.error"
+              "const": "overlay_error"
             },
             "code": {
-              "type": "string"
+              "$ref": "#/$defs/error_code"
             },
             "port": {
               "type": "integer"
@@ -610,7 +610,7 @@
           ],
           "properties": {
             "event": {
-              "const": "settings.changed"
+              "const": "settings_changed"
             },
             "key": {
               "type": "string"
@@ -627,7 +627,7 @@
           ],
           "properties": {
             "event": {
-              "const": "source.state"
+              "const": "source_state"
             },
             "info": {
               "$ref": "#/$defs/source_info"
@@ -643,10 +643,10 @@
           ],
           "properties": {
             "event": {
-              "const": "sources.changed"
+              "const": "sources_changed"
             }
           },
-          "description": "The set of running sources changed; a screen reloads `source.list`."
+          "description": "The set of running sources changed; a screen reloads `source_list`."
         },
         {
           "type": "object",
@@ -659,7 +659,7 @@
           ],
           "properties": {
             "event": {
-              "const": "signin.changed"
+              "const": "signin_changed"
             },
             "adapter_id": {
               "type": "string",
@@ -719,6 +719,27 @@
         "site_protocol"
       ]
     },
+    "error_code": {
+      "description": "Every CoreErrorCode name. A test keeps this list equal to CoreErrorCode::ALL.",
+      "enum": [
+        "port_in_use",
+        "invalid_address",
+        "settings_io",
+        "settings_format",
+        "invalid_setting",
+        "input_not_a_channel",
+        "adapter_missing",
+        "source_missing",
+        "send_not_declared",
+        "engine_not_declared",
+        "upstream_blocked",
+        "not_running",
+        "already_running",
+        "path_refused",
+        "not_implemented",
+        "internal"
+      ]
+    },
     "source_id": {
       "type": "integer",
       "minimum": 0
@@ -761,7 +782,7 @@
           "$ref": "#/$defs/engine"
         },
         "code": {
-          "type": "string"
+          "$ref": "#/$defs/error_code"
         }
       }
     },
@@ -893,7 +914,7 @@
   },
   "examples": [
     {
-      "command": "source.start",
+      "command": "source_start",
       "args": {
         "adapter_id": "test",
         "mode": "website",
@@ -911,10 +932,10 @@
       }
     },
     {
-      "command": "source.list"
+      "command": "source_list"
     },
     {
-      "event": "source.state",
+      "event": "source_state",
       "info": {
         "id": 0,
         "adapter_id": "test",
@@ -929,7 +950,7 @@
       }
     },
     {
-      "event": "sources.changed"
+      "event": "sources_changed"
     }
   ]
 }

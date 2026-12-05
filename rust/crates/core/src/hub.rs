@@ -183,7 +183,7 @@ impl HubHandle {
     }
 
     /// The state of one running source. An unknown id answers
-    /// `source.missing`.
+    /// `source_missing`.
     pub async fn source_state(&self, id: SourceId) -> Result<SourceState, CoreError> {
         let (reply, answer) = oneshot::channel();
         self.command(HubCommand::SourceState { id, reply })?;
@@ -814,7 +814,7 @@ impl HubRuntime {
         }
     }
 
-    /// Send through one source, cut to its `send.maxLength`. The send runs off
+    /// Send through one source, cut to its `send.max_length`. The send runs off
     /// the hub task, so a slow platform never holds ingest.
     fn send_to_source(
         &mut self,
@@ -1164,7 +1164,7 @@ mod tests {
     use std::net::TcpListener;
     use std::time::Duration;
 
-    /// Records each send; a source of this adapter starts with a `send.maxLength`.
+    /// Records each send; a source of this adapter starts with a `send.max_length`.
     struct TestAdapter {
         id: String,
         types: Vec<&'static str>,
@@ -1344,7 +1344,7 @@ mod tests {
         let registry = make_test_registry();
         assert!(registry.can("twitch", SourceMode::Api, "send"));
         assert!(registry.can("youtube", SourceMode::Api, "send"));
-        assert!(!registry.can("twitch", SourceMode::Api, "capture.userId"));
+        assert!(!registry.can("twitch", SourceMode::Api, "capture.user_id"));
         assert!(!registry.can("unknown", SourceMode::Api, "send"));
     }
 

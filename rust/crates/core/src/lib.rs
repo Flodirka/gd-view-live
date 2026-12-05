@@ -4,6 +4,9 @@
 //! It has no colors, icons, display names or interface text. The window and
 //! adapters use `CoreHandle` only: commands go in, typed events come out.
 
+#[macro_use]
+mod names;
+
 pub mod adapter;
 pub mod error;
 pub mod guard;

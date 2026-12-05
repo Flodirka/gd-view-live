@@ -66,7 +66,7 @@ impl Registry {
         Some(adapter.engine_capabilities(mode, engine))
     }
 
-    /// `send.maxLength` for one engine of a mode.
+    /// `send.max_length` for one engine of a mode.
     pub fn max_length_on(&self, id: &str, mode: SourceMode, engine: Engine) -> Option<usize> {
         self.capabilities_on(id, mode, engine)
             .and_then(|capabilities| capabilities.max_length())
@@ -117,14 +117,15 @@ impl Registry {
     }
 }
 
-/// Read one dotted path of the declared capabilities for a specific mode.
+/// Read one capability path for a specific mode: snake-case field names joined
+/// by `.` for nesting (`docs/CONTRACT.md`, Names).
 pub fn declared_for_mode(capabilities: &Capabilities, path: &str) -> bool {
     match path {
         "send" => capabilities.send.is_some(),
-        "send.maxLength" => capabilities.max_length().is_some(),
+        "send.max_length" => capabilities.max_length().is_some(),
         "capture.chat" => capabilities.capture.chat,
         "capture.events" => !capabilities.capture.events.is_empty(),
-        "capture.userId" => !capabilities.capture.user_id.is_empty(),
+        "capture.user_id" => !capabilities.capture.user_id.is_empty(),
         "signin.website" => capabilities.signin.website,
         "signin.api" => capabilities.signin.api,
         _ => false,
@@ -320,15 +321,15 @@ mod tests {
         let mut registry = Registry::new();
         registry.register(Arc::new(TestAdapter::default()));
         // The page engine carries no website user id; the site protocol does.
-        assert!(!registry.can_on("test", SourceMode::Website, Engine::Page, "capture.userId"));
+        assert!(!registry.can_on("test", SourceMode::Website, Engine::Page, "capture.user_id"));
         assert!(registry.can_on(
             "test",
             SourceMode::Website,
             Engine::SiteProtocol,
-            "capture.userId"
+            "capture.user_id"
         ));
         // `can` reads the preferred engine, which is the site protocol here.
-        assert!(registry.can("test", SourceMode::Website, "capture.userId"));
+        assert!(registry.can("test", SourceMode::Website, "capture.user_id"));
         // An engine the mode does not offer declares nothing.
         assert!(!registry.can_on("test", SourceMode::Api, Engine::Page, "send"));
         assert!(registry

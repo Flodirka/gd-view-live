@@ -45,30 +45,20 @@ pub enum SourceMode {
     Api,
 }
 
-/// A transport engine (`docs/PLATFORMS.md`, Website transport, Engines).
-///
-/// The core knows the engine kinds, because each one has a contract of its
-/// own. No engine implementation name appears here: an adapter declares which
-/// kinds it runs and in which order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Engine {
-    /// The platform's API, on the shared HTTP and WebSocket kit.
-    Api,
-    /// A hidden page runs the capture script; send inserts text in the page.
-    Page,
-    /// Rust speaks the website's own chat protocol with the website session.
-    SiteProtocol,
-}
-
-impl Engine {
-    /// Stable engine string for logs, events and the interface.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Api => "api",
-            Self::Page => "page",
-            Self::SiteProtocol => "site_protocol",
-        }
+string_enum! {
+    /// A transport engine (`docs/PLATFORMS.md`, Website transport, Engines).
+    ///
+    /// The core knows the engine kinds, because each one has a contract of its
+    /// own. No engine implementation name appears here: an adapter declares which
+    /// kinds it runs and in which order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub enum Engine {
+        /// The platform's API, on the shared HTTP and WebSocket kit.
+        Api = "api",
+        /// A hidden page runs the capture script; send inserts text in the page.
+        Page = "page",
+        /// Rust speaks the website's own chat protocol with the website session.
+        SiteProtocol = "site_protocol",
     }
 }
 
@@ -125,7 +115,7 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// `send.maxLength`, or no limit when the adapter declares no length.
+    /// `send.max_length`, or no limit when the adapter declares no length.
     pub fn max_length(&self) -> Option<usize> {
         self.send.as_ref().and_then(|send| send.max_length)
     }
@@ -488,7 +478,7 @@ pub trait Adapter: Send + Sync {
 
     /// Start capturing one source on the chosen engine of the mode.
     /// Payloads reach the hub through `sink`. An engine the adapter does not
-    /// declare returns `engine.not_declared`.
+    /// declare returns `engine_not_declared`.
     fn start(
         &self,
         mode: SourceMode,
@@ -609,6 +599,16 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "username": "test_channel" }));
         let back: SourceInput = serde_json::from_value(json).unwrap();
         assert_eq!(back, input);
+    }
+
+    #[test]
+    fn engine_names_are_snake_case_and_round_trip() {
+        for &engine in Engine::ALL {
+            assert!(crate::names::is_snake_case(engine.as_str()));
+            let wire = serde_json::to_value(engine).unwrap();
+            assert_eq!(wire, serde_json::json!(engine.as_str()));
+            assert_eq!(serde_json::from_value::<Engine>(wire).unwrap(), engine);
+        }
     }
 
     #[test]
