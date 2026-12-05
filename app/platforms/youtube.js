@@ -66,10 +66,11 @@
 				return video ? { username: channel, videoId: '', url: channelUrl(channel) } : { username: channel };
 			},
 			// The engine's owner flow opens the system browser and asks the interface to pick a channel.
+			// The sign-in goes to this source; the flow restarts it when it runs.
 			startApi: async function (source) {
 				if (typeof root.startYouTubeOwnerGroupFlow !== 'function') return { ok: false, code: 'unavailable' };
 				try {
-					var record = await root.startYouTubeOwnerGroupFlow(source.target === 'youtubeshorts' ? 'youtubeshorts' : 'youtube');
+					var record = await root.startYouTubeOwnerGroupFlow(source.target === 'youtubeshorts' ? 'youtubeshorts' : 'youtube', null, source.id);
 					return { ok: true, signedIn: !!record, account: record ? (record.channelTitle || record.username || '') : '' };
 				} catch (e) {
 					return { ok: false, code: 'failed' };
