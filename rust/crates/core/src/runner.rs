@@ -1055,7 +1055,7 @@ mod tests {
             ),
         ];
         for (name, before, replay) in cases {
-            let (mut bench, id) = switched_bench(name, before);
+            let (mut bench, _) = switched_bench(name, before.clone());
             bench
                 .adapter
                 .capture_on(Engine::Page, replay.clone())
@@ -1066,6 +1066,8 @@ mod tests {
                 .capture_on(Engine::Page, replay.clone())
                 .unwrap();
             assert_eq!(bench.drain(), vec!["gift"], "{name}: dropped once");
+            // The old entry is still there; only the window has ended.
+            let (mut bench, id) = switched_bench(&format!("{name}-after"), before);
             bench.runner.sources.get_mut(&id).unwrap().seen.switched_at =
                 Some(Instant::now() - REPLAY_WINDOW - Duration::from_secs(1));
             bench.adapter.capture_on(Engine::Page, replay).unwrap();
