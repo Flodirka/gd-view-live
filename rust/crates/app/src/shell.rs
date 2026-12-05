@@ -7,7 +7,8 @@
 
 use crate::locale::Locale;
 use crate::{IconName, Place};
-use gdv_core::{CoreEvent, CoreHandle};
+use gdv_core::{CoreEvent, CoreHandle, SourceId, SourceState};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -149,8 +150,10 @@ impl Shell {
 }
 
 /// Fills a place until its screen moves to the new window. It shows its empty
-/// state until the core publishes a message, then the count of messages and
-/// the text of the last one.
+/// state until a source connects or the core publishes a message, then the
+/// count of connected sources and messages and the text of the last message.
+/// It follows the resync rule of `docs/CONTRACT.md` B9: it reads the source
+/// list at start and again after each gap in the core events.
 pub struct TestScreen {
     icon: IconName,
 }
@@ -172,10 +175,45 @@ impl TestScreen {
     }
 }
 
+/// What the test screen shows.
+#[derive(Default)]
+struct TestScreenState {
+    connected: HashMap<SourceId, bool>,
+    count: u64,
+    text: String,
+}
+
+impl TestScreenState {
+    fn resync(&mut self, core: &CoreHandle, runtime: &tokio::runtime::Runtime) {
+        match runtime.block_on(core.sources()) {
+            Ok(sources) => {
+                self.connected = sources
+                    .into_iter()
+                    .map(|info| (info.id, info.state == SourceState::Connected))
+                    .collect();
+            }
+            Err(error) => log::error!("code={}", error.code.as_str()),
+        }
+    }
+
+    fn view(&self, icon: IconName, locale: &Locale) -> Option<ScreenView> {
+        let connected = self.connected.values().filter(|on| **on).count();
+        (connected > 0 || self.count > 0).then(|| ScreenView {
+            icon,
+            title: locale
+                .t("shell.test_screen_state")
+                .replace("{sources}", &connected.to_string())
+                .replace("{count}", &self.count.to_string()),
+            text: self.text.clone(),
+        })
+    }
+}
+
 impl Screen for TestScreen {
     fn attach(self: Box<Self>, context: ScreenContext) {
         let icon = self.icon;
-        // Subscribe before the first view, so no message falls between them.
+        // Subscribe before the first view and the first read, so no event
+        // falls between them.
         let mut events = context.core.subscribe();
         context.publish(ScreenView {
             icon,
@@ -186,27 +224,38 @@ impl Screen for TestScreen {
             .name("gdv-test-screen".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let mut count: u64 = 0;
+                let runtime = match tokio::runtime::Builder::new_current_thread().build() {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        log::error!("code=screen_start data={error}");
+                        return;
+                    }
+                };
+                let mut state = TestScreenState::default();
+                state.resync(&context.core, &runtime);
                 loop {
                     match events.blocking_recv() {
                         Ok(CoreEvent::Message { payload, .. }) => {
-                            count += 1;
-                            let text = payload
+                            state.count += 1;
+                            state.text = payload
                                 .get("chatmessage")
                                 .and_then(|text| text.as_str())
                                 .unwrap_or_default()
                                 .to_string();
-                            context.publish(ScreenView {
-                                icon,
-                                title: context
-                                    .locale
-                                    .t("shell.test_screen_messages")
-                                    .replace("{count}", &count.to_string()),
-                                text,
-                            });
+                        }
+                        Ok(CoreEvent::SourceState { info }) => {
+                            state
+                                .connected
+                                .insert(info.id, info.state == SourceState::Connected);
+                        }
+                        Ok(CoreEvent::SourcesChanged) | Err(RecvError::Lagged(_)) => {
+                            state.resync(&context.core, &runtime);
                         }
                         Ok(CoreEvent::Shutdown) | Err(RecvError::Closed) => break,
-                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Ok(_) => continue,
+                    }
+                    if let Some(view) = state.view(icon, &context.locale) {
+                        context.publish(view);
                     }
                 }
             });
@@ -319,13 +368,69 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let view = shell.view(Place::Stream).unwrap();
-        assert_eq!(view.title, "Messages: 1");
+        assert!(view.title.ends_with("Messages: 1"), "{}", view.title);
         assert_eq!(view.icon, IconName::Radio);
         // The other places keep no screen.
         assert!(shell.view(Place::Setup).is_none());
 
         let _ = runtime.block_on(core.shutdown());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn source(id: u64, state: SourceState) -> gdv_core::SourceInfo {
+        gdv_core::SourceInfo {
+            id: SourceId(id),
+            adapter_id: "test".into(),
+            mode: SourceMode::Website,
+            engine: None,
+            input: SourceInput::Username("a".into()),
+            state,
+        }
+    }
+
+    /// The screen falls past the event channel while it waits for its first
+    /// `source_list`; the `source_state connected` in the gap is lost. After
+    /// `Lagged` it reads `source_list` again and shows the source connected.
+    #[test]
+    fn the_test_screen_reads_the_sources_again_after_a_gap() {
+        let (events, _) = tokio::sync::broadcast::channel(4);
+        let (core, mut commands) = CoreHandle::new(events);
+        let locale = Arc::new(Locale::new("en"));
+        let mut shell = Shell::new(core.clone(), Arc::clone(&locale), |_, _: &ScreenView| {});
+        shell
+            .register(
+                Place::Stream,
+                Box::new(TestScreen::for_place(Place::Stream)),
+            )
+            .expect("free place");
+        let answer =
+            |commands: &mut tokio::sync::mpsc::UnboundedReceiver<_>, sources| match commands
+                .blocking_recv()
+            {
+                Some(gdv_core::CoreCommand::Sources { reply }) => {
+                    let _ = reply.send(Ok(sources));
+                }
+                _ => panic!("the screen reads source_list"),
+            };
+        // The screen waits for its first answer; the gap opens meanwhile.
+        core.emit(CoreEvent::SourceState {
+            info: source(1, SourceState::Connected),
+        });
+        for _ in 0..8 {
+            core.emit(CoreEvent::SettingsChanged { key: "test".into() });
+        }
+        answer(&mut commands, vec![source(1, SourceState::Connecting)]);
+        // A screen that ignores the gap never asks again: answer on a thread
+        // of its own, so the deadline below fails the test.
+        std::thread::spawn(move || {
+            answer(&mut commands, vec![source(1, SourceState::Connected)]);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let expected = "Sources connected: 1. Messages: 0";
+        while shell.view(Place::Stream).map(|view| view.title).as_deref() != Some(expected) {
+            assert!(Instant::now() < deadline, "the screen never resynced");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
