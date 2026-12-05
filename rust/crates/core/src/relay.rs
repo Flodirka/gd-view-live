@@ -6,7 +6,7 @@
 
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, RelayStatus};
-use crate::js::{js_parse_int, js_to_string, lookup, JS_SPACE};
+use crate::js::{js_parse_int, js_to_string, lookup, truthy, JS_SPACE};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -111,16 +111,6 @@ impl Channel {
                     .unwrap_or(false)
             }
         }
-    }
-}
-
-/// JavaScript truthiness of `msg.out || out` (`desktop/main.js:7688`).
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(number) => number.as_f64().unwrap_or(0.0) != 0.0,
-        Value::String(text) => !text.is_empty(),
-        _ => true,
     }
 }
 
@@ -243,7 +233,9 @@ pub async fn start(
     let handle = RelayHandle {
         input: input.clone(),
     };
-    let config = config.clone();
+    // Port 0 asks the system for a free port; the status reports the bound one.
+    let mut config = config.clone();
+    config.port = listener.local_addr().map_err(CoreError::from)?.port();
 
     tokio::spawn(async move {
         let mut next_id = 1u64;
@@ -555,9 +547,20 @@ mod tests {
     use super::*;
     use tokio_tungstenite::{client_async, tungstenite::Message as WsMessage};
 
-    async fn free_port() -> u16 {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        listener.local_addr().unwrap().port()
+    /// A relay on a port the system picks, and that port. The port stays
+    /// bound from the start, so parallel tests cannot take it.
+    async fn running_relay(events: broadcast::Sender<CoreEvent>) -> (RelayHandle, u16) {
+        let relay = start(
+            &RelayConfig {
+                host: DEFAULT_HOST,
+                port: 0,
+            },
+            events,
+        )
+        .await
+        .unwrap();
+        let port = relay.status().await.port;
+        (relay, port)
     }
 
     async fn connect_path(port: u16, path: &str) -> tokio_tungstenite::WebSocketStream<TcpStream> {
@@ -638,17 +641,8 @@ mod tests {
 
     #[tokio::test]
     async fn text_frame_is_forwarded_byte_for_byte() {
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
 
         let mut sender = connect_path(port, "/join/byte-room/4/4").await;
         let mut receiver = connect_path(port, "/join/byte-room/4").await;
@@ -665,17 +659,8 @@ mod tests {
 
     #[tokio::test]
     async fn binary_frame_is_handled_and_forwarded_as_text() {
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
 
         let mut sender = connect_path(port, "/join/bin-room/5/5").await;
         let mut receiver = connect_path(port, "/join/bin-room/5").await;
@@ -747,8 +732,8 @@ mod tests {
 
     #[tokio::test]
     async fn second_bind_reports_port_in_use() {
-        let port = free_port().await;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let (events, mut rx) = broadcast::channel(8);
         let error = start(
             &RelayConfig {
@@ -775,17 +760,8 @@ mod tests {
 
     #[tokio::test]
     async fn idle_tcp_socket_does_not_block_a_second_ws_client() {
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
 
         // This socket completes TCP but never sends a WebSocket handshake.
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -805,17 +781,8 @@ mod tests {
 
     #[tokio::test]
     async fn immediate_join_frame_is_joined_and_status_tracks_clients() {
-        let port = free_port().await;
         let (events, mut status_rx) = broadcast::channel(32);
-        let relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (relay, port) = running_relay(events).await;
 
         let mut sender = connect(port, &serde_json::json!({ "join": "immediate", "out": 4 })).await;
         // First event follows the insert; the second follows the frame join.
@@ -855,17 +822,8 @@ mod tests {
 
     #[tokio::test]
     async fn falsy_out_routes_to_client_without_in() {
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
         let mut sender = connect_path(port, "/join/falsy-out/0/0").await;
         let mut receiver = connect_path(port, "/join/falsy-out").await;
         let raw = "{\"message\":\"falsy out\"}";
@@ -878,17 +836,8 @@ mod tests {
 
     #[tokio::test]
     async fn falsy_in_routes_as_a_client_without_in() {
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
         let mut sender = connect_path(port, "/join/falsy-in/4").await;
         let mut receiver = connect_path(port, "/join/falsy-in/0").await;
         let raw = "{\"message\":\"falsy in\"}";
@@ -905,17 +854,8 @@ mod tests {
         let integer = Channel::from_value(&serde_json::json!(4)).unwrap();
         assert!(float.same(&integer));
 
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
         let mut sender = connect_path(port, "/join/float/4/4").await;
         let mut receiver = connect_path(port, "/join/float/4.0").await;
         let raw = "{\"message\":\"4.0 equals 4\"}";
@@ -932,17 +872,8 @@ mod tests {
         assert_eq!(join.inn, Some(Channel::Num(4.0)));
         assert_eq!(join.out, Some(Channel::Num(3.0)));
 
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
         let mut receiver = connect_path(port, "/join/path-room/4abc?x=1/3").await;
         let mut sender = connect_path(port, "/join/path-room/4/4").await;
         let raw = "{\"message\":\"path channel\"}";
@@ -955,17 +886,8 @@ mod tests {
 
     #[tokio::test]
     async fn empty_join_frame_leaves_client_unjoined() {
-        let port = free_port().await;
         let (events, mut status_rx) = broadcast::channel(32);
-        let _relay = start(
-            &RelayConfig {
-                host: DEFAULT_HOST,
-                port,
-            },
-            events,
-        )
-        .await
-        .unwrap();
+        let (_relay, port) = running_relay(events).await;
         let mut client = connect(port, &serde_json::json!({ "join": "" })).await;
         wait_for_client_count(&mut status_rx, 1).await;
         let mut receiver = connect_path(port, "/join/empty-room/4").await;

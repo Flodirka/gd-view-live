@@ -1,0 +1,265 @@
+// Generated from design/tokens.json by build.rs. Do not edit.
+// Regenerate with GDV_UPDATE_TOKENS=1 cargo build.
+// Colors are #rrggbbaa, the Slint order; themed colors follow Theme.dark.
+// A shadow is its CSS ring plus one drop shadow. `spread` is data because Slint
+// drop shadows have no spread.
+
+export struct Shadow {
+    ring-width: length,
+    ring-color: color,
+    offset-y: length,
+    blur: length,
+    spread: length,
+    color: color,
+}
+
+export global Theme {
+    in-out property <bool> dark: true;
+}
+
+export global Tokens {
+    // Color
+    out property <color> color-depth: #23074bff;
+    out property <color> color-cream: #faf1ccff;
+    out property <color> color-amber: #ee9a3aff;
+    out property <color> color-structure: #680e7aff;
+    out property <color> color-pink: #ee8389ff;
+    out property <color> color-depth-900: #1a0538ff;
+    out property <color> color-depth-700: #2c0d5cff;
+    out property <color> color-depth-600: #3a1570ff;
+    out property <color> color-amber-600: #d98421ff;
+    out property <color> color-amber-300: #f4b66eff;
+    out property <color> color-pink-600: #e2666dff;
+    out property <color> color-cream-dim: #c9bd9aff;
+    out property <color> color-surface-0: #110e16ff;
+    out property <color> color-surface-1: #19141fff;
+    out property <color> color-surface-2: #201b27ff;
+    out property <color> color-surface-3: #2a2432ff;
+    out property <color> color-light-surface-0: #faf1ccff;
+    out property <color> color-light-surface-1: #f3e7bdff;
+    out property <color> color-light-surface-2: #ebdcabff;
+    out property <color> color-light-border: #d9c99aff;
+    out property <color> color-light-text: #23074bff;
+    out property <color> color-light-text-muted: #680e7aff;
+    out property <color> color-success: #3fa37aff;
+    out property <color> color-warning: #ee9a3aff;
+    out property <color> color-error: #e5544eff;
+    out property <color> color-info: #6e8befff;
+    out property <color> color-data-1: #ee9a3aff;
+    out property <color> color-data-2: #ee8389ff;
+    out property <color> color-data-3: #3fa37aff;
+    out property <color> color-data-4: #6e8befff;
+    out property <color> color-data-5: #faf1ccff;
+    out property <color> color-data-6: #b07bd1ff;
+    out property <color> color-tag-amber: #ee9a3aff;
+    out property <color> color-tag-pink: #ee8389ff;
+    out property <color> color-tag-teal: #3fa37aff;
+    out property <color> color-tag-periwinkle: #6e8befff;
+    out property <color> color-tag-cream: #faf1ccff;
+    out property <color> color-tag-lavender: #b07bd1ff;
+    out property <color> color-tag-structure: #680e7aff;
+    out property <color> color-tag-terracotta: #d9784fff;
+    out property <color> color-tag-moss: #a6874aff;
+    out property <color> on-tag-amber: #23074bff;
+    out property <color> on-tag-pink: #23074bff;
+    out property <color> on-tag-teal: #23074bff;
+    out property <color> on-tag-periwinkle: #23074bff;
+    out property <color> on-tag-cream: #23074bff;
+    out property <color> on-tag-lavender: #23074bff;
+    out property <color> on-tag-structure: #faf1ccff;
+    out property <color> on-tag-terracotta: #23074bff;
+    out property <color> on-tag-moss: #23074bff;
+    out property <color> tint-amber: Theme.dark ? #ee9a3aff : #7a4e0aff;
+    out property <color> tint-pink: Theme.dark ? #ee8389ff : #be1a23ff;
+    out property <color> tint-teal: Theme.dark ? #3fa37aff : #1f6b4aff;
+    out property <color> tint-periwinkle: Theme.dark ? #6e8befff : #2550e7ff;
+    out property <color> tint-cream: Theme.dark ? #faf1ccff : #23074bff;
+    out property <color> tint-lavender: Theme.dark ? #b07bd1ff : #873fb4ff;
+    out property <color> tint-structure: Theme.dark ? #b07bd1ff : #680e7aff;
+    out property <color> tint-terracotta: Theme.dark ? #d9784fff : #9d4722ff;
+    out property <color> tint-moss: Theme.dark ? #a6874aff : #735d33ff;
+    out property <color> diff-add-bg: #3fa37a24;
+    out property <color> diff-add-line: #3fa37aff;
+    out property <color> diff-remove-bg: #e5544e24;
+    out property <color> diff-remove-line: #e5544eff;
+    out property <color> surface-base: Theme.dark ? #110e16ff : #faf1ccff;
+    out property <color> surface-raised: Theme.dark ? #19141fff : #f3e7bdff;
+    out property <color> surface-overlay: Theme.dark ? #201b27ff : #f3e7bdff;
+    out property <color> surface-hover: Theme.dark ? #2a2432ff : #ebdcabff;
+    out property <color> surface-footer: Theme.dark ? #19141fff : #f3e7bdff;
+    out property <color> surface-brand: Theme.dark ? #23074bff : #23074bff;
+    out property <color> text-strong: Theme.dark ? #faf1ccff : #23074bff;
+    out property <color> text-body: Theme.dark ? #faf1ccff : #23074bff;
+    out property <color> text-muted: Theme.dark ? #c9bd9aff : #680e7aff;
+    out property <color> text-faint: Theme.dark ? #faf1cc85 : #23074b9e;
+    out property <color> text-accent: Theme.dark ? #ee9a3aff : #680e7aff;
+    out property <color> text-on-accent: Theme.dark ? #110e16ff : #23074bff;
+    out property <color> text-subhead: Theme.dark ? #b07bd1ff : #680e7aff;
+    out property <color> line-soft: Theme.dark ? #faf1cc14 : #d9c99aff;
+    out property <color> line-input: Theme.dark ? #faf1cc29 : #d9c99aff;
+    out property <color> line-control: Theme.dark ? #faf1cc66 : #23074bff;
+    out property <color> line-strong: Theme.dark ? #faf1ccff : #23074bff;
+    out property <color> line-structure: Theme.dark ? #680e7aff : #680e7aff;
+    out property <color> line-faint: Theme.dark ? #3a1570ff : #d9c99aff;
+    out property <color> accent: Theme.dark ? #ee9a3aff : #ee9a3aff;
+    out property <color> accent-pressed: Theme.dark ? #d98421ff : #d98421ff;
+    out property <color> focus-ring: Theme.dark ? #ee9a3aff : #23074bff;
+    out property <color> control-hover-bg: Theme.dark ? #faf1cc14 : #23074b0f;
+    out property <color> dot-on-surface: Theme.dark ? #faf1cc0e : #23074b12;
+    out property <color> badge-success-bg: Theme.dark ? #3fa37a38 : #3fa37a29;
+    out property <color> badge-success-fg: Theme.dark ? #8fd6b6ff : #1f6b4aff;
+    out property <color> badge-active-bg: Theme.dark ? #ee9a3a2e : #ee9a3a33;
+    out property <color> badge-active-fg: Theme.dark ? #f4b66eff : #7a4e0aff;
+    out property <color> badge-neutral-bg: Theme.dark ? #faf1cc14 : #23074b0f;
+    out property <color> badge-neutral-fg: Theme.dark ? #c9bd9aff : #680e7aff;
+    out property <color> caption-close-hover: #c42b1cff;
+    out property <color> on-caption-close: #ffffffff;
+
+    // Spacing
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 24px;
+    out property <length> space-6: 32px;
+    out property <length> space-7: 48px;
+    out property <length> space-8: 64px;
+    out property <length> space-9: 96px;
+
+    // Radius
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-xl: 20px;
+    out property <length> radius-full: 9999px;
+
+    // Size
+    out property <length> line-hairline: 1px;
+    out property <length> line-indicator: 2px;
+    out property <length> dock-height: 48px;
+    out property <length> dock-gap: 10px;
+    out property <length> dock-right-gap: 7px;
+    out property <length> tab-gap: 20px;
+    out property <length> tab-icon-gap: 7px;
+    out property <length> control-height: 32px;
+    out property <length> button-gap: 6px;
+    out property <length> session-more-width: 29px;
+    out property <length> icon-md: 16px;
+    out property <length> icon-lg: 24px;
+    out property <length> icon-stroke-md: 1.2px;
+    out property <length> icon-stroke-lg: 1.8px;
+    out property <length> empty-padding-y: 30px;
+    out property <length> dash-length: 3px;
+    out property <length> caption-button-width: 46px;
+    out property <length> caption-glyph: 10px;
+    out property <length> resize-edge: 5px;
+
+    // Typography
+    out property <string> font-emoji: "Noto Emoji";
+    out property <string> font-hand: "Patrick Hand";
+    out property <string> font-mono: "JetBrains Mono";
+    out property <string> font-sans: "Inter";
+    out property <string> font-family-display: "Inter";
+    out property <length> font-size-display: 40px;
+    out property <length> line-height-display: 48px;
+    out property <int> font-weight-display: 700;
+    out property <bool> font-italic-display: false;
+    out property <string> font-family-h1: "Inter";
+    out property <length> font-size-h1: 32px;
+    out property <length> line-height-h1: 40px;
+    out property <int> font-weight-h1: 700;
+    out property <bool> font-italic-h1: false;
+    out property <string> font-family-h2: "Inter";
+    out property <length> font-size-h2: 26px;
+    out property <length> line-height-h2: 34px;
+    out property <int> font-weight-h2: 600;
+    out property <bool> font-italic-h2: false;
+    out property <string> font-family-h3: "Inter";
+    out property <length> font-size-h3: 21px;
+    out property <length> line-height-h3: 28px;
+    out property <int> font-weight-h3: 600;
+    out property <bool> font-italic-h3: false;
+    out property <string> font-family-body-l: "Inter";
+    out property <length> font-size-body-l: 17px;
+    out property <length> line-height-body-l: 26px;
+    out property <int> font-weight-body-l: 400;
+    out property <bool> font-italic-body-l: false;
+    out property <string> font-family-body: "Inter";
+    out property <length> font-size-body: 15px;
+    out property <length> line-height-body: 24px;
+    out property <int> font-weight-body: 400;
+    out property <bool> font-italic-body: false;
+    out property <string> font-family-ui: "Inter";
+    out property <length> font-size-ui: 14px;
+    out property <length> line-height-ui: 20px;
+    out property <int> font-weight-ui: 500;
+    out property <bool> font-italic-ui: false;
+    out property <string> font-family-small: "Inter";
+    out property <length> font-size-small: 13px;
+    out property <length> line-height-small: 20px;
+    out property <int> font-weight-small: 400;
+    out property <bool> font-italic-small: false;
+    out property <string> font-family-caption: "Inter";
+    out property <length> font-size-caption: 12px;
+    out property <length> line-height-caption: 18px;
+    out property <int> font-weight-caption: 500;
+    out property <bool> font-italic-caption: false;
+    out property <string> font-family-eyebrow: "Inter";
+    out property <length> font-size-eyebrow: 14px;
+    out property <length> line-height-eyebrow: 16.8px;
+    out property <int> font-weight-eyebrow: 700;
+    out property <length> letter-spacing-eyebrow: 1.68px;
+    out property <bool> font-italic-eyebrow: false;
+    out property <string> font-family-mono-label: "JetBrains Mono";
+    out property <length> font-size-mono-label: 14px;
+    out property <length> line-height-mono-label: 19.6px;
+    out property <int> font-weight-mono-label: 400;
+    out property <length> letter-spacing-mono-label: 0.56px;
+    out property <bool> font-italic-mono-label: false;
+    out property <string> font-family-hand-headline: "Patrick Hand";
+    out property <length> font-size-hand-headline: 46px;
+    out property <length> line-height-hand-headline: 58.88px;
+    out property <int> font-weight-hand-headline: 400;
+    out property <bool> font-italic-hand-headline: false;
+    out property <string> font-family-hand-question: "Patrick Hand";
+    out property <length> font-size-hand-question: 24px;
+    out property <length> line-height-hand-question: 30.72px;
+    out property <int> font-weight-hand-question: 400;
+    out property <bool> font-italic-hand-question: true;
+
+    // Motion
+    out property <duration> duration-instant: 0ms;
+    out property <duration> duration-fast: 120ms;
+    out property <duration> duration-base: 200ms;
+    out property <duration> duration-slow: 320ms;
+    out property <duration> duration-slower: 480ms;
+    out property <easing> ease-out: cubic-bezier(0.2, 0, 0, 1);
+    out property <easing> ease-in: cubic-bezier(0.4, 0, 1, 1);
+    out property <easing> ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+    // Shadows and glows
+    out property <Shadow> shadow-xs: Theme.dark ? { ring-width: 0px, ring-color: #00000000, offset-y: 1px, blur: 2px, spread: 0px, color: #faf1cc0f } : { ring-width: 0px, ring-color: #00000000, offset-y: 1px, blur: 2px, spread: 0px, color: #23074b1f };
+    out property <Shadow> shadow-anchored: Theme.dark ? { ring-width: 1px, ring-color: #faf1cc14, offset-y: 6px, blur: 16px, spread: 0px, color: #faf1cc0f } : { ring-width: 1px, ring-color: #23074b1a, offset-y: 6px, blur: 14px, spread: 0px, color: #23074b1f };
+    out property <Shadow> shadow-modal: Theme.dark ? { ring-width: 1px, ring-color: #faf1cc1f, offset-y: 12px, blur: 32px, spread: 0px, color: #faf1cc17 } : { ring-width: 1px, ring-color: #23074b1f, offset-y: 14px, blur: 30px, spread: 0px, color: #23074b2e };
+    out property <Shadow> shadow-floating: Theme.dark ? { ring-width: 1px, ring-color: #faf1cc29, offset-y: 18px, blur: 48px, spread: 0px, color: #faf1cc24 } : { ring-width: 1px, ring-color: #23074b29, offset-y: 18px, blur: 48px, spread: 0px, color: #23074b47 };
+    out property <Shadow> glow-amber: Theme.dark ? { ring-width: 1px, ring-color: #ee9a3a80, offset-y: 0px, blur: 24px, spread: 4px, color: #ee9a3a8c } : { ring-width: 1px, ring-color: #e07814cc, offset-y: 0px, blur: 36px, spread: 4px, color: #e07814bf };
+    out property <Shadow> glow-pink: Theme.dark ? { ring-width: 1px, ring-color: #ee838980, offset-y: 0px, blur: 24px, spread: 4px, color: #ee83898c } : { ring-width: 1px, ring-color: #de465acc, offset-y: 0px, blur: 36px, spread: 4px, color: #de465ab3 };
+}
+
+export component DashedOutline inherits Path {
+    in property <length> radius;
+    property <float> w: self.width / 1px;
+    property <float> h: self.height / 1px;
+    property <float> r: self.radius / 1px - 0.5;
+    viewbox-width: self.w;
+    viewbox-height: self.h;
+    stroke-dash-array: [3px, 3px];
+    commands: "M " + (0.5 + self.r) + " 0.5 H " + (self.w - 0.5 - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5) + " " + (0.5 + self.r)
+        + " V " + (self.h - 0.5 - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5 - self.r) + " " + (self.h - 0.5)
+        + " H " + (0.5 + self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 0.5 " + (self.h - 0.5 - self.r)
+        + " V " + (0.5 + self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + (0.5 + self.r) + " 0.5 Z";
+}

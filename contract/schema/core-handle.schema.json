@@ -1,0 +1,1092 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/core-handle.schema.json",
+  "title": "CoreHandle catalog",
+  "description": "Every command and event of CoreHandle (rust/crates/core/src/handle.rs, COMMAND_CATALOG and EVENT_CATALOG): the only surface between the window, the adapters and the Rust core. A command is a call with its arguments; an event is what a listener receives. Names are stable and dotted. Errors answer a CoreErrorCode string with optional data, never a sentence. `settings_reset` exists only with --features test-control and is not listed. A test in handle.rs keeps the names here equal to the catalogs.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/command"
+    },
+    {
+      "$ref": "#/$defs/event"
+    }
+  ],
+  "$defs": {
+    "command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "relay_status"
+            }
+          },
+          "description": "Relay state. Answer: relay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "overlay_status"
+            }
+          },
+          "description": "Overlay file server state. Answer: overlay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "overlay_start"
+            }
+          },
+          "description": "Start the overlay file server. Answer: overlay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "overlay_rotate_token"
+            }
+          },
+          "description": "Replace the overlay access token. Answer: overlay_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "hub_frame"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "frame"
+              ],
+              "properties": {
+                "frame": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "description": "A window frame for the hub: a reply or bot post (`response`) or a request (`cmd`). Answer: the request's value, or null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_list"
+            }
+          },
+          "description": "Every known source: running, failed, and saved sources that are stopped. Answer: array of source_info."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_state"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "One known source. Answer: source_state; error `source_missing`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_start"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode",
+                "input"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                },
+                "input": {
+                  "$ref": "#/$defs/source_input"
+                }
+              }
+            }
+          },
+          "description": "Start a source that is not saved, on the mode's engines in order of preference. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, or the last engine's failure code."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_stop"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "Stop a running source. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_restart"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "Start a known source again from the mode's preferred engine: a saved source that is stopped, a source that failed, or a running one. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, or the last engine's failure code."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_add"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode",
+                "input"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                },
+                "input": {
+                  "$ref": "#/$defs/source_input"
+                }
+              }
+            }
+          },
+          "description": "Save a new source in the profile; it is not started. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `settings_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_edit"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "mode",
+                "input"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                },
+                "input": {
+                  "$ref": "#/$defs/source_input"
+                }
+              }
+            }
+          },
+          "description": "Change the mode or the channel of a saved source; a running source restarts. Answer: null; errors `source_missing`, `engine_not_declared`, `settings_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "source_remove"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/source_id"
+                }
+              }
+            }
+          },
+          "description": "Stop and delete a saved source. Answer: null; error `source_missing`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "send"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "text",
+                "bot"
+              ],
+              "properties": {
+                "source_id": {
+                  "$ref": "#/$defs/source_id"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "bot": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "description": "Post text through one running source, cut to the running engine's length limit. Answer: null; refused when the engine does not declare send."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signin_start"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                }
+              }
+            }
+          },
+          "description": "Sign in one mode of an adapter. The answer comes when the sign-in ends: null, and `signin_changed` with `signed_in` true; or `adapter_missing`, `signin_not_declared`, `signin_cancelled`, `signin_refused`, `credential_io`, or `not_implemented` with {\"part\":\"website_signin\"} while the app gives no website sign-in flow. A new sign-in of the same mode cancels the one that waits."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signin_cancel"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                }
+              }
+            }
+          },
+          "description": "Cancel a sign-in that waits for the user. Answer: null, also when no sign-in waits. The cancelled `signin_start` answers `signin_cancelled`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signin_client_set"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "client_id"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "client_id": {
+                  "type": "string",
+                  "description": "Client id of the user's app at the provider."
+                },
+                "client_secret": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Client secret, for a provider that asks for one. Blank or null stores none."
+                }
+              }
+            }
+          },
+          "description": "Store the user's API client of an adapter in the vault record `client.<adapter>`. The Settings screen calls it. Answer: null; or `adapter_missing`, `signin_not_declared` (the adapter declares no API sign-in), `client_id_missing` (blank client id), `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "signout"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "mode"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "mode": {
+                  "$ref": "#/$defs/mode"
+                }
+              }
+            }
+          },
+          "description": "Sign out one mode of an adapter and drop its stored credential. Answer: null, and `signin_changed` with `signed_in` false when a credential was stored; or `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "accounts_list"
+            }
+          },
+          "description": "Signed-in accounts of every adapter, read from the vault. No token or cookie value. Answer: array of account; or `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "settings_get"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "description": "Read a settings value by dotted key. Answer: the value."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "settings_set"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "value"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {}
+              }
+            }
+          },
+          "description": "Write a settings value by dotted key. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
+              "const": "log_tail"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "limit"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "description": "The last `limit` lines of the core log, oldest first. Answer: array of log_entry."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "const": "shutdown"
+            }
+          },
+          "description": "Stop the core. Answer: null."
+        }
+      ]
+    },
+    "event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status"
+          ],
+          "properties": {
+            "event": {
+              "const": "relay_status"
+            },
+            "status": {
+              "$ref": "#/$defs/relay_status"
+            }
+          },
+          "description": "Relay state changed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "code",
+            "port"
+          ],
+          "properties": {
+            "event": {
+              "const": "relay_error"
+            },
+            "code": {
+              "$ref": "#/$defs/error_code"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "description": "The relay failed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status"
+          ],
+          "properties": {
+            "event": {
+              "const": "overlay_status"
+            },
+            "status": {
+              "$ref": "#/$defs/overlay_status"
+            }
+          },
+          "description": "Overlay file server state changed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "code",
+            "port"
+          ],
+          "properties": {
+            "event": {
+              "const": "overlay_error"
+            },
+            "code": {
+              "$ref": "#/$defs/error_code"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "description": "The overlay file server failed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "key"
+          ],
+          "properties": {
+            "event": {
+              "const": "settings_changed"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "description": "A settings value changed; `key` is the top-level key of the written path. A listener matches the key or any of its parents."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "info"
+          ],
+          "properties": {
+            "event": {
+              "const": "source_state"
+            },
+            "info": {
+              "$ref": "#/$defs/source_info"
+            }
+          },
+          "description": "One source changed state."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "const": "sources_changed"
+            }
+          },
+          "description": "The set of running sources changed; a screen reloads `source_list`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "source_id",
+            "payload"
+          ],
+          "properties": {
+            "event": {
+              "const": "message"
+            },
+            "source_id": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/source_id"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The source that captured the message; null for a message the hub made itself (host or bot echo)."
+            },
+            "payload": {
+              "type": "object",
+              "description": "The message as the hub publishes it on the dock channel (out 4): message.schema.json."
+            }
+          },
+          "description": "The hub published a message on the dock channel."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "adapter_id",
+            "mode",
+            "signed_in"
+          ],
+          "properties": {
+            "event": {
+              "const": "signin_changed"
+            },
+            "adapter_id": {
+              "type": "string",
+              "description": "Registered adapter id."
+            },
+            "mode": {
+              "$ref": "#/$defs/mode"
+            },
+            "signed_in": {
+              "type": "boolean"
+            }
+          },
+          "description": "A mode of an adapter signed in or out."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "port"
+          ],
+          "properties": {
+            "event": {
+              "const": "test_control_ready"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "description": "Test control listens (test-control builds only)."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "const": "shutdown"
+            }
+          },
+          "description": "The core is stopping."
+        }
+      ]
+    },
+    "mode": {
+      "enum": [
+        "website",
+        "api"
+      ]
+    },
+    "engine": {
+      "enum": [
+        "api",
+        "page",
+        "site_protocol"
+      ]
+    },
+    "error_code": {
+      "description": "Every CoreErrorCode name. A test keeps this list equal to CoreErrorCode::ALL.",
+      "enum": [
+        "port_in_use",
+        "invalid_address",
+        "settings_io",
+        "settings_format",
+        "invalid_setting",
+        "input_not_a_channel",
+        "adapter_missing",
+        "source_missing",
+        "send_not_declared",
+        "engine_not_declared",
+        "connect_failed",
+        "connection_lost",
+        "session_missing",
+        "session_expired",
+        "protocol_error",
+        "http_status",
+        "rate_limited",
+        "signin_not_declared",
+        "signin_cancelled",
+        "signin_refused",
+        "client_id_missing",
+        "credential_io",
+        "upstream_blocked",
+        "not_running",
+        "already_running",
+        "path_refused",
+        "not_implemented",
+        "internal"
+      ]
+    },
+    "source_id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source_input": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "video_id": {
+          "type": "string"
+        }
+      }
+    },
+    "source_state": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "connecting",
+            "connected",
+            "switched",
+            "error",
+            "stopped"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/engine"
+        },
+        "to": {
+          "$ref": "#/$defs/engine"
+        },
+        "code": {
+          "$ref": "#/$defs/error_code"
+        },
+        "lost": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          },
+          "description": "Capabilities the new engine does not declare. Present only when the switch loses one."
+        }
+      }
+    },
+    "source_info": {
+      "type": "object",
+      "required": [
+        "id",
+        "adapter_id",
+        "mode",
+        "engine",
+        "input",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/source_id"
+        },
+        "adapter_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "engine": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/engine"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine the source runs or last ran on; null when it has none, as a saved source whose adapter is not registered."
+        },
+        "input": {
+          "$ref": "#/$defs/source_input"
+        },
+        "state": {
+          "$ref": "#/$defs/source_state"
+        }
+      }
+    },
+    "relay_status": {
+      "type": "object",
+      "required": [
+        "running",
+        "host",
+        "port",
+        "clients"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "clients": {
+          "type": "integer"
+        }
+      }
+    },
+    "overlay_status": {
+      "type": "object",
+      "required": [
+        "running",
+        "host",
+        "port",
+        "has_token"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "has_token": {
+          "type": "boolean"
+        }
+      }
+    },
+    "account": {
+      "type": "object",
+      "required": [
+        "adapter_id",
+        "mode",
+        "name",
+        "id"
+      ],
+      "properties": {
+        "adapter_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "log_entry": {
+      "type": "object",
+      "required": [
+        "stamp",
+        "level",
+        "message"
+      ],
+      "properties": {
+        "stamp": {
+          "type": "integer"
+        },
+        "level": {
+          "enum": [
+            "ERROR",
+            "WARN",
+            "INFO",
+            "DEBUG",
+            "TRACE"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "capability": {
+      "description": "A capability path (docs/CONTRACT.md, Names).",
+      "enum": [
+        "modes",
+        "send",
+        "send.max_length",
+        "capture.chat",
+        "capture.events",
+        "capture.user_id",
+        "signin.website",
+        "signin.api"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "command": "source_start",
+      "args": {
+        "adapter_id": "test",
+        "mode": "website",
+        "input": {
+          "username": "example"
+        }
+      }
+    },
+    {
+      "command": "send",
+      "args": {
+        "source_id": 0,
+        "text": "hello",
+        "bot": false
+      }
+    },
+    {
+      "command": "source_list"
+    },
+    {
+      "event": "source_state",
+      "info": {
+        "id": 0,
+        "adapter_id": "test",
+        "mode": "website",
+        "engine": "site_protocol",
+        "input": {
+          "username": "example"
+        },
+        "state": {
+          "state": "connected"
+        }
+      }
+    },
+    {
+      "event": "sources_changed"
+    }
+  ]
+}

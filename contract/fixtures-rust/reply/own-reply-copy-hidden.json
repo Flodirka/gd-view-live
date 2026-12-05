@@ -1,0 +1,61 @@
+{
+  "covers": [
+    "B1:relay-reply-copy"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "own-reply-copy-hidden",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "copy me",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "copy me",
+          "chatname": "Host",
+          "host": true,
+          "textonly": true,
+          "type": "socialstream"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "copy me",
+        "chatname": "host_account",
+        "textonly": true,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect_none": {
+        "frame": {
+          "chatmessage": "copy me",
+          "chatname": "host_account"
+        },
+        "listener": "window",
+        "wait_ms": 800
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}

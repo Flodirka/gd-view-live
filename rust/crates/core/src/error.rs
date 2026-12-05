@@ -1,66 +1,73 @@
 //! Typed core errors. No interface text: a caller maps codes to text.
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
-/// Stable machine-readable error codes used in events and command results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CoreErrorCode {
-    /// The requested bind address was already in use.
-    PortInUse,
-    /// The bind address was invalid.
-    InvalidAddress,
-    /// A settings file operation failed.
-    SettingsIo,
-    /// The settings file did not contain valid JSON of the expected version.
-    SettingsFormat,
-    /// A setting key was unknown or the value had the wrong type.
-    InvalidSetting,
-    /// The source field is not a channel this adapter accepts
-    /// (`docs/PLATFORMS.md`, Adapter contract).
-    InputNotAChannel,
-    /// The command needs an adapter that is not registered.
-    AdapterMissing,
-    /// A reply names a source that is not running.
-    SourceMissing,
-    /// The source's adapter declares no `send` for the source's mode.
-    SendNotDeclared,
-    /// A URL was refused by the upstream guard.
-    UpstreamBlocked,
-    /// The requested service was not running.
-    NotRunning,
-    /// The service is already running.
-    AlreadyRunning,
-    /// An overlay path was refused.
-    PathRefused,
-    /// The operation belongs to a later task.
-    NotImplemented,
-    /// An internal operation failed.
-    Internal,
-}
-
-impl CoreErrorCode {
-    /// Stable code string for logs and wire payloads.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PortInUse => "port_in_use",
-            Self::InvalidAddress => "invalid_address",
-            Self::SettingsIo => "settings_io",
-            Self::SettingsFormat => "settings_format",
-            Self::InvalidSetting => "invalid_setting",
-            Self::InputNotAChannel => "input.not_a_channel",
-            Self::AdapterMissing => "adapter.missing",
-            Self::SourceMissing => "source.missing",
-            Self::SendNotDeclared => "send.not_declared",
-            Self::UpstreamBlocked => "upstream_blocked",
-            Self::NotRunning => "not_running",
-            Self::AlreadyRunning => "already_running",
-            Self::PathRefused => "path_refused",
-            Self::NotImplemented => "not_implemented",
-            Self::Internal => "internal",
-        }
+string_enum! {
+    /// Stable machine-readable error codes used in events, command results and
+    /// logs. A code names its subject first (`docs/CONTRACT.md`, Names).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CoreErrorCode {
+        /// The requested bind address was already in use.
+        PortInUse = "port_in_use",
+        /// The bind address was invalid.
+        InvalidAddress = "invalid_address",
+        /// A settings file operation failed.
+        SettingsIo = "settings_io",
+        /// The settings file did not contain valid JSON of the expected version.
+        SettingsFormat = "settings_format",
+        /// A setting key was unknown or the value had the wrong type.
+        InvalidSetting = "invalid_setting",
+        /// The source field is not a channel this adapter accepts
+        /// (`docs/PLATFORMS.md`, Adapter contract).
+        InputNotAChannel = "input_not_a_channel",
+        /// The command needs an adapter that is not registered.
+        AdapterMissing = "adapter_missing",
+        /// A reply names a source that is not running.
+        SourceMissing = "source_missing",
+        /// The source's adapter declares no `send` for the source's mode and
+        /// engine.
+        SendNotDeclared = "send_not_declared",
+        /// The adapter does not offer the engine for the mode it was asked for
+        /// (`docs/PLATFORMS.md`, Website transport, Engines).
+        EngineNotDeclared = "engine_not_declared",
+        /// The engine could not reach the chat.
+        ConnectFailed = "connect_failed",
+        /// The engine lost the chat after it was connected.
+        ConnectionLost = "connection_lost",
+        /// The mode needs a sign-in and none is stored.
+        SessionMissing = "session_missing",
+        /// The stored sign-in is no longer accepted.
+        SessionExpired = "session_expired",
+        /// The chat answered with data the engine cannot read.
+        ProtocolError = "protocol_error",
+        /// The service answered with an HTTP status that is not a success.
+        HttpStatus = "http_status",
+        /// The service asked the client to slow down.
+        RateLimited = "rate_limited",
+        /// The adapter declares no sign-in for the mode.
+        SigninNotDeclared = "signin_not_declared",
+        /// The user cancelled the sign-in, or it timed out.
+        SigninCancelled = "signin_cancelled",
+        /// The provider refused the sign-in.
+        SigninRefused = "signin_refused",
+        /// An API sign-in needs the client id of the user's app at the
+        /// provider, and the vault holds none.
+        ClientIdMissing = "client_id_missing",
+        /// The credential store could not read, write or decrypt an entry.
+        CredentialIo = "credential_io",
+        /// A URL was refused by the upstream guard.
+        UpstreamBlocked = "upstream_blocked",
+        /// The requested service was not running.
+        NotRunning = "not_running",
+        /// The service is already running.
+        AlreadyRunning = "already_running",
+        /// An overlay path was refused.
+        PathRefused = "path_refused",
+        /// The operation belongs to a later task.
+        NotImplemented = "not_implemented",
+        /// An internal operation failed.
+        Internal = "internal",
     }
 }
 
@@ -124,5 +131,12 @@ mod tests {
         let error = CoreError::new(CoreErrorCode::PortInUse);
         assert!(error.is_port_in_use());
         assert_eq!(error.to_string(), "port_in_use");
+    }
+
+    #[test]
+    fn codes_are_snake_case_and_round_trip() {
+        crate::names::check_names(CoreErrorCode::ALL, CoreErrorCode::as_str);
+        let dotted = serde_json::json!("engine.not_declared");
+        assert!(serde_json::from_value::<CoreErrorCode>(dotted).is_err());
     }
 }

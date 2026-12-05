@@ -1,0 +1,1233 @@
+//! Source runner (`docs/PLATFORMS.md`, Website transport, Fallback and
+//! switching).
+//!
+//! The only place that starts, stops and restarts sources and calls
+//! `Adapter::start`. It runs the engine order the adapter declares for the
+//! mode, moves a failed source to the next engine under the same `SourceId`,
+//! never crosses modes, and starts again from the preferred engine at the next
+//! start. It holds no platform name and no engine name: both come from the
+//! registry as data.
+
+use crate::adapter::{
+    Adapter, Capability, Engine, Ingest, Source, SourceId, SourceInfo, SourceInput, SourceMode,
+    SourceSignal, SourceSink, SourceState,
+};
+use crate::error::{CoreError, CoreErrorCode};
+use crate::handle::CoreEvent;
+use crate::registry::{declared_for_mode, Registry};
+use crate::settings::write_atomic;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc};
+
+/// File of the saved sources, in the profile folder.
+pub const SOURCES_FILE: &str = "sources.json";
+const SOURCES_VERSION: u32 = 1;
+
+/// How long a message stays in the memory that drops the copy a second engine
+/// of the same source delivers.
+const SEEN_WINDOW: Duration = Duration::from_secs(30);
+/// After a switch, how long a message without a platform message id that
+/// matches one of the previous engine is taken as a copy. A new engine
+/// replays recent chat in its first batch: the page engine loads the chat
+/// page and captures the rows it shows. 10 s covers that page load and the
+/// first capture pass; after it, a viewer who repeats a text is never
+/// dropped.
+const REPLAY_WINDOW: Duration = Duration::from_secs(10);
+/// Messages kept per source for that check.
+const SEEN_LIMIT: usize = 256;
+
+/// One saved source, as `sources.json` holds it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedSource {
+    pub id: SourceId,
+    pub adapter_id: String,
+    pub mode: SourceMode,
+    pub input: SourceInput,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SourcesFile {
+    version: u32,
+    sources: Vec<SavedSource>,
+}
+
+/// The saved sources of one profile.
+pub struct SourceStore {
+    path: PathBuf,
+    folder: PathBuf,
+    sources: Vec<SavedSource>,
+}
+
+impl SourceStore {
+    /// Open the store of a profile. A missing file is an empty store. A file
+    /// that does not parse is kept as `sources.json.bad` and the store starts
+    /// empty, so the next write does not destroy it.
+    pub fn open(profile: &Path) -> Self {
+        let path = profile.join(SOURCES_FILE);
+        let sources = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<SourcesFile>(&bytes) {
+                Ok(file) if file.version == SOURCES_VERSION => file.sources,
+                _ => {
+                    log::error!("code={}", CoreErrorCode::SettingsFormat.as_str());
+                    let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        Self {
+            path,
+            folder: profile.to_path_buf(),
+            sources,
+        }
+    }
+
+    pub fn list(&self) -> &[SavedSource] {
+        &self.sources
+    }
+
+    fn get(&self, id: SourceId) -> Option<&SavedSource> {
+        self.sources.iter().find(|saved| saved.id == id)
+    }
+
+    fn put(&mut self, source: SavedSource) -> Result<(), CoreError> {
+        let mut next = self.sources.clone();
+        match next.iter_mut().find(|saved| saved.id == source.id) {
+            Some(slot) => *slot = source,
+            None => next.push(source),
+        }
+        self.write(next)
+    }
+
+    fn remove(&mut self, id: SourceId) -> Result<(), CoreError> {
+        let next = self
+            .sources
+            .iter()
+            .filter(|saved| saved.id != id)
+            .cloned()
+            .collect();
+        self.write(next)
+    }
+
+    /// Write first, then take the new list: a failed write changes nothing.
+    fn write(&mut self, sources: Vec<SavedSource>) -> Result<(), CoreError> {
+        let file = SourcesFile {
+            version: SOURCES_VERSION,
+            sources,
+        };
+        let value =
+            serde_json::to_value(&file).map_err(|_| CoreError::new(CoreErrorCode::Internal))?;
+        std::fs::create_dir_all(&self.folder)
+            .map_err(|_| CoreError::new(CoreErrorCode::SettingsIo))?;
+        write_atomic(&self.path, &value, &self.folder)?;
+        self.sources = file.sources;
+        Ok(())
+    }
+}
+
+/// The sender and the text that identify one message across engines.
+/// `None` for a payload that names neither.
+pub(crate) fn sender_and_text(payload: &Value) -> (&str, &str) {
+    let text = payload
+        .get("chatmessage")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let user = payload
+        .get("userid")
+        .and_then(Value::as_str)
+        .filter(|user| !user.is_empty())
+        .or_else(|| payload.get("chatname").and_then(Value::as_str))
+        .unwrap_or("");
+    (user, text)
+}
+
+/// The platform's own id of a message, `meta.messageId`, as the capture
+/// scripts set it (`app/sources/twitch.js:1671`, `app/sources/youtube.js:1750`)
+/// and the hub reads it (`app/background.js:5766-5768`, `:14461`).
+fn platform_message_id(payload: &Value) -> Option<String> {
+    match payload.get("meta")?.get("messageId")? {
+        Value::String(id) if !id.is_empty() => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// Messages one source received lately, with the engine that delivered each.
+/// A message that another engine of the same source already delivered is the
+/// copy a switch produces, and is dropped once. Two messages that both carry a
+/// platform message id match on the id only. When one of them has no id, they
+/// match on sender, text and event, and only within [`REPLAY_WINDOW`] after a
+/// switch: one engine can set the id on a row that the other cannot read.
+#[derive(Default)]
+struct SeenAcrossEngines {
+    entries: VecDeque<Seen>,
+    switched_at: Option<Instant>,
+}
+
+/// One message in [`SeenAcrossEngines`]: both keys it can match on.
+struct Seen {
+    engine: Engine,
+    id: Option<String>,
+    text: Option<String>,
+    at: Instant,
+}
+
+/// The sender, text and event key of a payload; `None` when it names neither
+/// sender nor text.
+fn text_key(payload: &Value) -> Option<String> {
+    let (user, text) = sender_and_text(payload);
+    if user.is_empty() && text.is_empty() {
+        return None;
+    }
+    let event = payload
+        .get("event")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    Some(format!("{user}\u{1f}{text}\u{1f}{event}"))
+}
+
+impl SeenAcrossEngines {
+    /// The source moved to another engine now.
+    fn switched(&mut self) {
+        self.switched_at = Some(Instant::now());
+    }
+
+    /// True when the payload is new; false for the copy of a message that
+    /// another engine delivered.
+    fn accept(&mut self, engine: Engine, payload: &Value) -> bool {
+        let now = Instant::now();
+        let id = platform_message_id(payload);
+        let text = text_key(payload);
+        if id.is_none() && text.is_none() {
+            return true;
+        }
+        let replaying = self
+            .switched_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= REPLAY_WINDOW);
+        while self
+            .entries
+            .front()
+            .is_some_and(|seen| now.saturating_duration_since(seen.at) > SEEN_WINDOW)
+        {
+            self.entries.pop_front();
+        }
+        let copy = self.entries.iter().position(|seen| {
+            seen.engine != engine
+                && match (&seen.id, &id) {
+                    (Some(seen_id), Some(id)) => seen_id == id,
+                    // A text match outside the replay window is a viewer who
+                    // repeats a text.
+                    _ => replaying && text.is_some() && seen.text == text,
+                }
+        });
+        if let Some(index) = copy {
+            self.entries.remove(index);
+            return false;
+        }
+        if self.entries.len() == SEEN_LIMIT {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(Seen {
+            engine,
+            id,
+            text,
+            at: now,
+        });
+        true
+    }
+}
+
+/// One known source: running, failed or saved and stopped.
+struct Entry {
+    source: Option<Box<dyn Source>>,
+    info: SourceInfo,
+    saved: bool,
+    seen: SeenAcrossEngines,
+}
+
+/// Starts, stops, restarts and switches sources. Owned by the hub task.
+pub struct SourceRunner {
+    registry: Arc<Registry>,
+    ingest_tx: mpsc::UnboundedSender<Ingest>,
+    core_events: broadcast::Sender<CoreEvent>,
+    store: SourceStore,
+    next_id: u64,
+    sources: HashMap<SourceId, Entry>,
+}
+
+fn source_missing(id: SourceId) -> CoreError {
+    CoreError::with_data(CoreErrorCode::SourceMissing, json!({ "source": id.0 }))
+}
+
+fn adapter_missing(adapter_id: &str) -> CoreError {
+    CoreError::with_data(
+        CoreErrorCode::AdapterMissing,
+        json!({ "adapter": adapter_id }),
+    )
+}
+
+/// Capabilities the `from` engine declares and the `to` engine does not.
+fn lost_capabilities(
+    adapter: &dyn Adapter,
+    mode: SourceMode,
+    from: Engine,
+    to: Engine,
+) -> Vec<Capability> {
+    let before = adapter.engine_capabilities(mode, from);
+    let after = adapter.engine_capabilities(mode, to);
+    Capability::ALL
+        .iter()
+        .copied()
+        .filter(|&capability| {
+            declared_for_mode(&before, capability) && !declared_for_mode(&after, capability)
+        })
+        .collect()
+}
+
+impl SourceRunner {
+    /// The runner of one hub. Saved sources are listed as stopped; the first
+    /// new id follows both `first_id` and every saved id.
+    pub fn new(
+        registry: Arc<Registry>,
+        ingest_tx: mpsc::UnboundedSender<Ingest>,
+        core_events: broadcast::Sender<CoreEvent>,
+        store: SourceStore,
+        first_id: u64,
+    ) -> Self {
+        let next_id = store
+            .list()
+            .iter()
+            .map(|saved| saved.id.0 + 1)
+            .max()
+            .unwrap_or(0)
+            .max(first_id);
+        let mut runner = Self {
+            registry,
+            ingest_tx,
+            core_events,
+            store,
+            next_id,
+            sources: HashMap::new(),
+        };
+        for saved in runner.store.list().to_vec() {
+            let info = runner.stopped_info(&saved);
+            runner.sources.insert(
+                saved.id,
+                Entry {
+                    source: None,
+                    info,
+                    saved: true,
+                    seen: SeenAcrossEngines::default(),
+                },
+            );
+        }
+        runner
+    }
+
+    fn stopped_info(&self, saved: &SavedSource) -> SourceInfo {
+        let engine = self
+            .registry
+            .engines(&saved.adapter_id, saved.mode)
+            .first()
+            .copied();
+        let state = match engine {
+            Some(_) => SourceState::Stopped,
+            None => SourceState::Error {
+                code: CoreErrorCode::AdapterMissing,
+            },
+        };
+        SourceInfo {
+            id: saved.id,
+            adapter_id: saved.adapter_id.clone(),
+            mode: saved.mode,
+            engine,
+            input: saved.input.clone(),
+            state,
+        }
+    }
+
+    fn emit_state(&self, info: &SourceInfo) {
+        let _ = self
+            .core_events
+            .send(CoreEvent::SourceState { info: info.clone() });
+    }
+
+    fn emit_list(&self) {
+        let _ = self.core_events.send(CoreEvent::SourcesChanged);
+    }
+
+    /// Check that the adapter is registered and runs the mode.
+    fn adapter_for(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+    ) -> Result<Arc<dyn Adapter>, CoreError> {
+        let adapter = self
+            .registry
+            .get(adapter_id)
+            .ok_or_else(|| adapter_missing(adapter_id))?;
+        if !adapter.modes().contains(&mode) || adapter.engines(mode).is_empty() {
+            return Err(CoreError::with_data(
+                CoreErrorCode::EngineNotDeclared,
+                json!({ "adapter": adapter_id, "mode": mode }),
+            ));
+        }
+        Ok(adapter)
+    }
+
+    /// Start one source that is not saved. It gets a new id.
+    pub fn start(
+        &mut self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        let adapter = self.adapter_for(adapter_id, mode)?;
+        let id = SourceId(self.next_id);
+        let (source, info) = self.launch(id, adapter.as_ref(), mode, input, 0, None)?;
+        self.next_id += 1;
+        self.sources.insert(
+            id,
+            Entry {
+                source: Some(source),
+                info,
+                saved: false,
+                seen: SeenAcrossEngines::default(),
+            },
+        );
+        self.emit_list();
+        Ok(id)
+    }
+
+    /// Start a known source again from the mode's preferred engine: a saved
+    /// source that is stopped, a source that failed, or a running one.
+    pub fn restart(&mut self, id: SourceId) -> Result<(), CoreError> {
+        let entry = self
+            .sources
+            .get_mut(&id)
+            .ok_or_else(|| source_missing(id))?;
+        if let Some(source) = entry.source.take() {
+            source.stop();
+        }
+        let (adapter_id, mode, input) = (
+            entry.info.adapter_id.clone(),
+            entry.info.mode,
+            entry.info.input.clone(),
+        );
+        let adapter = match self.adapter_for(&adapter_id, mode) {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                let entry = self
+                    .sources
+                    .get_mut(&id)
+                    .ok_or_else(|| source_missing(id))?;
+                entry.info.state = SourceState::Error { code: error.code };
+                let info = entry.info.clone();
+                self.emit_state(&info);
+                return Err(error);
+            }
+        };
+        // `launch` reports a failure itself: state event and log line.
+        let result = self.launch(id, adapter.as_ref(), mode, input, 0, None);
+        let entry = self
+            .sources
+            .get_mut(&id)
+            .ok_or_else(|| source_missing(id))?;
+        entry.seen = SeenAcrossEngines::default();
+        match result {
+            Ok((source, info)) => {
+                entry.source = Some(source);
+                entry.info = info;
+                Ok(())
+            }
+            Err(error) => {
+                entry.info.state = SourceState::Error { code: error.code };
+                Err(error)
+            }
+        }
+    }
+
+    /// Stop a source. A saved source stays in the list as stopped; any other
+    /// source leaves it. An unknown id changes nothing.
+    pub fn stop(&mut self, id: SourceId) {
+        let Some(entry) = self.sources.get_mut(&id) else {
+            return;
+        };
+        if let Some(source) = entry.source.take() {
+            source.stop();
+        }
+        if entry.saved {
+            entry.info.state = SourceState::Stopped;
+            let info = entry.info.clone();
+            self.emit_state(&info);
+        } else {
+            self.sources.remove(&id);
+        }
+        self.emit_list();
+    }
+
+    /// Save a new source. It is not started.
+    pub fn add(
+        &mut self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        self.adapter_for(adapter_id, mode)?;
+        let saved = SavedSource {
+            id: SourceId(self.next_id),
+            adapter_id: adapter_id.to_string(),
+            mode,
+            input,
+        };
+        self.store.put(saved.clone())?;
+        self.next_id += 1;
+        let info = self.stopped_info(&saved);
+        self.sources.insert(
+            saved.id,
+            Entry {
+                source: None,
+                info,
+                saved: true,
+                seen: SeenAcrossEngines::default(),
+            },
+        );
+        self.emit_list();
+        Ok(saved.id)
+    }
+
+    /// Change the mode or the channel of a saved source. A running source
+    /// restarts on the new values.
+    pub fn edit(
+        &mut self,
+        id: SourceId,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<(), CoreError> {
+        let saved = self
+            .store
+            .get(id)
+            .cloned()
+            .ok_or_else(|| source_missing(id))?;
+        self.adapter_for(&saved.adapter_id, mode)?;
+        let saved = SavedSource {
+            mode,
+            input,
+            ..saved
+        };
+        self.store.put(saved.clone())?;
+        let running = self
+            .sources
+            .get(&id)
+            .is_some_and(|entry| entry.source.is_some());
+        let info = self.stopped_info(&saved);
+        if let Some(entry) = self.sources.get_mut(&id) {
+            entry.info = info;
+        }
+        self.emit_list();
+        if running {
+            self.restart(id)?;
+        }
+        Ok(())
+    }
+
+    /// Stop and delete a saved source.
+    pub fn remove(&mut self, id: SourceId) -> Result<(), CoreError> {
+        if self.store.get(id).is_none() {
+            return Err(source_missing(id));
+        }
+        self.store.remove(id)?;
+        if let Some(entry) = self.sources.remove(&id) {
+            if let Some(source) = entry.source {
+                source.stop();
+            }
+        }
+        self.emit_list();
+        Ok(())
+    }
+
+    /// Every known source, lowest id first.
+    pub fn list(&self) -> Vec<SourceInfo> {
+        let mut list: Vec<SourceInfo> = self
+            .sources
+            .values()
+            .map(|entry| entry.info.clone())
+            .collect();
+        list.sort_by_key(|info| info.id.0);
+        list
+    }
+
+    pub fn state(&self, id: SourceId) -> Result<SourceState, CoreError> {
+        self.sources
+            .get(&id)
+            .map(|entry| entry.info.state.clone())
+            .ok_or_else(|| source_missing(id))
+    }
+
+    /// The facts of a known source.
+    pub fn info(&self, id: SourceId) -> Option<&SourceInfo> {
+        self.sources.get(&id).map(|entry| &entry.info)
+    }
+
+    /// The running source of an id, for a send.
+    pub fn running(&self, id: SourceId) -> Option<&dyn Source> {
+        self.sources
+            .get(&id)
+            .and_then(|entry| entry.source.as_deref())
+    }
+
+    /// The ids of every running source.
+    pub fn running_ids(&self) -> Vec<SourceId> {
+        let mut ids: Vec<SourceId> = self
+            .sources
+            .iter()
+            .filter(|(_, entry)| entry.source.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    }
+
+    /// Stop every running source, for the core's shutdown.
+    pub fn stop_all(&mut self) {
+        for entry in self.sources.values_mut() {
+            if let Some(source) = entry.source.take() {
+                source.stop();
+            }
+        }
+    }
+
+    /// Handle one signal from a sink. Returns the payload the hub processes,
+    /// or `None` when the signal was a state report or the copy of a message
+    /// that another engine of the source delivered.
+    pub fn signal(&mut self, ingest: Ingest) -> Option<Value> {
+        let Ingest {
+            source_id,
+            engine,
+            signal,
+        } = ingest;
+        match signal {
+            SourceSignal::Payload(payload) => match self.sources.get_mut(&source_id) {
+                Some(entry) => entry.seen.accept(engine, &payload).then_some(payload),
+                // A payload of a source the runner does not know is passed on,
+                // never lost.
+                None => Some(payload),
+            },
+            SourceSignal::Connected => {
+                let entry = self.sources.get_mut(&source_id)?;
+                if entry.source.is_none() || entry.info.engine != Some(engine) {
+                    return None;
+                }
+                entry.info.state = SourceState::Connected;
+                let info = entry.info.clone();
+                self.emit_state(&info);
+                None
+            }
+            SourceSignal::Failed(error) => {
+                self.fail_over(source_id, engine, error);
+                None
+            }
+        }
+    }
+
+    /// Move a running source off its failed engine: to the next engine of the
+    /// mode, or to the error state when none is left.
+    fn fail_over(&mut self, id: SourceId, failed: Engine, error: CoreError) {
+        let Some(entry) = self.sources.get_mut(&id) else {
+            return;
+        };
+        // A report of an engine the source already left changes nothing.
+        if entry.info.engine != Some(failed) {
+            return;
+        }
+        let Some(source) = entry.source.take() else {
+            return;
+        };
+        source.stop();
+        let (adapter_id, mode, input) = (
+            entry.info.adapter_id.clone(),
+            entry.info.mode,
+            entry.info.input.clone(),
+        );
+        let Some(adapter) = self.registry.get(&adapter_id) else {
+            return;
+        };
+        let next = adapter
+            .engines(mode)
+            .iter()
+            .position(|engine| *engine == failed)
+            .map_or(usize::MAX, |index| index + 1);
+        let result = self.launch(
+            id,
+            adapter.as_ref(),
+            mode,
+            input,
+            next,
+            Some((failed, error)),
+        );
+        let Some(entry) = self.sources.get_mut(&id) else {
+            return;
+        };
+        entry.seen.switched();
+        match result {
+            Ok((source, info)) => {
+                entry.source = Some(source);
+                entry.info = info;
+            }
+            Err(error) => {
+                entry.info.state = SourceState::Error { code: error.code };
+            }
+        }
+    }
+
+    /// Try the mode's engines from `first` on, in order. `cause` is the
+    /// engine that failed before and its error: each move to another engine
+    /// writes one log line and one `switched` state. When no engine starts,
+    /// the source stops with the last error and one log line.
+    fn launch(
+        &self,
+        id: SourceId,
+        adapter: &dyn Adapter,
+        mode: SourceMode,
+        input: SourceInput,
+        first: usize,
+        mut cause: Option<(Engine, CoreError)>,
+    ) -> Result<(Box<dyn Source>, SourceInfo), CoreError> {
+        let mut info = SourceInfo {
+            id,
+            adapter_id: adapter.id().to_string(),
+            mode,
+            engine: cause.as_ref().map(|(engine, _)| *engine),
+            input: input.clone(),
+            state: SourceState::Connecting,
+        };
+        for &engine in adapter.engines(mode).iter().skip(first) {
+            info.state = match &cause {
+                Some((from, error)) => {
+                    let lost = lost_capabilities(adapter, mode, *from, engine);
+                    let lost_names: Vec<&str> = lost.iter().map(|c| c.as_str()).collect();
+                    log::warn!(
+                        "code=source_switched source={} from={} to={} reason={} lost={}",
+                        id.0,
+                        from.as_str(),
+                        engine.as_str(),
+                        error.code.as_str(),
+                        lost_names.join(",")
+                    );
+                    SourceState::Switched {
+                        from: *from,
+                        to: engine,
+                        code: error.code,
+                        lost,
+                    }
+                }
+                None => SourceState::Connecting,
+            };
+            info.engine = Some(engine);
+            self.emit_state(&info);
+            let sink = SourceSink::new(id, engine, self.ingest_tx.clone());
+            match adapter.start(mode, engine, input.clone(), sink) {
+                Ok(source) => return Ok((source, info)),
+                Err(error) => cause = Some((engine, error)),
+            }
+        }
+        // No engine started; without a failed one the mode declares none.
+        let (engine, error) = match cause {
+            Some((engine, error)) => (Some(engine), error),
+            None => (
+                None,
+                CoreError::with_data(
+                    CoreErrorCode::EngineNotDeclared,
+                    json!({ "mode": mode.as_str() }),
+                ),
+            ),
+        };
+        log::error!(
+            "code=source_stopped source={} engine={} reason={}",
+            id.0,
+            engine.map_or("none", Engine::as_str),
+            error.code.as_str()
+        );
+        info.engine = engine;
+        info.state = SourceState::Error { code: error.code };
+        self.emit_state(&info);
+        Err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::TestAdapter;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Keeps the log lines of the current thread; each tokio test runs on its own thread.
+    struct ThreadLog;
+
+    impl log::Log for ThreadLog {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            LOG.with(|lines| lines.borrow_mut().push(record.args().to_string()));
+        }
+        fn flush(&self) {}
+    }
+
+    /// The log lines of this thread since the last call that contain `code`.
+    fn logged(code: &str) -> Vec<String> {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            let _ = log::set_logger(&ThreadLog);
+            log::set_max_level(log::LevelFilter::Info);
+        });
+        LOG.with(|lines| lines.borrow_mut().drain(..).collect::<Vec<_>>())
+            .into_iter()
+            .filter(|line| line.contains(code))
+            .collect()
+    }
+
+    struct Bench {
+        runner: SourceRunner,
+        adapter: Arc<TestAdapter>,
+        ingest: mpsc::UnboundedReceiver<Ingest>,
+        events: broadcast::Receiver<CoreEvent>,
+        dir: PathBuf,
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn bench(name: &str) -> Bench {
+        let dir = crate::settings::temp_profile(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        let adapter = Arc::new(TestAdapter::default());
+        let mut registry = Registry::new();
+        registry.register(adapter.clone());
+        let (ingest_tx, ingest) = mpsc::unbounded_channel();
+        let (core_events, events) = broadcast::channel(64);
+        let runner = SourceRunner::new(
+            Arc::new(registry),
+            ingest_tx,
+            core_events,
+            SourceStore::open(&dir),
+            71,
+        );
+        Bench {
+            runner,
+            adapter,
+            ingest,
+            events,
+            dir,
+        }
+    }
+
+    impl Bench {
+        /// Run every queued signal through the runner, as the hub does, and
+        /// return the payloads the hub would process.
+        fn drain(&mut self) -> Vec<String> {
+            let mut accepted = Vec::new();
+            while let Ok(ingest) = self.ingest.try_recv() {
+                if let Some(payload) = self.runner.signal(ingest) {
+                    accepted.push(payload["chatmessage"].as_str().unwrap_or("").to_string());
+                }
+            }
+            accepted
+        }
+
+        fn states(&mut self) -> Vec<SourceState> {
+            let mut states = Vec::new();
+            while let Ok(event) = self.events.try_recv() {
+                if let CoreEvent::SourceState { info } = event {
+                    states.push(info.state);
+                }
+            }
+            states
+        }
+    }
+
+    fn chat(text: &str) -> Value {
+        json!({ "type": "test", "chatname": "viewer_one", "chatmessage": text })
+    }
+
+    fn switches(states: &[SourceState]) -> usize {
+        states
+            .iter()
+            .filter(|state| matches!(state, SourceState::Switched { .. }))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn each_mode_starts_on_its_preferred_engine() {
+        let mut bench = bench("runner-modes");
+        let api = bench
+            .runner
+            .start("test", SourceMode::Api, SourceInput::Username("a".into()))
+            .unwrap();
+        let website = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("b".into()),
+            )
+            .unwrap();
+        bench
+            .adapter
+            .capture_on(Engine::Api, chat("from api"))
+            .unwrap();
+        bench
+            .adapter
+            .capture_on(Engine::SiteProtocol, chat("from website"))
+            .unwrap();
+        assert_eq!(bench.drain(), vec!["from api", "from website"]);
+        assert_eq!(bench.runner.info(api).unwrap().engine, Some(Engine::Api));
+        assert_eq!(
+            bench.runner.info(website).unwrap().engine,
+            Some(Engine::SiteProtocol)
+        );
+        assert_eq!(bench.runner.state(api).unwrap(), SourceState::Connected);
+        assert_eq!(bench.runner.state(website).unwrap(), SourceState::Connected);
+    }
+
+    /// The preferred engine fails: the source keeps its id on the next
+    /// engine, each message reaches the hub once, and one switch is reported
+    /// with the code and the capability the page engine does not declare.
+    #[tokio::test]
+    async fn a_failed_engine_switches_with_no_lost_or_double_message() {
+        let mut bench = bench("runner-switch");
+        logged("");
+        let id = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("a".into()),
+            )
+            .unwrap();
+        for text in ["one", "two"] {
+            bench
+                .adapter
+                .capture_on(Engine::SiteProtocol, chat(text))
+                .unwrap();
+        }
+        bench
+            .adapter
+            .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        let mut accepted = bench.drain();
+        // The page engine loads recent history, so it delivers the first two
+        // again; the old engine delivers one late message.
+        for text in ["one", "two", "three"] {
+            bench.adapter.capture_on(Engine::Page, chat(text)).unwrap();
+        }
+        bench
+            .adapter
+            .capture_on(Engine::SiteProtocol, chat("four"))
+            .unwrap();
+        accepted.extend(bench.drain());
+        assert_eq!(accepted, vec!["one", "two", "three", "four"]);
+
+        let info = bench.runner.info(id).unwrap();
+        assert_eq!(info.id, id);
+        assert_eq!(info.mode, SourceMode::Website);
+        assert_eq!(info.engine, Some(Engine::Page));
+        assert_eq!(info.state, SourceState::Connected);
+        let states = bench.states();
+        assert_eq!(switches(&states), 1);
+        assert!(states.contains(&SourceState::Switched {
+            from: Engine::SiteProtocol,
+            to: Engine::Page,
+            code: CoreErrorCode::ConnectionLost,
+            lost: vec![Capability::CaptureUserId],
+        }));
+        let lines = logged("code=source_switched");
+        println!("{}", lines.join("\n"));
+        assert_eq!(lines.len(), 1, "one log line per switch");
+
+        // A late failure report of the engine the source left changes nothing.
+        bench
+            .adapter
+            .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        bench.drain();
+        assert_eq!(bench.runner.info(id).unwrap().engine, Some(Engine::Page));
+        assert_eq!(switches(&bench.states()), 0);
+
+        // The next start tries the preferred engine again.
+        bench.runner.restart(id).unwrap();
+        bench.drain();
+        assert_eq!(
+            bench.runner.info(id).unwrap().engine,
+            Some(Engine::SiteProtocol)
+        );
+        assert_eq!(bench.runner.state(id).unwrap(), SourceState::Connected);
+    }
+
+    fn chat_with_id(text: &str, id: &str) -> Value {
+        json!({
+            "type": "test",
+            "chatname": "viewer_one",
+            "chatmessage": text,
+            "meta": { "messageId": id },
+        })
+    }
+
+    /// Start a Website source and move it from the site-protocol engine to
+    /// the page engine after the site-protocol engine delivered `before`.
+    fn switched_bench(name: &str, before: Value) -> (Bench, SourceId) {
+        let mut bench = bench(name);
+        let id = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("a".into()),
+            )
+            .unwrap();
+        bench
+            .adapter
+            .capture_on(Engine::SiteProtocol, before)
+            .unwrap();
+        bench
+            .adapter
+            .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        bench.drain();
+        assert_eq!(bench.runner.info(id).unwrap().engine, Some(Engine::Page));
+        (bench, id)
+    }
+
+    /// A viewer writes `gg`, the source switches, and the viewer writes `gg`
+    /// again after the replay window: both reach the hub.
+    #[tokio::test]
+    async fn a_repeated_text_after_the_replay_window_reaches_the_hub() {
+        let (mut bench, id) = switched_bench("runner-repeat-after", chat("gg"));
+        // The replay window ended: the switch lies further back than it.
+        bench.runner.sources.get_mut(&id).unwrap().seen.switched_at =
+            Some(Instant::now() - REPLAY_WINDOW - Duration::from_secs(1));
+        bench.adapter.capture_on(Engine::Page, chat("gg")).unwrap();
+        assert_eq!(bench.drain(), vec!["gg"]);
+    }
+
+    /// With a platform message id the check matches on the id only: the same
+    /// text with another id is a new message, the same id is the copy.
+    #[tokio::test]
+    async fn messages_with_a_platform_id_match_on_the_id_only() {
+        let (mut bench, _) = switched_bench("runner-message-id", chat_with_id("gg", "native-1"));
+        for (text, id) in [("gg", "native-2"), ("gg", "native-1"), ("gg", "native-3")] {
+            bench
+                .adapter
+                .capture_on(Engine::Page, chat_with_id(text, id))
+                .unwrap();
+        }
+        // native-1 is the replay of the first message; the others pass.
+        assert_eq!(bench.drain(), vec!["gg", "gg"]);
+    }
+
+    /// Only one engine sets the platform message id: the copy matches on
+    /// sender and text, is dropped once, and a repeat after the replay window
+    /// passes. Both orders: the id on the old engine, the id on the new one.
+    #[tokio::test]
+    async fn a_copy_with_the_id_on_one_engine_only_is_dropped_once() {
+        let cases = [
+            (
+                "runner-id-old-only",
+                chat_with_id("gift", "native-1"),
+                chat("gift"),
+            ),
+            (
+                "runner-id-new-only",
+                chat("gift"),
+                chat_with_id("gift", "native-1"),
+            ),
+        ];
+        for (name, before, replay) in cases {
+            let (mut bench, _) = switched_bench(name, before.clone());
+            bench
+                .adapter
+                .capture_on(Engine::Page, replay.clone())
+                .unwrap();
+            assert!(bench.drain().is_empty(), "{name}: the replay is a copy");
+            bench
+                .adapter
+                .capture_on(Engine::Page, replay.clone())
+                .unwrap();
+            assert_eq!(bench.drain(), vec!["gift"], "{name}: dropped once");
+            // The old entry is still there; only the window has ended.
+            let (mut bench, id) = switched_bench(&format!("{name}-after"), before);
+            bench.runner.sources.get_mut(&id).unwrap().seen.switched_at =
+                Some(Instant::now() - REPLAY_WINDOW - Duration::from_secs(1));
+            bench.adapter.capture_on(Engine::Page, replay).unwrap();
+            assert_eq!(bench.drain(), vec!["gift"], "{name}: after the window");
+        }
+    }
+
+    /// A saved source whose adapter is not registered names no engine.
+    #[tokio::test]
+    async fn a_saved_source_of_a_missing_adapter_has_no_engine() {
+        let dir = crate::settings::temp_profile("runner-missing-adapter");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SourceStore::open(&dir);
+        store
+            .put(SavedSource {
+                id: SourceId(5),
+                adapter_id: "missing".into(),
+                mode: SourceMode::Api,
+                input: SourceInput::Username("a".into()),
+            })
+            .unwrap();
+        let (ingest_tx, _ingest) = mpsc::unbounded_channel();
+        let (core_events, _events) = broadcast::channel(8);
+        let runner = SourceRunner::new(
+            Arc::new(Registry::new()),
+            ingest_tx,
+            core_events,
+            SourceStore::open(&dir),
+            71,
+        );
+        let info = runner.info(SourceId(5)).unwrap();
+        assert_eq!(info.engine, None);
+        assert_eq!(
+            info.state,
+            SourceState::Error {
+                code: CoreErrorCode::AdapterMissing
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A repeated message on one engine is not the copy of a switch.
+    #[tokio::test]
+    async fn one_engine_repeating_a_message_is_not_dropped() {
+        let mut bench = bench("runner-repeat");
+        bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("a".into()),
+            )
+            .unwrap();
+        for _ in 0..3 {
+            bench
+                .adapter
+                .capture_on(Engine::SiteProtocol, chat("gg"))
+                .unwrap();
+        }
+        assert_eq!(bench.drain(), vec!["gg", "gg", "gg"]);
+    }
+
+    /// The last engine fails: the source stops with the code, in its mode.
+    #[tokio::test]
+    async fn a_failed_last_engine_stops_the_source_with_its_code() {
+        let mut bench = bench("runner-last");
+        logged("");
+        let id = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("a".into()),
+            )
+            .unwrap();
+        bench.adapter.refuse(Engine::Page);
+        bench
+            .adapter
+            .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        bench.drain();
+        let info = bench.runner.info(id).unwrap();
+        assert_eq!(
+            info.state,
+            SourceState::Error {
+                code: CoreErrorCode::ConnectFailed
+            }
+        );
+        assert_eq!(info.mode, SourceMode::Website);
+        assert!(bench.runner.running(id).is_none());
+        assert!(bench.runner.running_ids().is_empty());
+        let lines = logged("code=source_");
+        println!("{}", lines.join("\n"));
+        assert_eq!(
+            lines.len(),
+            2,
+            "the switch to the last engine, then the stop"
+        );
+        assert!(lines[1].contains("code=source_stopped"));
+
+        // API mode has one engine and never falls back to Website mode.
+        let api = bench
+            .runner
+            .start("test", SourceMode::Api, SourceInput::Username("b".into()))
+            .unwrap();
+        bench
+            .adapter
+            .fail(Engine::Api, CoreErrorCode::SessionExpired)
+            .unwrap();
+        bench.drain();
+        let info = bench.runner.info(api).unwrap();
+        assert_eq!(info.mode, SourceMode::Api);
+        assert_eq!(info.engine, Some(Engine::Api));
+        assert_eq!(
+            info.state,
+            SourceState::Error {
+                code: CoreErrorCode::SessionExpired
+            }
+        );
+    }
+
+    /// A refused start moves on before the source exists; when every engine
+    /// refuses, the caller gets the last code and no source is left.
+    #[tokio::test]
+    async fn a_refused_start_tries_the_next_engine() {
+        let mut bench = bench("runner-refused");
+        bench.adapter.refuse(Engine::SiteProtocol);
+        let id = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("a".into()),
+            )
+            .unwrap();
+        assert_eq!(bench.runner.info(id).unwrap().engine, Some(Engine::Page));
+        assert_eq!(switches(&bench.states()), 1);
+
+        bench.adapter.refuse(Engine::Page);
+        let error = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("b".into()),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::ConnectFailed);
+        assert_eq!(bench.runner.list().len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_store_is_kept_aside_and_the_store_starts_empty() {
+        let dir = crate::settings::temp_profile("runner-damaged");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(SOURCES_FILE), b"{not json").unwrap();
+        let store = SourceStore::open(&dir);
+        assert!(store.list().is_empty());
+        assert!(dir.join("sources.json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

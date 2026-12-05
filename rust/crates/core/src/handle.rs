@@ -3,9 +3,14 @@
 //! Commands go in on an unbounded channel. Events come out on a broadcast.
 //! Command results are typed; errors are returned or emitted as coded events.
 //! Nothing here panics when a receiver goes away.
+//!
+//! [`COMMAND_CATALOG`] and [`EVENT_CATALOG`] are the complete surface: every
+//! command and event a screen or an adapter uses, under stable snake-case names
+//! (`docs/CONTRACT.md`, Names). A serialized event carries its name in `event`.
 
-use crate::adapter::{SourceId, SourceInput, SourceMode};
+use crate::adapter::{SourceId, SourceInfo, SourceInput, SourceMode, SourceState};
 use crate::error::{CoreError, CoreErrorCode};
+use crate::logging::LogEntry;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -27,9 +32,19 @@ pub struct OverlayStatus {
     pub has_token: bool,
 }
 
+/// One signed-in account, as `accounts_list` reports it. The name and id come
+/// from the platform; no token and no cookie value is ever placed here.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Account {
+    pub adapter_id: String,
+    pub mode: SourceMode,
+    pub name: String,
+    pub id: String,
+}
+
 /// Coded events. Payloads carry data, never sentences.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "event", rename_all = "snake_case")]
 pub enum CoreEvent {
     RelayStatus {
         status: RelayStatus,
@@ -55,13 +70,34 @@ pub enum CoreEvent {
     SettingsChanged {
         key: String,
     },
+    /// One source changed state: started, connected, switched engine or
+    /// stopped with a code.
+    SourceState {
+        info: SourceInfo,
+    },
+    /// The set of running sources changed. A screen reloads `source_list`.
+    SourcesChanged,
+    /// The hub published a message on the dock channel (out 4). The payload
+    /// is the dock payload; `source_id` is `None` for a message the hub made
+    /// itself (host or bot echo).
+    Message {
+        source_id: Option<u64>,
+        payload: Value,
+    },
+    /// A mode of an adapter signed in or out.
+    SigninChanged {
+        adapter_id: String,
+        mode: SourceMode,
+        signed_in: bool,
+    },
     TestControlReady {
         port: u16,
     },
     Shutdown,
 }
 
-/// Commands accepted in T147. New features add variants, not side channels.
+/// Commands accepted by the core. New features add variants, not side
+/// channels. The name of each variant is in [`COMMAND_CATALOG`].
 #[derive(Debug)]
 pub enum CoreCommand {
     RelayStatus {
@@ -82,6 +118,18 @@ pub enum CoreCommand {
         frame: Value,
         reply: oneshot::Sender<Result<Option<Value>, CoreError>>,
     },
+    /// Every known source: running, failed, and saved sources that are
+    /// stopped.
+    Sources {
+        reply: oneshot::Sender<Result<Vec<SourceInfo>, CoreError>>,
+    },
+    /// One running source.
+    SourceState {
+        id: SourceId,
+        reply: oneshot::Sender<Result<SourceState, CoreError>>,
+    },
+    /// Start one source of a registered adapter on the mode's preferred
+    /// engine.
     SourceStart {
         adapter_id: String,
         mode: SourceMode,
@@ -91,6 +139,70 @@ pub enum CoreCommand {
     SourceStop {
         id: SourceId,
         reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Start a known source again from the mode's preferred engine: a saved
+    /// source that is stopped, a source that failed, or a running one.
+    SourceRestart {
+        id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Save a new source in the profile. It is not started.
+    SourceAdd {
+        adapter_id: String,
+        mode: SourceMode,
+        input: SourceInput,
+        reply: oneshot::Sender<Result<SourceId, CoreError>>,
+    },
+    /// Change the mode or the channel of a saved source. A running source
+    /// restarts on the new values.
+    SourceEdit {
+        id: SourceId,
+        mode: SourceMode,
+        input: SourceInput,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Stop and delete a saved source.
+    SourceRemove {
+        id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Post text through one running source, cut to the engine's length limit.
+    Send {
+        source_id: SourceId,
+        text: String,
+        bot: bool,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Sign in one mode of an adapter. The vault and the Edge flow are T149
+    /// and T157; until they land this answers `not_implemented`.
+    SigninStart {
+        adapter_id: String,
+        mode: SourceMode,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Cancel a sign-in that is waiting for the user.
+    SigninCancel {
+        adapter_id: String,
+        mode: SourceMode,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Store the user's API client (id and optional secret) of an adapter in
+    /// the vault. The Settings screen calls it; nothing else writes the client.
+    SigninClientSet {
+        adapter_id: String,
+        client_id: String,
+        client_secret: Option<String>,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Sign out one mode of an adapter and drop its stored credential.
+    Signout {
+        adapter_id: String,
+        mode: SourceMode,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Signed-in accounts of every adapter, from the credential store.
+    Accounts {
+        reply: oneshot::Sender<Result<Vec<Account>, CoreError>>,
     },
     SettingsGet {
         key: String,
@@ -109,10 +221,59 @@ pub enum CoreCommand {
         snapshot: Value,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    /// The last `limit` lines of the core log, oldest first.
+    LogTail {
+        limit: usize,
+        reply: oneshot::Sender<Result<Vec<LogEntry>, CoreError>>,
+    },
     Shutdown {
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
 }
+
+/// Every command name in the catalog, in the form the window and the adapters
+/// use. Sorted, no duplicates.
+pub const COMMAND_CATALOG: &[&str] = &[
+    "accounts_list",
+    "hub_frame",
+    "log_tail",
+    "overlay_rotate_token",
+    "overlay_start",
+    "overlay_status",
+    "relay_status",
+    "send",
+    "settings_get",
+    "settings_set",
+    "shutdown",
+    "signin_cancel",
+    "signin_client_set",
+    "signin_start",
+    "signout",
+    "source_add",
+    "source_edit",
+    "source_list",
+    "source_remove",
+    "source_restart",
+    "source_start",
+    "source_state",
+    "source_stop",
+];
+
+/// Every event name in the catalog, in the form a screen matches on. Sorted,
+/// no duplicates.
+pub const EVENT_CATALOG: &[&str] = &[
+    "message",
+    "overlay_error",
+    "overlay_status",
+    "relay_error",
+    "relay_status",
+    "settings_changed",
+    "shutdown",
+    "signin_changed",
+    "source_state",
+    "sources_changed",
+    "test_control_ready",
+];
 
 /// Cloneable handle held by the window and adapters.
 #[derive(Clone)]
@@ -187,6 +348,16 @@ impl CoreHandle {
             .await
     }
 
+    /// Every running source, with its adapter, mode, engine and state.
+    pub async fn sources(&self) -> Result<Vec<SourceInfo>, CoreError> {
+        self.request(|reply| CoreCommand::Sources { reply }).await
+    }
+
+    pub async fn source_state(&self, id: SourceId) -> Result<SourceState, CoreError> {
+        self.request(|reply| CoreCommand::SourceState { id, reply })
+            .await
+    }
+
     pub async fn source_start(
         &self,
         adapter_id: &str,
@@ -206,6 +377,116 @@ impl CoreHandle {
     pub async fn source_stop(&self, id: SourceId) -> Result<(), CoreError> {
         self.request(|reply| CoreCommand::SourceStop { id, reply })
             .await
+    }
+
+    pub async fn source_restart(&self, id: SourceId) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::SourceRestart { id, reply })
+            .await
+    }
+
+    pub async fn source_add(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<SourceId, CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::SourceAdd {
+            adapter_id,
+            mode,
+            input,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn source_edit(
+        &self,
+        id: SourceId,
+        mode: SourceMode,
+        input: SourceInput,
+    ) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::SourceEdit {
+            id,
+            mode,
+            input,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn source_remove(&self, id: SourceId) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::SourceRemove { id, reply })
+            .await
+    }
+
+    /// Post text through one running source.
+    pub async fn send_text(
+        &self,
+        source_id: SourceId,
+        text: &str,
+        bot: bool,
+    ) -> Result<(), CoreError> {
+        let text = text.to_string();
+        self.request(|reply| CoreCommand::Send {
+            source_id,
+            text,
+            bot,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn signin_start(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::SigninStart {
+            adapter_id,
+            mode,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn signin_cancel(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::SigninCancel {
+            adapter_id,
+            mode,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn signin_client_set(
+        &self,
+        adapter_id: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let adapter_id = adapter_id.to_string();
+        let client_id = client_id.to_string();
+        let client_secret = client_secret.map(str::to_string);
+        self.request(|reply| CoreCommand::SigninClientSet {
+            adapter_id,
+            client_id,
+            client_secret,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn signout(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::Signout {
+            adapter_id,
+            mode,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn accounts(&self) -> Result<Vec<Account>, CoreError> {
+        self.request(|reply| CoreCommand::Accounts { reply }).await
     }
 
     pub async fn settings_get(&self, key: &str) -> Result<Value, CoreError> {
@@ -228,31 +509,423 @@ impl CoreHandle {
             .await
     }
 
+    /// The last `limit` lines of the core log.
+    pub async fn log_tail(&self, limit: usize) -> Result<Vec<LogEntry>, CoreError> {
+        self.request(|reply| CoreCommand::LogTail { limit, reply })
+            .await
+    }
+
     pub async fn shutdown(&self) -> Result<(), CoreError> {
         self.request(|reply| CoreCommand::Shutdown { reply }).await
     }
 }
 
-fn command_name(command: &CoreCommand) -> &'static str {
+/// The catalog name of a command.
+pub fn command_name(command: &CoreCommand) -> &'static str {
     match command {
-        CoreCommand::RelayStatus { .. } => "relay.status",
-        CoreCommand::OverlayStatus { .. } => "overlay.status",
-        CoreCommand::OverlayStart { .. } => "overlay.start",
-        CoreCommand::OverlayRotateToken { .. } => "overlay.rotate_token",
-        CoreCommand::HubFrame { .. } => "hub.frame",
-        CoreCommand::SourceStart { .. } => "source.start",
-        CoreCommand::SourceStop { .. } => "source.stop",
-        CoreCommand::SettingsGet { .. } => "settings.get",
-        CoreCommand::SettingsSet { .. } => "settings.set",
+        CoreCommand::RelayStatus { .. } => "relay_status",
+        CoreCommand::OverlayStatus { .. } => "overlay_status",
+        CoreCommand::OverlayStart { .. } => "overlay_start",
+        CoreCommand::OverlayRotateToken { .. } => "overlay_rotate_token",
+        CoreCommand::HubFrame { .. } => "hub_frame",
+        CoreCommand::Sources { .. } => "source_list",
+        CoreCommand::SourceState { .. } => "source_state",
+        CoreCommand::SourceStart { .. } => "source_start",
+        CoreCommand::SourceStop { .. } => "source_stop",
+        CoreCommand::SourceRestart { .. } => "source_restart",
+        CoreCommand::SourceAdd { .. } => "source_add",
+        CoreCommand::SourceEdit { .. } => "source_edit",
+        CoreCommand::SourceRemove { .. } => "source_remove",
+        CoreCommand::Send { .. } => "send",
+        CoreCommand::SigninStart { .. } => "signin_start",
+        CoreCommand::SigninCancel { .. } => "signin_cancel",
+        CoreCommand::SigninClientSet { .. } => "signin_client_set",
+        CoreCommand::Signout { .. } => "signout",
+        CoreCommand::Accounts { .. } => "accounts_list",
+        CoreCommand::SettingsGet { .. } => "settings_get",
+        CoreCommand::SettingsSet { .. } => "settings_set",
         #[cfg(feature = "test-control")]
-        CoreCommand::SettingsReset { .. } => "settings.reset",
+        CoreCommand::SettingsReset { .. } => "settings_reset",
+        CoreCommand::LogTail { .. } => "log_tail",
         CoreCommand::Shutdown { .. } => "shutdown",
+    }
+}
+
+/// The catalog name of an event.
+pub fn event_name(event: &CoreEvent) -> &'static str {
+    match event {
+        CoreEvent::RelayStatus { .. } => "relay_status",
+        CoreEvent::RelayError { .. } => "relay_error",
+        CoreEvent::OverlayStatus { .. } => "overlay_status",
+        CoreEvent::OverlayError { .. } => "overlay_error",
+        CoreEvent::SettingsChanged { .. } => "settings_changed",
+        CoreEvent::SourceState { .. } => "source_state",
+        CoreEvent::SourcesChanged => "sources_changed",
+        CoreEvent::Message { .. } => "message",
+        CoreEvent::SigninChanged { .. } => "signin_changed",
+        CoreEvent::TestControlReady { .. } => "test_control_ready",
+        CoreEvent::Shutdown => "shutdown",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One dummy instance of each catalog command, so the name table and the
+    /// catalog cannot drift apart.
+    fn sample_command(name: &str) -> CoreCommand {
+        match name {
+            "relay_status" => CoreCommand::RelayStatus {
+                reply: oneshot::channel().0,
+            },
+            "overlay_status" => CoreCommand::OverlayStatus {
+                reply: oneshot::channel().0,
+            },
+            "overlay_start" => CoreCommand::OverlayStart {
+                reply: oneshot::channel().0,
+            },
+            "overlay_rotate_token" => CoreCommand::OverlayRotateToken {
+                reply: oneshot::channel().0,
+            },
+            "hub_frame" => CoreCommand::HubFrame {
+                frame: Value::Null,
+                reply: oneshot::channel().0,
+            },
+            "source_list" => CoreCommand::Sources {
+                reply: oneshot::channel().0,
+            },
+            "source_state" => CoreCommand::SourceState {
+                id: SourceId(1),
+                reply: oneshot::channel().0,
+            },
+            "source_start" => CoreCommand::SourceStart {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                input: SourceInput::Username("test".into()),
+                reply: oneshot::channel().0,
+            },
+            "source_stop" => CoreCommand::SourceStop {
+                id: SourceId(1),
+                reply: oneshot::channel().0,
+            },
+            "source_restart" => CoreCommand::SourceRestart {
+                id: SourceId(1),
+                reply: oneshot::channel().0,
+            },
+            "source_add" => CoreCommand::SourceAdd {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                input: SourceInput::Username("test".into()),
+                reply: oneshot::channel().0,
+            },
+            "source_edit" => CoreCommand::SourceEdit {
+                id: SourceId(1),
+                mode: SourceMode::Api,
+                input: SourceInput::Username("test".into()),
+                reply: oneshot::channel().0,
+            },
+            "source_remove" => CoreCommand::SourceRemove {
+                id: SourceId(1),
+                reply: oneshot::channel().0,
+            },
+            "send" => CoreCommand::Send {
+                source_id: SourceId(1),
+                text: String::new(),
+                bot: false,
+                reply: oneshot::channel().0,
+            },
+            "signin_start" => CoreCommand::SigninStart {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                reply: oneshot::channel().0,
+            },
+            "signin_cancel" => CoreCommand::SigninCancel {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                reply: oneshot::channel().0,
+            },
+            "signin_client_set" => CoreCommand::SigninClientSet {
+                adapter_id: "test".into(),
+                client_id: String::new(),
+                client_secret: None,
+                reply: oneshot::channel().0,
+            },
+            "signout" => CoreCommand::Signout {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                reply: oneshot::channel().0,
+            },
+            "accounts_list" => CoreCommand::Accounts {
+                reply: oneshot::channel().0,
+            },
+            "settings_get" => CoreCommand::SettingsGet {
+                key: "probe".into(),
+                reply: oneshot::channel().0,
+            },
+            "settings_set" => CoreCommand::SettingsSet {
+                key: "probe".into(),
+                value: Value::Bool(true),
+                reply: oneshot::channel().0,
+            },
+            #[cfg(feature = "test-control")]
+            "settings_reset" => CoreCommand::SettingsReset {
+                snapshot: Value::Null,
+                reply: oneshot::channel().0,
+            },
+            "log_tail" => CoreCommand::LogTail {
+                limit: 10,
+                reply: oneshot::channel().0,
+            },
+            "shutdown" => CoreCommand::Shutdown {
+                reply: oneshot::channel().0,
+            },
+            other => panic!("catalog names no command called {other}"),
+        }
+    }
+
+    /// One dummy instance of each catalog event.
+    fn sample_event(name: &str) -> CoreEvent {
+        let status = RelayStatus {
+            running: false,
+            host: "127.0.0.1".into(),
+            port: 0,
+            clients: 0,
+        };
+        match name {
+            "relay_status" => CoreEvent::RelayStatus { status },
+            "relay_error" => CoreEvent::RelayError {
+                code: CoreErrorCode::PortInUse,
+                port: 0,
+            },
+            "overlay_status" => CoreEvent::OverlayStatus {
+                status: OverlayStatus {
+                    running: false,
+                    host: "127.0.0.1".into(),
+                    port: 0,
+                    has_token: false,
+                },
+            },
+            "overlay_error" => CoreEvent::OverlayError {
+                code: CoreErrorCode::PortInUse,
+                port: 0,
+            },
+            "settings_changed" => CoreEvent::SettingsChanged {
+                key: "probe".into(),
+            },
+            "source_state" => CoreEvent::SourceState {
+                info: SourceInfo {
+                    id: SourceId(1),
+                    adapter_id: "test".into(),
+                    mode: SourceMode::Api,
+                    engine: Some(crate::adapter::Engine::Api),
+                    input: SourceInput::Username("test".into()),
+                    state: SourceState::Connected,
+                },
+            },
+            "sources_changed" => CoreEvent::SourcesChanged,
+            "message" => CoreEvent::Message {
+                source_id: Some(1),
+                payload: serde_json::json!({ "chatmessage": "hello", "out": 4 }),
+            },
+            "signin_changed" => CoreEvent::SigninChanged {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                signed_in: true,
+            },
+            "test_control_ready" => CoreEvent::TestControlReady { port: 0 },
+            "shutdown" => CoreEvent::Shutdown,
+            other => panic!("catalog names no event called {other}"),
+        }
+    }
+
+    /// Every serialized event, with each source state and each input kind,
+    /// is valid under `$defs/event` of the contract schema. A new state or
+    /// input kind does not compile until it has a sample here.
+    #[test]
+    fn every_serialized_event_is_valid_under_the_schema() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contract/schema/core-handle.schema.json"
+        ))
+        .expect("core-handle.schema.json parses");
+        let event_schema = serde_json::json!({
+            "$schema": schema["$schema"],
+            "$defs": schema["$defs"],
+            "$ref": "#/$defs/event",
+        });
+        let validator = jsonschema::validator_for(&event_schema).expect("schema compiles");
+
+        let states = [
+            SourceState::Connecting,
+            SourceState::Connected,
+            SourceState::Switched {
+                from: crate::adapter::Engine::SiteProtocol,
+                to: crate::adapter::Engine::Page,
+                code: CoreErrorCode::ConnectFailed,
+                lost: vec![],
+            },
+            SourceState::Switched {
+                from: crate::adapter::Engine::SiteProtocol,
+                to: crate::adapter::Engine::Page,
+                code: CoreErrorCode::ConnectionLost,
+                lost: vec![crate::adapter::Capability::CaptureUserId],
+            },
+            SourceState::Error {
+                code: CoreErrorCode::AdapterMissing,
+            },
+            SourceState::Stopped,
+        ];
+        let inputs = [
+            SourceInput::Username("test".into()),
+            SourceInput::Url("https://example.test/chat".into()),
+            SourceInput::VideoId("test".into()),
+        ];
+        for state in &states {
+            match state {
+                SourceState::Connecting
+                | SourceState::Connected
+                | SourceState::Switched { .. }
+                | SourceState::Error { .. }
+                | SourceState::Stopped => {}
+            }
+        }
+        for input in &inputs {
+            match input {
+                SourceInput::Username(_) | SourceInput::Url(_) | SourceInput::VideoId(_) => {}
+            }
+        }
+
+        let mut events: Vec<CoreEvent> = EVENT_CATALOG
+            .iter()
+            .map(|name| sample_event(name))
+            .collect();
+        for state in &states {
+            for input in &inputs {
+                events.push(CoreEvent::SourceState {
+                    info: SourceInfo {
+                        id: SourceId(1),
+                        adapter_id: "test".into(),
+                        mode: SourceMode::Website,
+                        engine: Some(crate::adapter::Engine::Page),
+                        input: input.clone(),
+                        state: state.clone(),
+                    },
+                });
+            }
+        }
+        // A saved source whose adapter is not registered has no engine.
+        events.push(CoreEvent::SourceState {
+            info: SourceInfo {
+                id: SourceId(1),
+                adapter_id: "missing".into(),
+                mode: SourceMode::Api,
+                engine: None,
+                input: SourceInput::Username("test".into()),
+                state: SourceState::Error {
+                    code: CoreErrorCode::AdapterMissing,
+                },
+            },
+        });
+        for event in events {
+            let wire = serde_json::to_value(&event).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&wire)
+                .map(|error| format!("{}: {error}", error.instance_path))
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{wire} is not valid: {}",
+                errors.join("; ")
+            );
+        }
+    }
+
+    #[test]
+    fn every_catalog_command_round_trips_through_its_variant() {
+        for name in COMMAND_CATALOG {
+            assert_eq!(&command_name(&sample_command(name)), name);
+        }
+    }
+
+    #[test]
+    fn every_catalog_event_round_trips_through_its_variant() {
+        for name in EVENT_CATALOG {
+            assert_eq!(&event_name(&sample_event(name)), name);
+        }
+    }
+
+    /// A serialized event carries its catalog name in `event`, as the schema
+    /// gives it.
+    #[test]
+    fn every_event_serializes_under_its_catalog_name() {
+        for name in EVENT_CATALOG {
+            let wire = serde_json::to_value(sample_event(name)).unwrap();
+            assert_eq!(wire["event"], Value::from(*name));
+        }
+    }
+
+    #[test]
+    fn every_catalog_name_is_snake_case() {
+        for name in COMMAND_CATALOG.iter().chain(EVENT_CATALOG) {
+            assert!(crate::names::is_snake_case(name), "{name}");
+        }
+    }
+
+    /// The contract schema names the same commands and events as the catalog.
+    #[test]
+    fn the_contract_schema_names_the_catalog() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contract/schema/core-handle.schema.json"
+        ))
+        .expect("core-handle.schema.json parses");
+        let names = |kind: &str, field: &str| {
+            let mut names: Vec<String> = schema["$defs"][kind]["oneOf"]
+                .as_array()
+                .expect("oneOf list")
+                .iter()
+                .map(|entry| {
+                    entry["properties"][field]["const"]
+                        .as_str()
+                        .expect("const name")
+                        .to_string()
+                })
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(names("command", "command"), COMMAND_CATALOG);
+        assert_eq!(names("event", "event"), EVENT_CATALOG);
+        let closed_set = |def: &str| -> Vec<String> {
+            schema["$defs"][def]["enum"]
+                .as_array()
+                .expect("enum list")
+                .iter()
+                .map(|value| value.as_str().expect("name").to_string())
+                .collect()
+        };
+        let codes: Vec<&str> = CoreErrorCode::ALL
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        assert_eq!(closed_set("error_code"), codes);
+        let engines: Vec<&str> = crate::adapter::Engine::ALL
+            .iter()
+            .map(|engine| engine.as_str())
+            .collect();
+        assert_eq!(closed_set("engine"), engines);
+        let modes: Vec<&str> = SourceMode::ALL.iter().map(|mode| mode.as_str()).collect();
+        assert_eq!(closed_set("mode"), modes);
+    }
+
+    #[test]
+    fn the_catalog_is_sorted_and_has_no_duplicates() {
+        for catalog in [COMMAND_CATALOG, EVENT_CATALOG] {
+            let mut sorted = catalog.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(catalog, sorted.as_slice());
+        }
+    }
 
     #[tokio::test]
     async fn commands_and_events_are_typed() {

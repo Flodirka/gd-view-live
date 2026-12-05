@@ -4,31 +4,49 @@
 //! It has no colors, icons, display names or interface text. The window and
 //! adapters use `CoreHandle` only: commands go in, typed events come out.
 
+#[macro_use]
+mod names;
+
 pub mod adapter;
+pub mod credentials;
 pub mod error;
 pub mod guard;
 pub mod handle;
 pub mod htmltag;
 pub mod hub;
 pub(crate) mod js;
+pub mod kit;
 pub mod logging;
 pub mod overlay;
 pub mod registry;
 pub mod relay;
+pub mod runner;
 pub mod runtime;
 pub mod sanitize;
 pub mod settings;
+pub mod transport;
+
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 
 #[cfg(feature = "test-control")]
 pub mod test_control;
 
 pub use adapter::{
-    not_a_channel, Adapter, Capabilities, InputKind, SendFlags, SourceHandle, SourceInput,
-    SourceMode, Support,
+    engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, Capability,
+    CaptureCapabilities, Engine, Ingest, InputKind, InsertInto, Loopback, OAuthGrant,
+    SendCapabilities, SendFlags, SigninCapabilities, SigninData, SiteProtocolModule, Source,
+    SourceHandle, SourceId, SourceInfo, SourceInput, SourceMode, SourceSignal, SourceSink,
+    SourceState, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
 };
 pub use error::{CoreError, CoreErrorCode};
-pub use handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
+pub use handle::{
+    command_name, event_name, Account, CoreCommand, CoreEvent, CoreHandle, OverlayStatus,
+    RelayStatus, COMMAND_CATALOG, EVENT_CATALOG,
+};
 pub use hub::{HubEvent, HubHandle, HubMessage};
+pub use kit::Kit;
 pub use registry::{declared_for_mode, Registry};
+pub use runner::{SavedSource, SourceStore};
 pub use runtime::{start, CoreConfig};
 pub use settings::{profile_dir, temp_profile, SettingsStore, SCHEMA_VERSION};

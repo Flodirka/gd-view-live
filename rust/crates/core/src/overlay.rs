@@ -208,7 +208,8 @@ pub async fn start(
         token: RwLock::new(token),
         root: config.root.clone(),
         host: config.host,
-        port: config.port,
+        // Port 0 asks the system for a free port; the status reports the bound one.
+        port: listener.local_addr().map_err(CoreError::from)?.port(),
     });
     let (control, mut receiver) = mpsc::unbounded_channel::<()>();
     let handle = OverlayHandle {
@@ -442,14 +443,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    async fn free_port() -> u16 {
-        std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
     async fn get(port: u16, path: &str) -> (StatusCode, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let request =
@@ -482,7 +475,7 @@ mod tests {
         let (events, mut rx) = broadcast::channel(8);
         let config = OverlayConfig {
             host: DEFAULT_HOST,
-            port: free_port().await,
+            port: 0,
             root: dir.join("absent"),
         };
         let error = match start(&config, &settings, events).await {
@@ -524,14 +517,14 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("probe.html"), b"<html>probe</html>").unwrap();
         let settings = SettingsStore::open(&dir).unwrap();
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
         let config = OverlayConfig {
             host: DEFAULT_HOST,
-            port,
+            port: 0,
             root: dir.clone(),
         };
         let handle = start(&config, &settings, events).await.unwrap();
+        let port = handle.status().await.port;
         let token = settings.get(TOKEN_KEY).as_str().unwrap().to_string();
         assert_eq!(token.len(), 64);
         assert_eq!(
@@ -574,14 +567,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("probe.html"), b"<html>probe</html>").unwrap();
         let settings = SettingsStore::open(&dir).unwrap();
-        let port = free_port().await;
         let (events, _) = broadcast::channel(8);
         let config = OverlayConfig {
             host: DEFAULT_HOST,
-            port,
+            port: 0,
             root: dir.clone(),
         };
         let handle = start(&config, &settings, events).await.unwrap();
+        let port = handle.status().await.port;
         let token = settings.get(TOKEN_KEY).as_str().unwrap().to_string();
         assert_eq!(token.len(), 64);
         let (status, body) = get(port, &format!("/{token}/probe.html")).await;

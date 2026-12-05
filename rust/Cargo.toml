@@ -1,7 +1,8 @@
-# Rust workspace: boundary contract, fixture runner and the GD View Live core.
+# Rust workspace: boundary contract, fixture runner, the GD View Live core and
+# the app (core and window in one process).
 [workspace]
 resolver = "2"
-members = ["crates/contract", "crates/core", "crates/fixtures"]
+members = ["crates/app", "crates/contract", "crates/core", "crates/fixtures"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +12,7 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = { version = "0.4.35", features = ["std"] }
+jsonschema = { version = "0.30", default-features = false }
 
 [profile.release]
 opt-level = 3

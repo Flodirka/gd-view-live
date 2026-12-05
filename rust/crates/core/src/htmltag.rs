@@ -14,6 +14,7 @@ pub trait TagSink {
 pub fn scan(html: &str, sink: &mut dyn TagSink) {
     let chars: Vec<char> = html.chars().collect();
     let len = chars.len();
+    let mut last_pos = 0usize;
     let mut tag_start: Option<usize> = None;
     let mut quote_start: Option<char> = None;
     let mut current_pos = 0usize;
@@ -21,7 +22,6 @@ pub fn scan(html: &str, sink: &mut dyn TagSink) {
         let c = chars[current_pos];
         let Some(start) = tag_start else {
             if c == '<' {
-                sink.text(&slice_chars(&chars, 0, current_pos));
                 tag_start = Some(current_pos);
             }
             current_pos += 1;
@@ -30,18 +30,17 @@ pub fn scan(html: &str, sink: &mut dyn TagSink) {
         match quote_start {
             None => {
                 if c == '<' {
+                    sink.text(&slice_chars(&chars, last_pos, current_pos));
                     tag_start = Some(current_pos);
+                    last_pos = current_pos;
                 } else if c == '>' || current_pos + 1 == len {
+                    sink.text(&slice_chars(&chars, last_pos, start));
                     let current_html = slice_chars(&chars, start, current_pos + 1);
                     let name = get_tag_name(&current_html);
                     let closing = current_html.starts_with("</");
                     sink.tag(&name, &current_html, closing);
+                    last_pos = current_pos + 1;
                     tag_start = None;
-                    sink.text(&slice_chars(
-                        &chars,
-                        current_pos + 1,
-                        len.min(current_pos + 1),
-                    ));
                 } else if c == '"' || c == '\'' {
                     let mut step = 1usize;
                     while let Some(previous) = current_pos.checked_sub(step) {
@@ -65,13 +64,16 @@ pub fn scan(html: &str, sink: &mut dyn TagSink) {
         }
         current_pos += 1;
     }
+    if last_pos < len {
+        sink.text(&slice_chars(&chars, last_pos, len));
+    }
 }
 
 // The tag parser of the vendored HTML filter, ported from the `parser`
 // module of `thirdparty/xss.min.js` as bundled in `app/libs/objects.js`.
 // One implementation serves the relay sanitizer (`sanitize::filter_xss`) and
-// the text extraction the hub uses to compare messages
-// (`sanitize::strip_html_to_text`).
+// the text extraction the hub uses to compare own-reply copies
+// (`hub::normalize_for_tracking`).
 
 use crate::js::JS_SPACE;
 

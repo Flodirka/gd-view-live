@@ -1,0 +1,411 @@
+//! Credentials (`docs/PLATFORMS.md`, Rust core: sources and transports;
+//! Website transport, Sign-in).
+//!
+//! One store for every secret: the vault keeps each namespace as one record
+//! encrypted with the Windows user's key (DPAPI). API tokens and Website
+//! sessions are typed views of the vault, one namespace per adapter and mode.
+//! The OAuth loopback kit signs an API mode in; a [`WebsiteSigninFlow`]
+//! signs a Website mode in. No token and no cookie value leaves this module in
+//! an event, a log line or an `Account`.
+
+mod dpapi;
+pub mod oauth;
+mod vault;
+
+pub use vault::Vault;
+
+use crate::adapter::{SourceMode, WebsiteSignin};
+use crate::error::{CoreError, CoreErrorCode};
+use crate::handle::Account;
+use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+
+/// The account a credential belongs to, as the platform names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountName {
+    pub id: String,
+    pub name: String,
+}
+
+/// An API mode credential.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiToken {
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    /// Expiry as Unix seconds, when the provider gives one.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Set by the adapter once it asked the platform who signed in.
+    #[serde(default)]
+    pub account: Option<AccountName>,
+}
+
+/// The debug form never shows a secret.
+impl std::fmt::Debug for ApiToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiToken")
+            .field("expires_at", &self.expires_at)
+            .field("scopes", &self.scopes)
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The user's app at an API provider: the client id and, for a provider that
+/// asks for one, the client secret. The user enters them in Settings; they
+/// live only in the vault.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthClient {
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+}
+
+impl OAuthClient {
+    /// The secret, when one is stored and not blank.
+    pub fn secret(&self) -> Option<&str> {
+        self.client_secret
+            .as_deref()
+            .filter(|secret| !secret.trim().is_empty())
+    }
+}
+
+/// The debug form never shows the secret.
+impl std::fmt::Debug for OAuthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthClient")
+            .field("client_id", &self.client_id)
+            .field("has_secret", &self.secret().is_some())
+            .finish()
+    }
+}
+
+/// One website cookie.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    /// Expiry as Unix seconds; `None` for a session cookie.
+    #[serde(default)]
+    pub expires: Option<u64>,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(default)]
+    pub http_only: bool,
+}
+
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cookie")
+            .field("name", &self.name)
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A Website mode credential: the cookies of one signed-in account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebsiteSession {
+    #[serde(default)]
+    pub account: Option<AccountName>,
+    pub cookies: Vec<Cookie>,
+}
+
+/// The Website sign-in contract: the installed browser with the app's own
+/// profile opens the sign-in address, the user signs in, and the flow returns
+/// the cookies of the cookie domain. Dropping the future cancels it.
+pub trait WebsiteSigninFlow: Send + Sync {
+    fn sign_in(
+        &self,
+        adapter_id: &str,
+        signin: WebsiteSignin,
+    ) -> Pin<Box<dyn Future<Output = Result<WebsiteSession, CoreError>> + Send>>;
+}
+
+/// The vault namespace of one adapter and mode, for example `api.<id>`.
+fn namespace(adapter_id: &str, mode: SourceMode) -> String {
+    format!("{}.{adapter_id}", mode.as_str())
+}
+
+/// The vault namespace of an adapter's API client, `client.<id>`.
+fn client_namespace(adapter_id: &str) -> String {
+    format!("client.{adapter_id}")
+}
+
+fn read<T: serde::de::DeserializeOwned>(vault: &Vault, name: &str) -> Result<Option<T>, CoreError> {
+    match vault.get(name)? {
+        Some(value) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo)),
+        None => Ok(None),
+    }
+}
+
+fn write<T: Serialize>(vault: &Vault, name: &str, record: &T) -> Result<(), CoreError> {
+    let value =
+        serde_json::to_value(record).map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))?;
+    vault.put(name, &value)
+}
+
+/// Typed access to the vault: API tokens and Website sessions. Cloning shares
+/// the one vault.
+#[derive(Clone)]
+pub struct Credentials {
+    vault: Arc<Vault>,
+}
+
+impl Credentials {
+    /// The credentials of a profile, in `<profile>/vault`.
+    pub fn open(profile: &Path) -> Self {
+        Self {
+            vault: Arc::new(Vault::open(&profile.join("vault"))),
+        }
+    }
+
+    pub fn api_token(&self, adapter_id: &str) -> Result<Option<ApiToken>, CoreError> {
+        read(&self.vault, &namespace(adapter_id, SourceMode::Api))
+    }
+
+    pub fn set_api_token(&self, adapter_id: &str, token: &ApiToken) -> Result<(), CoreError> {
+        write(&self.vault, &namespace(adapter_id, SourceMode::Api), token)
+    }
+
+    pub fn website_session(&self, adapter_id: &str) -> Result<Option<WebsiteSession>, CoreError> {
+        read(&self.vault, &namespace(adapter_id, SourceMode::Website))
+    }
+
+    pub fn set_website_session(
+        &self,
+        adapter_id: &str,
+        session: &WebsiteSession,
+    ) -> Result<(), CoreError> {
+        write(
+            &self.vault,
+            &namespace(adapter_id, SourceMode::Website),
+            session,
+        )
+    }
+
+    /// The API client the user stored for an adapter.
+    pub fn oauth_client(&self, adapter_id: &str) -> Result<Option<OAuthClient>, CoreError> {
+        read(&self.vault, &client_namespace(adapter_id))
+    }
+
+    pub fn set_oauth_client(
+        &self,
+        adapter_id: &str,
+        client: &OAuthClient,
+    ) -> Result<(), CoreError> {
+        write(&self.vault, &client_namespace(adapter_id), client)
+    }
+
+    /// Write cookies the website renewed back into the stored session: a
+    /// cookie with the same name, domain and path is replaced, a new one is
+    /// added. Without a stored session this answers `session_missing`.
+    pub fn renew_cookies(&self, adapter_id: &str, cookies: &[Cookie]) -> Result<(), CoreError> {
+        let name = namespace(adapter_id, SourceMode::Website);
+        self.vault.update(&name, |stored| {
+            let stored = stored.ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+            let mut session: WebsiteSession = serde_json::from_value(stored)
+                .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))?;
+            for cookie in cookies {
+                let same = |stored: &Cookie| {
+                    stored.name == cookie.name
+                        && stored.domain == cookie.domain
+                        && stored.path == cookie.path
+                };
+                match session.cookies.iter_mut().find(|stored| same(stored)) {
+                    Some(stored) => *stored = cookie.clone(),
+                    None => session.cookies.push(cookie.clone()),
+                }
+            }
+            serde_json::to_value(&session).map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
+        })
+    }
+
+    /// Drop the credential of one mode. True when one was stored.
+    pub fn sign_out(&self, adapter_id: &str, mode: SourceMode) -> Result<bool, CoreError> {
+        self.vault.remove(&namespace(adapter_id, mode))
+    }
+
+    /// Every stored credential as an account: adapter, mode and the account
+    /// name the platform gave, never a secret.
+    pub fn accounts(&self) -> Result<Vec<Account>, CoreError> {
+        let mut accounts = Vec::new();
+        for name in self.vault.namespaces()? {
+            // Other namespaces (an API client) are not accounts.
+            let Some((mode, adapter_id)) = name
+                .split_once('.')
+                .and_then(|(mode, adapter_id)| Some((SourceMode::from_name(mode)?, adapter_id)))
+            else {
+                continue;
+            };
+            let account = match mode {
+                SourceMode::Api => self.api_token(adapter_id)?.and_then(|token| token.account),
+                SourceMode::Website => self
+                    .website_session(adapter_id)?
+                    .and_then(|session| session.account),
+            };
+            let account = account.unwrap_or_default();
+            accounts.push(Account {
+                adapter_id: adapter_id.to_string(),
+                mode,
+                name: account.name,
+                id: account.id,
+            });
+        }
+        Ok(accounts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie(name: &str, value: &str) -> Cookie {
+        Cookie {
+            name: name.into(),
+            value: value.into(),
+            domain: "test.invalid".into(),
+            path: "/".into(),
+            expires: None,
+            secure: true,
+            http_only: true,
+        }
+    }
+
+    #[test]
+    fn tokens_and_sessions_round_trip_and_list_as_accounts() {
+        let dir = crate::settings::temp_profile("credentials-round-trip");
+        let _ = std::fs::remove_dir_all(&dir);
+        let credentials = Credentials::open(&dir);
+        let token = ApiToken {
+            access_token: "token-secret-one".into(),
+            refresh_token: Some("refresh-secret-one".into()),
+            expires_at: Some(1_900_000_000),
+            scopes: vec!["chat:read".into()],
+            account: Some(AccountName {
+                id: "1".into(),
+                name: "viewer_one".into(),
+            }),
+        };
+        credentials.set_api_token("test", &token).unwrap();
+        credentials
+            .set_website_session(
+                "test",
+                &WebsiteSession {
+                    account: None,
+                    cookies: vec![cookie("auth", "cookie-secret-one")],
+                },
+            )
+            .unwrap();
+        assert_eq!(credentials.api_token("test").unwrap(), Some(token));
+        let client = OAuthClient {
+            client_id: "test-client".into(),
+            client_secret: Some("client-secret-one".into()),
+        };
+        credentials.set_oauth_client("test", &client).unwrap();
+        assert_eq!(credentials.oauth_client("test").unwrap(), Some(client));
+        assert_eq!(credentials.oauth_client("other").unwrap(), None);
+
+        credentials
+            .renew_cookies(
+                "test",
+                &[cookie("auth", "cookie-secret-two"), cookie("new", "v")],
+            )
+            .unwrap();
+        let session = credentials.website_session("test").unwrap().unwrap();
+        assert_eq!(session.cookies.len(), 2);
+        assert_eq!(session.cookies[0].value, "cookie-secret-two");
+
+        let mut accounts = credentials.accounts().unwrap();
+        accounts.sort_by_key(|account| account.mode.as_str());
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].mode, SourceMode::Api);
+        assert_eq!(accounts[0].name, "viewer_one");
+        assert_eq!(accounts[1].name, "");
+
+        // Nothing in plain text on disk.
+        for entry in std::fs::read_dir(dir.join("vault")).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            for secret in [
+                "token-secret",
+                "refresh-secret",
+                "cookie-secret",
+                "client-secret",
+                "viewer_one",
+            ] {
+                assert!(!text.contains(secret), "{secret} on disk");
+            }
+        }
+        assert!(!format!("{:?}", credentials.api_token("test").unwrap()).contains("secret"));
+        assert!(!format!("{session:?}").contains("secret"));
+        let client = credentials.oauth_client("test").unwrap().unwrap();
+        assert!(!format!("{client:?}").contains("client-secret"));
+
+        assert!(credentials.sign_out("test", SourceMode::Api).unwrap());
+        assert!(!credentials.sign_out("test", SourceMode::Api).unwrap());
+        assert_eq!(credentials.api_token("test").unwrap(), None);
+        assert_eq!(
+            credentials.renew_cookies("other", &[]).unwrap_err().code,
+            CoreErrorCode::SessionMissing
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two sources of one adapter share one Website session and renew
+    /// different cookies at the same time: neither renewal is lost.
+    #[test]
+    fn concurrent_cookie_renewals_keep_both_cookies() {
+        let dir = crate::settings::temp_profile("credentials-concurrent");
+        let _ = std::fs::remove_dir_all(&dir);
+        let credentials = Credentials::open(&dir);
+        credentials
+            .set_website_session(
+                "test",
+                &WebsiteSession {
+                    account: None,
+                    cookies: vec![cookie("one", "0"), cookie("two", "0")],
+                },
+            )
+            .unwrap();
+        let renewers: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|name| {
+                let credentials = credentials.clone();
+                std::thread::spawn(move || {
+                    for round in 1..=100 {
+                        credentials
+                            .renew_cookies("test", &[cookie(name, &round.to_string())])
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for renewer in renewers {
+            renewer.join().unwrap();
+        }
+        let session = credentials.website_session("test").unwrap().unwrap();
+        let value = |name: &str| {
+            session
+                .cookies
+                .iter()
+                .find(|cookie| cookie.name == name)
+                .map(|cookie| cookie.value.clone())
+        };
+        assert_eq!(session.cookies.len(), 2);
+        assert_eq!(value("one").as_deref(), Some("100"));
+        assert_eq!(value("two").as_deref(), Some("100"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

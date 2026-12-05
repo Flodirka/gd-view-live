@@ -1,0 +1,79 @@
+{
+  "covers": [
+    "B1:relay-reply-copy"
+  ],
+  "ignore": [
+    "$.id",
+    "$.timestamp"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "own-reply-copy-case",
+  "steps": [
+    {
+      "send": {
+        "frame": {
+          "dockInput": true,
+          "response": "Hello there",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "Hello there",
+          "chatname": "Host",
+          "host": true,
+          "textonly": true,
+          "type": "socialstream"
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "HELLO THERE",
+        "chatname": "viewer_one",
+        "textonly": false,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect": {
+        "frame": {
+          "chatmessage": "HELLO THERE",
+          "chatname": "viewer_one",
+          "tid": 71
+        },
+        "listener": "window"
+      }
+    },
+    {
+      "inject_capture": {
+        "chatmessage": "<b>Hello</b>  there",
+        "chatname": "host_account",
+        "textonly": false,
+        "type": "twitch"
+      }
+    },
+    {
+      "expect_none": {
+        "frame": {
+          "chatmessage": "<b>Hello</b>  there",
+          "chatname": "host_account"
+        },
+        "listener": "window",
+        "wait_ms": 800
+      }
+    }
+  ],
+  "timeout_ms": 3000
+}
