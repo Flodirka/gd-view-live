@@ -186,6 +186,14 @@ pub enum CoreCommand {
         mode: SourceMode,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    /// Store the user's API client (id and optional secret) of an adapter in
+    /// the vault. The Settings screen calls it; nothing else writes the client.
+    SigninClientSet {
+        adapter_id: String,
+        client_id: String,
+        client_secret: Option<String>,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
     /// Sign out one mode of an adapter and drop its stored credential.
     Signout {
         adapter_id: String,
@@ -238,6 +246,7 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "settings_set",
     "shutdown",
     "signin_cancel",
+    "signin_client_set",
     "signin_start",
     "signout",
     "source_add",
@@ -448,6 +457,24 @@ impl CoreHandle {
         .await
     }
 
+    pub async fn signin_client_set(
+        &self,
+        adapter_id: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let adapter_id = adapter_id.to_string();
+        let client_id = client_id.to_string();
+        let client_secret = client_secret.map(str::to_string);
+        self.request(|reply| CoreCommand::SigninClientSet {
+            adapter_id,
+            client_id,
+            client_secret,
+            reply,
+        })
+        .await
+    }
+
     pub async fn signout(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
         let adapter_id = adapter_id.to_string();
         self.request(|reply| CoreCommand::Signout {
@@ -512,6 +539,7 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::Send { .. } => "send",
         CoreCommand::SigninStart { .. } => "signin_start",
         CoreCommand::SigninCancel { .. } => "signin_cancel",
+        CoreCommand::SigninClientSet { .. } => "signin_client_set",
         CoreCommand::Signout { .. } => "signout",
         CoreCommand::Accounts { .. } => "accounts_list",
         CoreCommand::SettingsGet { .. } => "settings_get",
@@ -615,6 +643,12 @@ mod tests {
             "signin_cancel" => CoreCommand::SigninCancel {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
+                reply: oneshot::channel().0,
+            },
+            "signin_client_set" => CoreCommand::SigninClientSet {
+                adapter_id: "test".into(),
+                client_id: String::new(),
+                client_secret: None,
                 reply: oneshot::channel().0,
             },
             "signout" => CoreCommand::Signout {

@@ -1,7 +1,7 @@
 //! Core runtime: one current-thread Tokio runtime on one background thread.
 
-use crate::adapter::{Adapter, SourceMode};
-use crate::credentials::oauth;
+use crate::adapter::{Adapter, SigninData, SourceMode};
+use crate::credentials::{oauth, OAuthClient};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
 use crate::hub::{self, HubConfig, HubHandle};
@@ -160,25 +160,55 @@ fn no_hub() -> CoreError {
 /// Run one sign-in: the OAuth loopback kit in the system browser for API
 /// mode, the kit's Website sign-in flow for Website mode. The credential is
 /// stored on success.
+/// The sign-in data of a registered adapter, or `adapter_missing`.
+fn adapter_signin(registry: &Registry, adapter_id: &str) -> Result<SigninData, CoreError> {
+    if registry.get(adapter_id).is_none() {
+        return Err(CoreError::with_data(
+            CoreErrorCode::AdapterMissing,
+            serde_json::json!({ "adapter": adapter_id }),
+        ));
+    }
+    Ok(registry.signin(adapter_id))
+}
+
+fn signin_not_declared(adapter_id: &str, mode: SourceMode) -> CoreError {
+    CoreError::with_data(
+        CoreErrorCode::SigninNotDeclared,
+        serde_json::json!({ "adapter": adapter_id, "mode": mode }),
+    )
+}
+
+/// Store the user's API client of an adapter that declares API sign-in. A
+/// blank client id answers `client_id_missing`; a blank secret stores none.
+fn set_signin_client(
+    kit: &Kit,
+    registry: &Registry,
+    adapter_id: &str,
+    client_id: &str,
+    client_secret: Option<String>,
+) -> Result<(), CoreError> {
+    if adapter_signin(registry, adapter_id)?.api.is_none() {
+        return Err(signin_not_declared(adapter_id, SourceMode::Api));
+    }
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        return Err(CoreError::new(CoreErrorCode::ClientIdMissing));
+    }
+    let client = OAuthClient {
+        client_id: client_id.to_string(),
+        client_secret: client_secret.filter(|secret| !secret.trim().is_empty()),
+    };
+    kit.credentials.set_oauth_client(adapter_id, &client)
+}
+
 async fn sign_in(
     kit: Kit,
     registry: Arc<Registry>,
     adapter_id: String,
     mode: SourceMode,
 ) -> Result<(), CoreError> {
-    if registry.get(&adapter_id).is_none() {
-        return Err(CoreError::with_data(
-            CoreErrorCode::AdapterMissing,
-            serde_json::json!({ "adapter": adapter_id }),
-        ));
-    }
-    let data = registry.signin(&adapter_id);
-    let not_declared = || {
-        CoreError::with_data(
-            CoreErrorCode::SigninNotDeclared,
-            serde_json::json!({ "adapter": adapter_id, "mode": mode }),
-        )
-    };
+    let data = adapter_signin(&registry, &adapter_id)?;
+    let not_declared = || signin_not_declared(&adapter_id, mode);
     match mode {
         SourceMode::Api => {
             let signin = data.api.ok_or_else(not_declared)?;
@@ -492,6 +522,22 @@ async fn run(
                 }
                 let _ = reply.send(Ok(()));
             }
+            CoreCommand::SigninClientSet {
+                adapter_id,
+                client_id,
+                client_secret,
+                reply,
+            } => {
+                let result =
+                    set_signin_client(&kit, &registry, &adapter_id, &client_id, client_secret);
+                if let Err(error) = &result {
+                    log::warn!(
+                        "code=signin_client_failed adapter={adapter_id} reason={}",
+                        error.code.as_str()
+                    );
+                }
+                let _ = reply.send(result);
+            }
             CoreCommand::Signout {
                 adapter_id,
                 mode,
@@ -794,6 +840,39 @@ mod tests {
                 .code,
             CoreErrorCode::ClientIdMissing
         );
+
+        // Settings stores the client through the handle; a blank id is refused
+        // and a blank secret is stored as none.
+        assert_eq!(
+            handle
+                .signin_client_set("test", "  ", None)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::ClientIdMissing
+        );
+        assert_eq!(
+            handle
+                .signin_client_set("missing", "client-one", None)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::AdapterMissing
+        );
+        assert!(kit.credentials.oauth_client("test").unwrap().is_none());
+        handle
+            .signin_client_set("test", " client-one ", Some(" "))
+            .await
+            .unwrap();
+        let client = kit.credentials.oauth_client("test").unwrap().unwrap();
+        assert_eq!(client.client_id, "client-one");
+        assert_eq!(client.client_secret, None);
+        handle
+            .signin_client_set("test", "client-one", Some("test-secret"))
+            .await
+            .unwrap();
+        let client = kit.credentials.oauth_client("test").unwrap().unwrap();
+        assert_eq!(client.secret(), Some("test-secret"));
 
         handle.signout("test", SourceMode::Website).await.unwrap();
         assert!(handle.accounts().await.unwrap().is_empty());

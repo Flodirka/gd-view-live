@@ -418,6 +418,45 @@
           ],
           "properties": {
             "command": {
+              "const": "signin_client_set"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "adapter_id",
+                "client_id"
+              ],
+              "properties": {
+                "adapter_id": {
+                  "type": "string",
+                  "description": "Registered adapter id."
+                },
+                "client_id": {
+                  "type": "string",
+                  "description": "Client id of the user's app at the provider."
+                },
+                "client_secret": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Client secret, for a provider that asks for one. Blank or null stores none."
+                }
+              }
+            }
+          },
+          "description": "Store the user's API client of an adapter in the vault record `client.<adapter>`. The Settings screen calls it. Answer: null; or `adapter_missing`, `signin_not_declared` (the adapter declares no API sign-in), `client_id_missing` (blank client id), `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "args"
+          ],
+          "properties": {
+            "command": {
               "const": "signout"
             },
             "args": {
