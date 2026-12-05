@@ -770,6 +770,38 @@ mod tests {
         assert_eq!(error.code, CoreErrorCode::SigninCancelled);
     }
 
+    /// A stray request (a prefetch, another local process) gets an answer;
+    /// the real redirect after it still signs in.
+    #[tokio::test]
+    async fn a_stray_request_then_the_real_redirect_signs_in() {
+        let (port, _token_server) =
+            one_shot("HTTP/1.1 200 OK\r\ncontent-length: 21\r\n\r\n{\"access_token\":\"a1\"}")
+                .await;
+        let token_address = leak(format!("http://127.0.0.1:{port}/token"));
+        let pending = begin(
+            signin(OAuthGrant::CodePkce, Some(token_address)),
+            client(None),
+            texts(),
+        )
+        .await
+        .unwrap();
+        let query = query(&pending);
+        let address = callback(&query);
+        let state = query["state"].clone();
+        let browser = tokio::spawn(async move {
+            let stray = browser_get(address.clone()).await;
+            let other = browser_get(address.replace("/auth/test", "/favicon.ico")).await;
+            let real = browser_get(format!("{address}?code=c0de&state={state}")).await;
+            (stray, other, real)
+        });
+        let token = pending.finish().await.unwrap();
+        let (stray, other, real) = browser.await.unwrap();
+        assert_eq!(stray.status, 200);
+        assert_eq!(other.status, 404);
+        assert!(body(&real).contains("test-done"));
+        assert_eq!(token.access_token, "a1");
+    }
+
     #[tokio::test]
     async fn a_refresh_sends_the_client_secret_when_the_vault_holds_one() {
         let (port, token_server) =
