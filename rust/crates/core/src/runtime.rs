@@ -182,7 +182,11 @@ async fn sign_in(
     match mode {
         SourceMode::Api => {
             let signin = data.api.ok_or_else(not_declared)?;
-            let pending = oauth::begin(signin).await?;
+            let client = kit
+                .credentials
+                .oauth_client(&adapter_id)?
+                .ok_or_else(|| CoreError::new(CoreErrorCode::ClientIdMissing))?;
+            let pending = oauth::begin(signin, client, kit.signin_texts.clone()).await?;
             oauth::open_in_browser(&pending.authorize_url)?;
             let token = pending.finish().await?;
             kit.credentials.set_api_token(&adapter_id, &token)
@@ -779,6 +783,16 @@ mod tests {
                 .unwrap_err()
                 .code,
             CoreErrorCode::AdapterMissing
+        );
+        // API sign-in reads the user's client from the vault; without one it
+        // answers a code the window can show, before any browser opens.
+        assert_eq!(
+            handle
+                .signin_start("test", SourceMode::Api)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::ClientIdMissing
         );
 
         handle.signout("test", SourceMode::Website).await.unwrap();

@@ -57,6 +57,35 @@ impl std::fmt::Debug for ApiToken {
     }
 }
 
+/// The user's app at an API provider: the client id and, for a provider that
+/// asks for one, the client secret. The user enters them in Settings; they
+/// live only in the vault.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthClient {
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+}
+
+impl OAuthClient {
+    /// The secret, when one is stored and not blank.
+    pub fn secret(&self) -> Option<&str> {
+        self.client_secret
+            .as_deref()
+            .filter(|secret| !secret.trim().is_empty())
+    }
+}
+
+/// The debug form never shows the secret.
+impl std::fmt::Debug for OAuthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthClient")
+            .field("client_id", &self.client_id)
+            .field("has_secret", &self.secret().is_some())
+            .finish()
+    }
+}
+
 /// One website cookie.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cookie {
@@ -105,6 +134,11 @@ pub trait WebsiteSigninFlow: Send + Sync {
 /// The vault namespace of one adapter and mode, for example `api.<id>`.
 fn namespace(adapter_id: &str, mode: SourceMode) -> String {
     format!("{}.{adapter_id}", mode.as_str())
+}
+
+/// The vault namespace of an adapter's API client, `client.<id>`.
+fn client_namespace(adapter_id: &str) -> String {
+    format!("client.{adapter_id}")
 }
 
 fn read<T: serde::de::DeserializeOwned>(vault: &Vault, name: &str) -> Result<Option<T>, CoreError> {
@@ -159,6 +193,19 @@ impl Credentials {
             &namespace(adapter_id, SourceMode::Website),
             session,
         )
+    }
+
+    /// The API client the user stored for an adapter.
+    pub fn oauth_client(&self, adapter_id: &str) -> Result<Option<OAuthClient>, CoreError> {
+        read(&self.vault, &client_namespace(adapter_id))
+    }
+
+    pub fn set_oauth_client(
+        &self,
+        adapter_id: &str,
+        client: &OAuthClient,
+    ) -> Result<(), CoreError> {
+        write(&self.vault, &client_namespace(adapter_id), client)
     }
 
     /// Write cookies the website renewed back into the stored session: a
@@ -261,6 +308,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(credentials.api_token("test").unwrap(), Some(token));
+        let client = OAuthClient {
+            client_id: "test-client".into(),
+            client_secret: Some("client-secret-one".into()),
+        };
+        credentials.set_oauth_client("test", &client).unwrap();
+        assert_eq!(credentials.oauth_client("test").unwrap(), Some(client));
+        assert_eq!(credentials.oauth_client("other").unwrap(), None);
 
         credentials
             .renew_cookies(
@@ -287,6 +341,7 @@ mod tests {
                 "token-secret",
                 "refresh-secret",
                 "cookie-secret",
+                "client-secret",
                 "viewer_one",
             ] {
                 assert!(!text.contains(secret), "{secret} on disk");
@@ -294,6 +349,8 @@ mod tests {
         }
         assert!(!format!("{:?}", credentials.api_token("test").unwrap()).contains("secret"));
         assert!(!format!("{session:?}").contains("secret"));
+        let client = credentials.oauth_client("test").unwrap().unwrap();
+        assert!(!format!("{client:?}").contains("client-secret"));
 
         assert!(credentials.sign_out("test", SourceMode::Api).unwrap());
         assert!(!credentials.sign_out("test", SourceMode::Api).unwrap());

@@ -51,6 +51,9 @@ string_enum! {
         SigninCancelled = "signin_cancelled",
         /// The provider refused the sign-in.
         SigninRefused = "signin_refused",
+        /// An API sign-in needs the client id of the user's app at the
+        /// provider, and the vault holds none.
+        ClientIdMissing = "client_id_missing",
         /// The credential store could not read, write or decrypt an entry.
         CredentialIo = "credential_io",
         /// A URL was refused by the upstream guard.

@@ -34,10 +34,10 @@ pub mod test_control;
 
 pub use adapter::{
     engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, Capability,
-    CaptureCapabilities, Engine, Ingest, InputKind, InsertInto, SendCapabilities, SendFlags,
-    SigninCapabilities, SigninData, SiteProtocolModule, Source, SourceHandle, SourceId, SourceInfo,
-    SourceInput, SourceMode, SourceSignal, SourceSink, SourceState, Submit, Support, WebsiteChat,
-    WebsiteData, WebsiteSignin,
+    CaptureCapabilities, Engine, Ingest, InputKind, InsertInto, Loopback, OAuthGrant,
+    SendCapabilities, SendFlags, SigninCapabilities, SigninData, SiteProtocolModule, Source,
+    SourceHandle, SourceId, SourceInfo, SourceInput, SourceMode, SourceSignal, SourceSink,
+    SourceState, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
 };
 pub use error::{CoreError, CoreErrorCode};
 pub use handle::{

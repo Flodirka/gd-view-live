@@ -184,14 +184,40 @@ pub struct WebsiteSignin {
     pub account_check: &'static str,
 }
 
-/// API sign-in data for the OAuth loopback kit.
+/// How the token of an API sign-in comes back (RFC 6749).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthGrant {
+    /// The token comes back in the URL fragment (`response_type=token`).
+    Implicit,
+    /// A code comes back in the query and is traded for a token, with PKCE
+    /// (S256) and the client secret when the vault holds one.
+    CodePkce,
+}
+
+/// The loopback address the provider redirects to. The listener binds
+/// 127.0.0.1 on `port`; `host` is the name in the redirect address, as the
+/// client registration at the provider spells it. Port 0 takes a free port,
+/// for a provider that accepts any loopback port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loopback {
+    pub host: &'static str,
+    pub port: u16,
+    pub path: &'static str,
+}
+
+/// API sign-in data for the OAuth loopback kit. The client id and secret are
+/// not here: the user stores them, and the kit reads them from the vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiSignin {
-    /// The app's public client id at the provider.
-    pub client_id: &'static str,
+    pub grant: OAuthGrant,
+    pub loopback: Loopback,
     pub authorize_address: &'static str,
-    pub token_address: &'static str,
+    /// The token address of the code grant; `None` for the implicit grant.
+    pub token_address: Option<&'static str>,
     pub scopes: &'static [&'static str],
+    /// Extra fields of the authorize address, for example a request for a
+    /// refresh token.
+    pub authorize_params: &'static [(&'static str, &'static str)],
 }
 
 /// The sign-in data of one adapter, per mode.
@@ -706,7 +732,7 @@ mod tests {
         }
         if let Some(signin) = adapter.signin().api {
             values.push(signin.authorize_address);
-            values.push(signin.token_address);
+            values.extend(signin.token_address);
         }
         for value in values {
             assert!(

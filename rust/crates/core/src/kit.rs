@@ -3,6 +3,7 @@
 //! the same kit to the core. A part a later task builds (the page host, the
 //! Website sign-in flow) is set here, in one place for every platform.
 
+use crate::credentials::oauth::SigninTexts;
 use crate::credentials::{Credentials, WebsiteSigninFlow};
 use crate::transport::PageHost;
 use std::path::Path;
@@ -16,6 +17,9 @@ pub struct Kit {
     pub page_host: Option<Arc<dyn PageHost>>,
     /// The Website sign-in flow, when one is built.
     pub website_signin: Option<Arc<dyn WebsiteSigninFlow>>,
+    /// The texts the browser shows when an API sign-in ends. The app sets
+    /// them in the interface language; without them the page is blank.
+    pub signin_texts: SigninTexts,
 }
 
 impl Kit {
@@ -25,6 +29,7 @@ impl Kit {
             credentials: Credentials::open(profile),
             page_host: None,
             website_signin: None,
+            signin_texts: SigninTexts::default(),
         }
     }
 }

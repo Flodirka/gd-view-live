@@ -798,6 +798,7 @@
         "signin_not_declared",
         "signin_cancelled",
         "signin_refused",
+        "client_id_missing",
         "credential_io",
         "upstream_blocked",
         "not_running",

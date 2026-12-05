@@ -11,9 +11,9 @@
 
 use crate::adapter::{
     engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,
-    InsertInto, SendCapabilities, SendFlags, SigninCapabilities, SigninData, SiteProtocolModule,
-    Source, SourceHandle, SourceInput, SourceMode, SourceSink, Submit, Support, WebsiteChat,
-    WebsiteData, WebsiteSignin,
+    InsertInto, Loopback, OAuthGrant, SendCapabilities, SendFlags, SigninCapabilities, SigninData,
+    SiteProtocolModule, Source, SourceHandle, SourceInput, SourceMode, SourceSink, Submit, Support,
+    WebsiteChat, WebsiteData, WebsiteSignin,
 };
 use crate::credentials::{WebsiteSession, WebsiteSigninFlow};
 use crate::error::{CoreError, CoreErrorCode};
@@ -283,10 +283,16 @@ impl Adapter for TestAdapter {
                 account_check: "https://chat.test.invalid/api/me",
             }),
             api: Some(ApiSignin {
-                client_id: "test-client",
+                grant: OAuthGrant::CodePkce,
+                loopback: Loopback {
+                    host: "127.0.0.1",
+                    port: 0,
+                    path: "/auth/test",
+                },
                 authorize_address: "https://auth.test.invalid/authorize",
-                token_address: "https://auth.test.invalid/token",
+                token_address: Some("https://auth.test.invalid/token"),
                 scopes: &["chat:read", "chat:write"],
+                authorize_params: &[],
             }),
         }
     }
