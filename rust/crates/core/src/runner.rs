@@ -31,6 +31,13 @@ const SOURCES_VERSION: u32 = 1;
 /// How long a message stays in the memory that drops the copy a second engine
 /// of the same source delivers.
 const SEEN_WINDOW: Duration = Duration::from_secs(30);
+/// After a switch, how long a message without a platform message id that
+/// matches one of the previous engine is taken as a copy. A new engine
+/// replays recent chat in its first batch: the page engine loads the chat
+/// page and captures the rows it shows. 10 s covers that page load and the
+/// first capture pass; after it, a viewer who repeats a text is never
+/// dropped.
+const REPLAY_WINDOW: Duration = Duration::from_secs(10);
 /// Messages kept per source for that check.
 const SEEN_LIMIT: usize = 256;
 
@@ -139,40 +146,72 @@ pub(crate) fn sender_and_text(payload: &Value) -> (&str, &str) {
     (user, text)
 }
 
+/// The platform's own id of a message, `meta.messageId`, as the capture
+/// scripts set it (`app/sources/twitch.js:1671`, `app/sources/youtube.js:1750`)
+/// and the hub reads it (`app/background.js:5766-5768`, `:14461`).
+fn platform_message_id(payload: &Value) -> Option<String> {
+    match payload.get("meta")?.get("messageId")? {
+        Value::String(id) if !id.is_empty() => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
 /// Messages one source received lately, with the engine that delivered each.
 /// A message that another engine of the same source already delivered is the
-/// copy a switch produces, and is dropped once.
+/// copy a switch produces, and is dropped once. A message with a platform
+/// message id matches on the id only; one without matches on sender, text
+/// and event, and only within [`REPLAY_WINDOW`] after a switch.
 #[derive(Default)]
 struct SeenAcrossEngines {
     entries: VecDeque<(Engine, String, Instant)>,
+    switched_at: Option<Instant>,
 }
 
 impl SeenAcrossEngines {
+    /// The source moved to another engine now.
+    fn switched(&mut self) {
+        self.switched_at = Some(Instant::now());
+    }
+
     /// True when the payload is new; false for the copy of a message that
     /// another engine delivered.
     fn accept(&mut self, engine: Engine, payload: &Value) -> bool {
-        let (user, text) = sender_and_text(payload);
-        let event = payload
-            .get("event")
-            .map(Value::to_string)
-            .unwrap_or_default();
-        if user.is_empty() && text.is_empty() {
-            return true;
-        }
-        let key = format!("{user}\u{1f}{text}\u{1f}{event}");
         let now = Instant::now();
+        let key = match platform_message_id(payload) {
+            Some(id) => format!("id\u{1f}{id}"),
+            None => {
+                let (user, text) = sender_and_text(payload);
+                if user.is_empty() && text.is_empty() {
+                    return true;
+                }
+                let event = payload
+                    .get("event")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                format!("text\u{1f}{user}\u{1f}{text}\u{1f}{event}")
+            }
+        };
+        let by_text = key.starts_with("text\u{1f}");
+        let replaying = self
+            .switched_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= REPLAY_WINDOW);
         while self
             .entries
             .front()
-            .is_some_and(|(_, _, at)| now.duration_since(*at) > SEEN_WINDOW)
+            .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > SEEN_WINDOW)
         {
             self.entries.pop_front();
         }
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|(seen_by, seen, _)| *seen_by != engine && *seen == key)
-        {
+        // Outside the replay window a message without an id is never a copy.
+        let copy = (!by_text || replaying)
+            .then(|| {
+                self.entries
+                    .iter()
+                    .position(|(seen_by, seen, _)| *seen_by != engine && *seen == key)
+            })
+            .flatten();
+        if let Some(index) = copy {
             self.entries.remove(index);
             return false;
         }
@@ -615,6 +654,7 @@ impl SourceRunner {
         let Some(entry) = self.sources.get_mut(&id) else {
             return;
         };
+        entry.seen.switched();
         match result {
             Ok((source, info)) => {
                 entry.source = Some(source);
@@ -905,6 +945,67 @@ mod tests {
         bench.drain();
         assert_eq!(bench.runner.info(id).unwrap().engine, Engine::SiteProtocol);
         assert_eq!(bench.runner.state(id).unwrap(), SourceState::Connected);
+    }
+
+    fn chat_with_id(text: &str, id: &str) -> Value {
+        json!({
+            "type": "test",
+            "chatname": "viewer_one",
+            "chatmessage": text,
+            "meta": { "messageId": id },
+        })
+    }
+
+    /// Start a Website source and move it from the site-protocol engine to
+    /// the page engine after the site-protocol engine delivered `before`.
+    fn switched_bench(name: &str, before: Value) -> (Bench, SourceId) {
+        let mut bench = bench(name);
+        let id = bench
+            .runner
+            .start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("a".into()),
+            )
+            .unwrap();
+        bench
+            .adapter
+            .capture_on(Engine::SiteProtocol, before)
+            .unwrap();
+        bench
+            .adapter
+            .fail(Engine::SiteProtocol, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        bench.drain();
+        assert_eq!(bench.runner.info(id).unwrap().engine, Engine::Page);
+        (bench, id)
+    }
+
+    /// A viewer writes `gg`, the source switches, and the viewer writes `gg`
+    /// again after the replay window: both reach the hub.
+    #[tokio::test]
+    async fn a_repeated_text_after_the_replay_window_reaches_the_hub() {
+        let (mut bench, id) = switched_bench("runner-repeat-after", chat("gg"));
+        // The replay window ended: the switch lies further back than it.
+        bench.runner.sources.get_mut(&id).unwrap().seen.switched_at =
+            Some(Instant::now() - REPLAY_WINDOW - Duration::from_secs(1));
+        bench.adapter.capture_on(Engine::Page, chat("gg")).unwrap();
+        assert_eq!(bench.drain(), vec!["gg"]);
+    }
+
+    /// With a platform message id the check matches on the id only: the same
+    /// text with another id is a new message, the same id is the copy.
+    #[tokio::test]
+    async fn messages_with_a_platform_id_match_on_the_id_only() {
+        let (mut bench, _) = switched_bench("runner-message-id", chat_with_id("gg", "native-1"));
+        for (text, id) in [("gg", "native-2"), ("gg", "native-1"), ("gg", "native-3")] {
+            bench
+                .adapter
+                .capture_on(Engine::Page, chat_with_id(text, id))
+                .unwrap();
+        }
+        // native-1 is the replay of the first message; the others pass.
+        assert_eq!(bench.drain(), vec!["gg", "gg"]);
     }
 
     /// A repeated message on one engine is not the copy of a switch.
