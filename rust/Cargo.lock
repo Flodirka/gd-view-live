@@ -269,6 +269,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonschema",
  "log",
  "rand",
  "serde",

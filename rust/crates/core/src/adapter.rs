@@ -20,29 +20,32 @@ use tokio::sync::{mpsc, oneshot};
 type SendChannel =
     mpsc::UnboundedSender<(String, SendFlags, oneshot::Sender<Result<(), CoreError>>)>;
 
-/// Support level (`docs/PLATFORMS.md`, Support levels).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Support {
-    Tested,
-    Limited,
+string_enum! {
+    /// Support level (`docs/PLATFORMS.md`, Support levels).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Support {
+        Tested = "tested",
+        Limited = "limited",
+    }
 }
 
-/// How the saved source field is read (`input.kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InputKind {
-    Handle,
-    Url,
-    HandleOrUrl,
+string_enum! {
+    /// How the saved source field is read (`input.kind`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum InputKind {
+        Handle = "handle",
+        Url = "url",
+        HandleOrUrl = "handle_or_url",
+    }
 }
 
-/// A capture mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceMode {
-    Website,
-    Api,
+string_enum! {
+    /// A capture mode.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum SourceMode {
+        Website = "website",
+        Api = "api",
+    }
 }
 
 string_enum! {
@@ -103,6 +106,24 @@ pub struct SendCapabilities {
 pub struct SigninCapabilities {
     pub website: bool,
     pub api: bool,
+}
+
+string_enum! {
+    /// A capability a function checks through `Registry::can`: a path of
+    /// snake-case field names of [`Capabilities`], joined by `.` for nesting
+    /// (`docs/CONTRACT.md`, Names).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Capability {
+        /// The mode runs on the engine.
+        Modes = "modes",
+        Send = "send",
+        SendMaxLength = "send.max_length",
+        CaptureChat = "capture.chat",
+        CaptureEvents = "capture.events",
+        CaptureUserId = "capture.user_id",
+        SigninWebsite = "signin.website",
+        SigninApi = "signin.api",
+    }
 }
 
 /// The declared capabilities of one adapter for a specific mode and engine.
@@ -602,13 +623,12 @@ mod tests {
     }
 
     #[test]
-    fn engine_names_are_snake_case_and_round_trip() {
-        for &engine in Engine::ALL {
-            assert!(crate::names::is_snake_case(engine.as_str()));
-            let wire = serde_json::to_value(engine).unwrap();
-            assert_eq!(wire, serde_json::json!(engine.as_str()));
-            assert_eq!(serde_json::from_value::<Engine>(wire).unwrap(), engine);
-        }
+    fn unit_enum_names_are_snake_case_and_round_trip() {
+        use crate::names::check_names;
+        check_names(Engine::ALL, Engine::as_str);
+        check_names(SourceMode::ALL, SourceMode::as_str);
+        check_names(InputKind::ALL, InputKind::as_str);
+        check_names(Support::ALL, Support::as_str);
     }
 
     #[test]

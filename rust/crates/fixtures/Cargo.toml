@@ -7,7 +7,7 @@ description = "Fixture runner for the GD View Live boundary contract: plays cont
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-jsonschema = { version = "0.30", default-features = false, features = ["resolve-file"] }
+jsonschema = { workspace = true, features = ["resolve-file"] }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [[bin]]

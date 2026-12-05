@@ -6,7 +6,8 @@
 //! ownership and capabilities; it never compares a platform name.
 
 use crate::adapter::{
-    SendFlags, Source, SourceId, SourceInfo, SourceInput, SourceMode, SourceSink, SourceState,
+    Capability, SendFlags, Source, SourceId, SourceInfo, SourceInput, SourceMode, SourceSink,
+    SourceState,
 };
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::CoreEvent;
@@ -836,7 +837,10 @@ impl HubRuntime {
         let adapter_id = entry.info.adapter_id.clone();
         let mode = entry.info.mode;
         let engine = entry.info.engine;
-        if !self.registry.can_on(&adapter_id, mode, engine, "send") {
+        if !self
+            .registry
+            .can_on(&adapter_id, mode, engine, Capability::Send)
+        {
             let _ = self.events.send(HubEvent::SendRefused {
                 source_id: id,
                 code: CoreErrorCode::SendNotDeclared,
@@ -1342,10 +1346,10 @@ mod tests {
     #[tokio::test]
     async fn registry_can_checks_send_capability() {
         let registry = make_test_registry();
-        assert!(registry.can("twitch", SourceMode::Api, "send"));
-        assert!(registry.can("youtube", SourceMode::Api, "send"));
-        assert!(!registry.can("twitch", SourceMode::Api, "capture.user_id"));
-        assert!(!registry.can("unknown", SourceMode::Api, "send"));
+        assert!(registry.can("twitch", SourceMode::Api, Capability::Send));
+        assert!(registry.can("youtube", SourceMode::Api, Capability::Send));
+        assert!(!registry.can("twitch", SourceMode::Api, Capability::CaptureUserId));
+        assert!(!registry.can("unknown", SourceMode::Api, Capability::Send));
     }
 
     fn chat(name: &str, text: &str) -> Value {

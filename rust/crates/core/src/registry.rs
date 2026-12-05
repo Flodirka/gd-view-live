@@ -5,7 +5,8 @@
 //! capability.
 
 use crate::adapter::{
-    Adapter, Capabilities, Engine, SigninData, SiteProtocolModule, SourceMode, WebsiteData,
+    Adapter, Capabilities, Capability, Engine, SigninData, SiteProtocolModule, SourceMode,
+    WebsiteData,
 };
 use std::sync::Arc;
 
@@ -72,31 +73,34 @@ impl Registry {
             .and_then(|capabilities| capabilities.max_length())
     }
 
-    /// `true` when the adapter declares the capability at `path` for the given
-    /// `mode`, on its preferred engine. `can_on` asks one engine.
-    pub fn can(&self, id: &str, mode: SourceMode, path: &str) -> bool {
+    /// `true` when the adapter declares `capability` for the given `mode`, on
+    /// its preferred engine. `can_on` asks one engine.
+    pub fn can(&self, id: &str, mode: SourceMode, capability: Capability) -> bool {
         let Some(adapter) = self.get(id) else {
             return false;
         };
         match adapter.engines(mode).first() {
-            Some(engine) => self.can_on(id, mode, *engine, path),
+            Some(engine) => self.can_on(id, mode, *engine, capability),
             None => false,
         }
     }
 
-    /// `true` when the adapter declares the capability at `path` for one
-    /// engine of the mode. An engine the mode does not offer declares nothing.
-    pub fn can_on(&self, id: &str, mode: SourceMode, engine: Engine, path: &str) -> bool {
+    /// `true` when the adapter declares `capability` for one engine of the
+    /// mode. An engine the mode does not offer declares nothing.
+    pub fn can_on(
+        &self,
+        id: &str,
+        mode: SourceMode,
+        engine: Engine,
+        capability: Capability,
+    ) -> bool {
         let Some(adapter) = self.get(id) else {
             return false;
         };
         if !adapter.engines(mode).contains(&engine) {
             return false;
         }
-        if path == "modes" {
-            return true;
-        }
-        declared_for_mode(&adapter.engine_capabilities(mode, engine), path)
+        declared_for_mode(&adapter.engine_capabilities(mode, engine), capability)
     }
 
     /// The Website platform data of a page engine, when the adapter has any.
@@ -117,18 +121,18 @@ impl Registry {
     }
 }
 
-/// Read one capability path for a specific mode: snake-case field names joined
-/// by `.` for nesting (`docs/CONTRACT.md`, Names).
-pub fn declared_for_mode(capabilities: &Capabilities, path: &str) -> bool {
-    match path {
-        "send" => capabilities.send.is_some(),
-        "send.max_length" => capabilities.max_length().is_some(),
-        "capture.chat" => capabilities.capture.chat,
-        "capture.events" => !capabilities.capture.events.is_empty(),
-        "capture.user_id" => !capabilities.capture.user_id.is_empty(),
-        "signin.website" => capabilities.signin.website,
-        "signin.api" => capabilities.signin.api,
-        _ => false,
+/// `true` when `capabilities` declare `capability`. `Modes` is declared by
+/// every engine a mode offers.
+pub fn declared_for_mode(capabilities: &Capabilities, capability: Capability) -> bool {
+    match capability {
+        Capability::Modes => true,
+        Capability::Send => capabilities.send.is_some(),
+        Capability::SendMaxLength => capabilities.max_length().is_some(),
+        Capability::CaptureChat => capabilities.capture.chat,
+        Capability::CaptureEvents => !capabilities.capture.events.is_empty(),
+        Capability::CaptureUserId => !capabilities.capture.user_id.is_empty(),
+        Capability::SigninWebsite => capabilities.signin.website,
+        Capability::SigninApi => capabilities.signin.api,
     }
 }
 
@@ -280,28 +284,28 @@ mod tests {
     #[test]
     fn registry_can_checks_send_capability_per_mode() {
         let registry = make_test_registry();
-        assert!(registry.can("twitch", SourceMode::Api, "send"));
-        assert!(registry.can("twitch", SourceMode::Website, "send"));
-        assert!(registry.can("youtube", SourceMode::Api, "send"));
-        assert!(registry.can("youtube", SourceMode::Website, "send"));
-        assert!(!registry.can("unknown", SourceMode::Api, "send"));
+        assert!(registry.can("twitch", SourceMode::Api, Capability::Send));
+        assert!(registry.can("twitch", SourceMode::Website, Capability::Send));
+        assert!(registry.can("youtube", SourceMode::Api, Capability::Send));
+        assert!(registry.can("youtube", SourceMode::Website, Capability::Send));
+        assert!(!registry.can("unknown", SourceMode::Api, Capability::Send));
     }
 
     #[test]
     fn registry_can_checks_modes_per_mode() {
         let registry = make_test_registry();
-        assert!(registry.can("twitch", SourceMode::Api, "modes"));
-        assert!(registry.can("twitch", SourceMode::Website, "modes"));
-        assert!(!registry.can("unknown", SourceMode::Api, "modes"));
+        assert!(registry.can("twitch", SourceMode::Api, Capability::Modes));
+        assert!(registry.can("twitch", SourceMode::Website, Capability::Modes));
+        assert!(!registry.can("unknown", SourceMode::Api, Capability::Modes));
     }
 
     #[test]
     fn registry_can_checks_signin_per_mode() {
         let registry = make_test_registry();
-        assert!(registry.can("twitch", SourceMode::Website, "signin.website"));
-        assert!(!registry.can("twitch", SourceMode::Website, "signin.api"));
-        assert!(!registry.can("twitch", SourceMode::Api, "signin.website"));
-        assert!(registry.can("twitch", SourceMode::Api, "signin.api"));
+        assert!(registry.can("twitch", SourceMode::Website, Capability::SigninWebsite));
+        assert!(!registry.can("twitch", SourceMode::Website, Capability::SigninApi));
+        assert!(!registry.can("twitch", SourceMode::Api, Capability::SigninWebsite));
+        assert!(registry.can("twitch", SourceMode::Api, Capability::SigninApi));
     }
 
     #[test]
@@ -316,22 +320,77 @@ mod tests {
         assert!(registry.engines("unknown", SourceMode::Website).is_empty());
     }
 
+    /// Each capability reads its own field: a declaration with one field set
+    /// declares that capability, `modes`, and `send` when the field is the
+    /// send length; nothing else.
+    #[test]
+    fn each_capability_reads_its_field() {
+        use crate::adapter::SendCapabilities;
+        let only = |capability: Capability| {
+            let mut declared = Capabilities::default();
+            match capability {
+                Capability::Modes => {}
+                Capability::Send => declared.send = Some(SendCapabilities { max_length: None }),
+                Capability::SendMaxLength => {
+                    declared.send = Some(SendCapabilities {
+                        max_length: Some(500),
+                    })
+                }
+                Capability::CaptureChat => declared.capture.chat = true,
+                Capability::CaptureEvents => declared.capture.events = vec!["follower".into()],
+                Capability::CaptureUserId => declared.capture.user_id = vec![SourceMode::Api],
+                Capability::SigninWebsite => declared.signin.website = true,
+                Capability::SigninApi => declared.signin.api = true,
+            }
+            declared
+        };
+        for &set in Capability::ALL {
+            for &asked in Capability::ALL {
+                let expected = asked == set
+                    || asked == Capability::Modes
+                    || (set == Capability::SendMaxLength && asked == Capability::Send);
+                assert_eq!(
+                    declared_for_mode(&only(set), asked),
+                    expected,
+                    "{} set, {} asked",
+                    set.as_str(),
+                    asked.as_str()
+                );
+            }
+        }
+    }
+
+    /// A capability name is snake-case field names joined by `.`.
+    #[test]
+    fn capability_names_are_snake_case_paths() {
+        for &capability in Capability::ALL {
+            for part in capability.as_str().split('.') {
+                assert!(crate::names::is_snake_case(part), "{}", capability.as_str());
+            }
+        }
+    }
+
     #[test]
     fn capability_check_takes_the_engine() {
         let mut registry = Registry::new();
         registry.register(Arc::new(TestAdapter::default()));
         // The page engine carries no website user id; the site protocol does.
-        assert!(!registry.can_on("test", SourceMode::Website, Engine::Page, "capture.user_id"));
+        assert!(!registry.can_on(
+            "test",
+            SourceMode::Website,
+            Engine::Page,
+            Capability::CaptureUserId
+        ));
         assert!(registry.can_on(
             "test",
             SourceMode::Website,
             Engine::SiteProtocol,
-            "capture.user_id"
+            Capability::CaptureUserId
         ));
         // `can` reads the preferred engine, which is the site protocol here.
-        assert!(registry.can("test", SourceMode::Website, "capture.user_id"));
+        assert!(registry.can("test", SourceMode::Website, Capability::CaptureUserId));
         // An engine the mode does not offer declares nothing.
-        assert!(!registry.can_on("test", SourceMode::Api, Engine::Page, "send"));
+        assert!(!registry.can_on("test", SourceMode::Api, Engine::Page, Capability::Send));
         assert!(registry
             .capabilities_on("test", SourceMode::Api, Engine::Page)
             .is_none());

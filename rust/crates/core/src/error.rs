@@ -110,19 +110,8 @@ mod tests {
 
     #[test]
     fn codes_are_snake_case_and_round_trip() {
-        for &code in CoreErrorCode::ALL {
-            assert!(
-                crate::names::is_snake_case(code.as_str()),
-                "{}",
-                code.as_str()
-            );
-            let wire = serde_json::to_value(code).unwrap();
-            assert_eq!(wire, serde_json::json!(code.as_str()));
-            assert_eq!(serde_json::from_value::<CoreErrorCode>(wire).unwrap(), code);
-        }
-        assert!(
-            serde_json::from_value::<CoreErrorCode>(serde_json::json!("engine.not_declared"))
-                .is_err()
-        );
+        crate::names::check_names(CoreErrorCode::ALL, CoreErrorCode::as_str);
+        let dotted = serde_json::json!("engine.not_declared");
+        assert!(serde_json::from_value::<CoreErrorCode>(dotted).is_err());
     }
 }

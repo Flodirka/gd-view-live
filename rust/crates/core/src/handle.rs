@@ -674,6 +674,85 @@ mod tests {
         }
     }
 
+    /// Every serialized event, with each source state and each input kind,
+    /// is valid under `$defs/event` of the contract schema. A new state or
+    /// input kind does not compile until it has a sample here.
+    #[test]
+    fn every_serialized_event_is_valid_under_the_schema() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contract/schema/core-handle.schema.json"
+        ))
+        .expect("core-handle.schema.json parses");
+        let event_schema = serde_json::json!({
+            "$schema": schema["$schema"],
+            "$defs": schema["$defs"],
+            "$ref": "#/$defs/event",
+        });
+        let validator = jsonschema::validator_for(&event_schema).expect("schema compiles");
+
+        let states = [
+            SourceState::Connecting,
+            SourceState::Connected,
+            SourceState::Switched {
+                from: crate::adapter::Engine::SiteProtocol,
+                to: crate::adapter::Engine::Page,
+                code: CoreErrorCode::EngineNotDeclared,
+            },
+            SourceState::Error {
+                code: CoreErrorCode::AdapterMissing,
+            },
+        ];
+        let inputs = [
+            SourceInput::Username("test".into()),
+            SourceInput::Url("https://example.test/chat".into()),
+            SourceInput::VideoId("test".into()),
+        ];
+        for state in &states {
+            match state {
+                SourceState::Connecting
+                | SourceState::Connected
+                | SourceState::Switched { .. }
+                | SourceState::Error { .. } => {}
+            }
+        }
+        for input in &inputs {
+            match input {
+                SourceInput::Username(_) | SourceInput::Url(_) | SourceInput::VideoId(_) => {}
+            }
+        }
+
+        let mut events: Vec<CoreEvent> = EVENT_CATALOG
+            .iter()
+            .map(|name| sample_event(name))
+            .collect();
+        for state in &states {
+            for input in &inputs {
+                events.push(CoreEvent::SourceState {
+                    info: SourceInfo {
+                        id: SourceId(1),
+                        adapter_id: "test".into(),
+                        mode: SourceMode::Website,
+                        engine: crate::adapter::Engine::Page,
+                        input: input.clone(),
+                        state: state.clone(),
+                    },
+                });
+            }
+        }
+        for event in events {
+            let wire = serde_json::to_value(&event).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&wire)
+                .map(|error| format!("{}: {error}", error.instance_path))
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{wire} is not valid: {}",
+                errors.join("; ")
+            );
+        }
+    }
+
     #[test]
     fn every_catalog_command_round_trips_through_its_variant() {
         for name in COMMAND_CATALOG {
@@ -747,6 +826,8 @@ mod tests {
             .map(|engine| engine.as_str())
             .collect();
         assert_eq!(closed_set("engine"), engines);
+        let modes: Vec<&str> = SourceMode::ALL.iter().map(|mode| mode.as_str()).collect();
+        assert_eq!(closed_set("mode"), modes);
     }
 
     #[test]

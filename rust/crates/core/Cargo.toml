@@ -29,3 +29,7 @@ http-body-util = "0.1.3"
 url = "2.5.9"
 rand = "0.9.5"
 gdv-contract = { path = "../contract" }
+
+[dev-dependencies]
+# Validates serialized events against contract/schema/core-handle.schema.json.
+jsonschema = { workspace = true }

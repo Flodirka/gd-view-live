@@ -29,10 +29,11 @@ pub mod testkit;
 pub mod test_control;
 
 pub use adapter::{
-    engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, CaptureCapabilities,
-    Engine, InputKind, InsertInto, SendCapabilities, SendFlags, SigninCapabilities, SigninData,
-    SiteProtocolModule, Source, SourceHandle, SourceId, SourceInfo, SourceInput, SourceMode,
-    SourceSink, SourceState, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
+    engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, Capability,
+    CaptureCapabilities, Engine, InputKind, InsertInto, SendCapabilities, SendFlags,
+    SigninCapabilities, SigninData, SiteProtocolModule, Source, SourceHandle, SourceId, SourceInfo,
+    SourceInput, SourceMode, SourceSink, SourceState, Submit, Support, WebsiteChat, WebsiteData,
+    WebsiteSignin,
 };
 pub use error::{CoreError, CoreErrorCode};
 pub use handle::{

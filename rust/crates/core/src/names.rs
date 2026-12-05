@@ -1,8 +1,8 @@
-//! Names the core puts on a wire or in a log (`docs/CONTRACT.md`, Names).
+//! Names the core puts on a wire or in a log. The rule is in
+//! `docs/CONTRACT.md`, section Names.
 //!
-//! A closed set of names is a unit enum declared with [`string_enum!`]: one
-//! table gives each variant its name, and `as_str`, serde and logs read that
-//! table. A name is snake case: lowercase ASCII words joined by `_`.
+//! [`string_enum!`] declares a unit enum from one table: each variant has its
+//! name once, and `as_str`, serde and logs read that table.
 
 /// Declares a unit enum whose names come from one table. Generates `ALL`,
 /// `as_str`, `Serialize` and `Deserialize`.
@@ -59,6 +59,21 @@ pub(crate) fn is_snake_case(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Every name of a `string_enum!` set is snake case and round-trips through
+/// serde.
+#[cfg(test)]
+pub(crate) fn check_names<T>(all: &[T], name: fn(T) -> &'static str)
+where
+    T: Copy + PartialEq + std::fmt::Debug + serde::Serialize + serde::de::DeserializeOwned,
+{
+    for &value in all {
+        assert!(is_snake_case(name(value)), "{}", name(value));
+        let wire = serde_json::to_value(value).unwrap();
+        assert_eq!(wire, serde_json::json!(name(value)));
+        assert_eq!(serde_json::from_value::<T>(wire).unwrap(), value);
+    }
 }
 
 #[cfg(test)]
