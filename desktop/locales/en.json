@@ -48,6 +48,8 @@
  "shell.screen_pending": "Not ready yet",
  "shell.screen_pending_text": "This screen moves to the new window in a later version.",
  "shell.test_screen_messages": "Messages: {count}",
+ "shell.signin_done": "Signed in. Return to the app.",
+ "shell.signin_failed": "Sign-in failed. Return to the app and try again.",
  "shell.workspace": "Workspace",
  "shell.reply": "Reply",
  "shell.feature_on_overlay": "Feature on overlay",

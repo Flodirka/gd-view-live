@@ -186,7 +186,7 @@ async fn sign_in(
                 .credentials
                 .oauth_client(&adapter_id)?
                 .ok_or_else(|| CoreError::new(CoreErrorCode::ClientIdMissing))?;
-            let pending = oauth::begin(signin, client, kit.signin_texts.clone()).await?;
+            let pending = oauth::begin(signin, client, kit.signin_texts()).await?;
             oauth::open_in_browser(&pending.authorize_url)?;
             let token = pending.finish().await?;
             kit.credentials.set_api_token(&adapter_id, &token)

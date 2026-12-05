@@ -68,6 +68,16 @@ mod tests {
         assert_eq!(unknown.t("shell.settings"), "Settings");
     }
 
+    /// The OAuth result page texts exist in both languages.
+    #[test]
+    fn the_signin_page_texts_are_translated() {
+        let (en, ru) = (Locale::new("en"), Locale::new("ru"));
+        for key in ["shell.signin_done", "shell.signin_failed"] {
+            assert_ne!(en.t(key), key);
+            assert_ne!(ru.t(key), en.t(key), "{key} missing in ru.json");
+        }
+    }
+
     #[test]
     fn every_catalog_parses() {
         for (code, text) in CATALOGS {

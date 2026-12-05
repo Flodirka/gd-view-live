@@ -48,6 +48,8 @@
  "shell.screen_pending": "Пока не готово",
  "shell.screen_pending_text": "Этот экран перейдёт в новое окно в следующей версии.",
  "shell.test_screen_messages": "Сообщений: {count}",
+ "shell.signin_done": "Вход выполнен. Вернитесь в приложение.",
+ "shell.signin_failed": "Войти не удалось. Вернитесь в приложение и попробуйте снова.",
  "shell.workspace": "Рабочая область",
  "shell.reply": "Ответить",
  "shell.feature_on_overlay": "Вывести в оверлей",

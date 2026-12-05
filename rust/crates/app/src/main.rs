@@ -5,7 +5,9 @@
 use gdv_app::locale::Locale;
 use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
 use gdv_app::{AppWindow, Place, PlaceView, Strings, Theme};
-use gdv_core::{settings, start, CoreConfig, CoreHandle};
+use gdv_core::credentials::oauth::SigninTexts;
+use gdv_core::runtime::start_with_kit;
+use gdv_core::{settings, CoreConfig, CoreHandle, Kit};
 use serde_json::{json, Value};
 use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::ComponentHandle;
@@ -20,7 +22,8 @@ fn main() {
     if let Err(error) = gdv_core::logging::init(&profile) {
         eprintln!("log init failed: {error}");
     }
-    let core = match start(config) {
+    let kit = Kit::open(&profile);
+    let core = match start_with_kit(config, kit.clone(), Vec::new()) {
         Ok(core) => core,
         Err(error) => {
             log::error!("code={} data={}", error.code.as_str(), error.data);
@@ -37,6 +40,10 @@ fn main() {
     };
     let saved = read("app_window");
     let locale = Arc::new(Locale::new(read("app_language").as_str().unwrap_or("en")));
+    kit.set_signin_texts(SigninTexts {
+        done: locale.t("shell.signin_done"),
+        failed: locale.t("shell.signin_failed"),
+    });
     let dark = read("app_theme").as_str() != Some("light");
 
     let window = AppWindow::new().expect("window");

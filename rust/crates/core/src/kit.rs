@@ -7,7 +7,7 @@ use crate::credentials::oauth::SigninTexts;
 use crate::credentials::{Credentials, WebsiteSigninFlow};
 use crate::transport::PageHost;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct Kit {
@@ -19,7 +19,7 @@ pub struct Kit {
     pub website_signin: Option<Arc<dyn WebsiteSigninFlow>>,
     /// The texts the browser shows when an API sign-in ends. The app sets
     /// them in the interface language; without them the page is blank.
-    pub signin_texts: SigninTexts,
+    signin_texts: Arc<Mutex<SigninTexts>>,
 }
 
 impl Kit {
@@ -29,7 +29,21 @@ impl Kit {
             credentials: Credentials::open(profile),
             page_host: None,
             website_signin: None,
-            signin_texts: SigninTexts::default(),
+            signin_texts: Arc::default(),
         }
+    }
+
+    /// Set the sign-in page texts for every clone of the kit.
+    pub fn set_signin_texts(&self, texts: SigninTexts) {
+        if let Ok(mut current) = self.signin_texts.lock() {
+            *current = texts;
+        }
+    }
+
+    pub fn signin_texts(&self) -> SigninTexts {
+        self.signin_texts
+            .lock()
+            .map(|texts| texts.clone())
+            .unwrap_or_default()
     }
 }
