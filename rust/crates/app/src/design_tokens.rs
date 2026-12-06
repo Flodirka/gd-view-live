@@ -232,10 +232,16 @@ fn css_color(text: &str) -> Result<String, String> {
     Ok(format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}"))
 }
 
+// A px string becomes a length; a plain number (a ratio on another grid, such as
+// the icon stroke) becomes a float.
 fn lengths(root: &Value, pointer: &str) -> Result<String, String> {
     let mut out = String::new();
     for token in array_at(root, pointer)? {
         let name = name_of(token, pointer)?;
+        if let Some(number) = token.get("value").and_then(Value::as_f64) {
+            out.push_str(&format!("    out property <float> {name}: {number};\n"));
+            continue;
+        }
         let value = token
             .get("value")
             .and_then(Value::as_str)
@@ -610,6 +616,10 @@ mod tests {
             "out property <length> space-4: 16px;",
             "out property <length> radius-md: 8px;",
             "out property <length> dock-height: 48px;",
+            "out property <length> icon-ui: 18px;",
+            "out property <length> icon-empty-block: 24px;",
+            "out property <length> icon-empty-pane: 28px;",
+            "out property <float> icon-stroke: 2;",
             "out property <string> font-sans: \"Inter\";",
             "out property <string> font-family-mono-label: \"JetBrains Mono\";",
             "out property <length> font-size-body: 15px;",

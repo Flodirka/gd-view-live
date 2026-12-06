@@ -4,17 +4,23 @@
 import { Tokens, DashedOutline } from "tokens.slint";
 import { Icons, IconName } from "icons.slint";
 
-// Every icon of the window: a Lucide path from `icons.slint`, stroked.
+// Every icon of the window: a Lucide path from `icons.slint`, stroked with the
+// Lucide stroke scaled to the icon size. Slint fits the viewbox into the size
+// minus the stroke; a viewbox inset by half the stroke keeps the SVG geometry,
+// so the 24-unit grid spans the whole size, as in a browser.
 export component Icon inherits Path {
     in property <IconName> name;
     in property <brush> color;
+    in property <length> size: Tokens.icon-ui;
     commands: Icons.path(root.name);
-    viewbox-width: Icons.grid;
-    viewbox-height: Icons.grid;
-    width: Tokens.icon-md;
-    height: Tokens.icon-md;
+    viewbox-x: Tokens.icon-stroke / 2;
+    viewbox-y: Tokens.icon-stroke / 2;
+    viewbox-width: Icons.grid - Tokens.icon-stroke;
+    viewbox-height: Icons.grid - Tokens.icon-stroke;
+    width: root.size;
+    height: root.size;
     stroke: root.color;
-    stroke-width: Tokens.icon-stroke-md;
+    stroke-width: root.size * Tokens.icon-stroke / Icons.grid;
     stroke-line-cap: round;
     stroke-line-join: round;
 }
@@ -155,9 +161,7 @@ export component EmptyState {
             Icon {
                 name: root.icon;
                 color: Tokens.text-faint;
-                width: Tokens.icon-lg;
-                height: Tokens.icon-lg;
-                stroke-width: Tokens.icon-stroke-lg;
+                size: Tokens.icon-empty-block;
             }
         }
         Text {
