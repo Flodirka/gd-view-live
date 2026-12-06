@@ -41,6 +41,10 @@ export component Button {
 
     property <bool> hover: touch.has-hover && root.enabled;
     property <color> clear: Tokens.surface-base.transparentize(100%);
+    // The software renderer applies `opacity` to each item, not to a layer, so the
+    // shadow under a translucent face shows through it. CSS never paints a box
+    // shadow under the box: a disabled button casts none.
+    property <bool> casts-shadow: root.kind != ButtonKind.ghost && root.enabled;
     property <brush> ink: root.pressed-state ? Tokens.text-accent
         : root.kind == ButtonKind.primary ? Tokens.text-on-accent : Tokens.text-body;
 
@@ -63,9 +67,9 @@ export component Button {
             ? (root.hover ? Tokens.accent.mix(Tokens.surface-base, 0.9) : Tokens.accent)
             : root.pressed-state ? Tokens.surface-hover
             : root.hover ? Tokens.control-hover-bg : root.clear;
-        drop-shadow-offset-y: root.kind == ButtonKind.ghost ? 0 : Tokens.shadow-xs.offset-y;
-        drop-shadow-blur: root.kind == ButtonKind.ghost ? 0 : Tokens.shadow-xs.blur;
-        drop-shadow-color: root.kind == ButtonKind.ghost ? root.clear : Tokens.shadow-xs.color;
+        drop-shadow-offset-y: root.casts-shadow ? Tokens.shadow-xs.offset-y : 0;
+        drop-shadow-blur: root.casts-shadow ? Tokens.shadow-xs.blur : 0;
+        drop-shadow-color: root.casts-shadow ? Tokens.shadow-xs.color : root.clear;
         animate background { duration: Tokens.duration-fast; easing: ease-out; }
     }
 
