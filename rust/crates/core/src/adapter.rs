@@ -323,6 +323,10 @@ pub struct SourceInfo {
 pub enum SourceSignal {
     /// A captured payload for the hub.
     Payload(Value),
+    /// The platform removed messages: `{type, id}` one message, `{type,
+    /// chatname}` every message of one user, `{type}` every message of the
+    /// platform. The hub forwards it as a `{ delete }` frame.
+    Delete(Value),
     /// The engine reached the chat.
     Connected,
     /// The engine cannot go on. The source runner moves the source to the
@@ -364,6 +368,12 @@ impl SourceSink {
     pub fn push(&self, mut payload: Value) {
         payload["tid"] = Value::from(self.source_id.0);
         self.signal(SourceSignal::Payload(payload));
+    }
+
+    /// Report that the platform removed messages (a moderator deleted one,
+    /// timed out or banned a user, or cleared the chat).
+    pub fn delete(&self, data: Value) {
+        self.signal(SourceSignal::Delete(data));
     }
 
     /// Report that the engine reached the chat.

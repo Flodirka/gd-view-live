@@ -250,6 +250,15 @@ struct Entry {
     seen: SeenAcrossEngines,
 }
 
+/// What a sink signal gives the hub.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivery {
+    /// A captured message.
+    Payload(Value),
+    /// A delete request (`SourceSignal::Delete`).
+    Delete(Value),
+}
+
 /// Starts, stops, restarts and switches sources. Owned by the hub task.
 pub struct SourceRunner {
     registry: Arc<Registry>,
@@ -602,10 +611,10 @@ impl SourceRunner {
         }
     }
 
-    /// Handle one signal from a sink. Returns the payload the hub processes,
-    /// or `None` when the signal was a state report or the copy of a message
+    /// Handle one signal from a sink. Returns what the hub processes, or
+    /// `None` when the signal was a state report or the copy of a message
     /// that another engine of the source delivered.
-    pub fn signal(&mut self, ingest: Ingest) -> Option<Value> {
+    pub fn signal(&mut self, ingest: Ingest) -> Option<Delivery> {
         let Ingest {
             source_id,
             engine,
@@ -613,11 +622,15 @@ impl SourceRunner {
         } = ingest;
         match signal {
             SourceSignal::Payload(payload) => match self.sources.get_mut(&source_id) {
-                Some(entry) => entry.seen.accept(engine, &payload).then_some(payload),
+                Some(entry) => entry
+                    .seen
+                    .accept(engine, &payload)
+                    .then_some(Delivery::Payload(payload)),
                 // A payload of a source the runner does not know is passed on,
                 // never lost.
-                None => Some(payload),
+                None => Some(Delivery::Payload(payload)),
             },
+            SourceSignal::Delete(data) => Some(Delivery::Delete(data)),
             SourceSignal::Connected => {
                 let entry = self.sources.get_mut(&source_id)?;
                 if entry.source.is_none() || entry.info.engine != Some(engine) {
@@ -840,7 +853,7 @@ mod tests {
         fn drain(&mut self) -> Vec<String> {
             let mut accepted = Vec::new();
             while let Ok(ingest) = self.ingest.try_recv() {
-                if let Some(payload) = self.runner.signal(ingest) {
+                if let Some(Delivery::Payload(payload)) = self.runner.signal(ingest) {
                     accepted.push(payload["chatmessage"].as_str().unwrap_or("").to_string());
                 }
             }

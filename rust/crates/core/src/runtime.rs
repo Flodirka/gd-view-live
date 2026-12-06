@@ -939,6 +939,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A platform delete reaches the dock channel as `{ delete }` while the
+    /// hub is on; a delete that names nothing, or one while the hub is off,
+    /// is dropped (`app/background.js:6819-6826`).
+    #[tokio::test]
+    async fn a_platform_delete_reaches_the_dock_channel() {
+        let dir = settings::temp_profile("runtime-delete");
+        let _ = std::fs::remove_dir_all(&dir);
+        let adapter = Arc::new(TestAdapter::default());
+        let handle = start_with_adapters(
+            CoreConfig {
+                profile: Some(dir.clone()),
+                relay_port: Some(0),
+                overlay_port: Some(0),
+                overlay_root: Some(dir.clone()),
+                test_control_port: None,
+            },
+            vec![adapter.clone()],
+        )
+        .unwrap();
+        let mut events = handle.subscribe();
+        let id = handle
+            .source_start(
+                "test",
+                SourceMode::Api,
+                SourceInput::Username("chan".into()),
+            )
+            .await
+            .unwrap();
+        wait_for_state(&mut events, id, &SourceState::Connected).await;
+
+        let deletes = |events: &mut broadcast::Receiver<CoreEvent>| {
+            let mut found = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let CoreEvent::Message { payload, .. } = event {
+                    if payload.get("delete").is_some() {
+                        found.push(payload);
+                    }
+                }
+            }
+            found
+        };
+        adapter
+            .delete(json!({ "type": "test", "chatname": "viewer_one" }))
+            .unwrap();
+        adapter.delete(json!({})).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            deletes(&mut events),
+            vec![json!({ "delete": { "type": "test", "chatname": "viewer_one" }, "out": 4 })]
+        );
+
+        handle.settings_set("state", json!(false)).await.unwrap();
+        adapter.delete(json!({ "type": "test" })).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(deletes(&mut events).is_empty());
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A `bot` sign-in opens no browser: it publishes its authorize address
     /// in `signin_link` and waits on the loopback like a `main` sign-in. A
     /// role the mode does not have is refused; sign-out of `bot` keeps `main`.

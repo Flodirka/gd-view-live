@@ -638,6 +638,25 @@ impl HubRuntime {
         Some(self.publish(payload, &source_adapter_id, source_tid))
     }
 
+    /// A platform delete (`"delete" in request`, `app/background.js:6819-6826`):
+    /// while the hub is on, a delete that names a type, a user or a message
+    /// goes to the dock channel as `{ delete }` (`sendToDestinations` →
+    /// `sendDataP2P`).
+    fn forward_delete(&mut self, data: Value) {
+        let named = ["type", "chatname", "id"]
+            .iter()
+            .any(|key| data.get(key).is_some_and(truthy));
+        if !self.extension_on() || !named {
+            return;
+        }
+        let frame = json!({ "delete": data, "out": 4 });
+        let _ = self.relay.publish(frame.to_string());
+        let _ = self.core_events.send(CoreEvent::Message {
+            source_id: None,
+            payload: frame,
+        });
+    }
+
     /// Step 7: publish on the dock channel (out:4) and tell observers.
     fn publish(&mut self, mut payload: Value, adapter_id: &str, tid: Option<u64>) -> HubMessage {
         payload["out"] = json!(4);
@@ -1114,8 +1133,12 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         loop {
             tokio::select! {
                 Some(ingest) = ingest_rx.recv() => {
-                    if let Some(payload) = runtime.runner.signal(ingest) {
-                        runtime.process_capture(payload).await;
+                    match runtime.runner.signal(ingest) {
+                        Some(crate::runner::Delivery::Payload(payload)) => {
+                            runtime.process_capture(payload).await;
+                        }
+                        Some(crate::runner::Delivery::Delete(data)) => runtime.forward_delete(data),
+                        None => {}
                     }
                 }
                 Some(frame) = relay_frame_rx.recv() => {

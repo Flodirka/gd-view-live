@@ -67,6 +67,17 @@ impl TestAdapter {
         Ok(())
     }
 
+    /// Report a platform delete through the newest sink, as a platform
+    /// would after a moderator action.
+    pub fn delete(&self, data: Value) -> Result<(), CoreError> {
+        let sinks = self.sinks.lock().expect("sink lock poisoned");
+        let sink = sinks
+            .last()
+            .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
+        sink.delete(data);
+        Ok(())
+    }
+
     /// Push a capture through the newest sink of one engine: the engine
     /// delivers it, even after the source left that engine.
     pub fn capture_on(&self, engine: Engine, payload: Value) -> Result<(), CoreError> {
