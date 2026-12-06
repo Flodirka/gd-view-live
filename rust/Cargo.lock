@@ -1403,6 +1403,7 @@ dependencies = [
 name = "gdv-app"
 version = "0.1.0"
 dependencies = [
+ "gdv-adapter-twitch",
  "gdv-core",
  "log",
  "serde_json",
