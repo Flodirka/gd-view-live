@@ -14,6 +14,19 @@ file screens import.
 - `cargo test` checks the conversion, the checked-in file, and that no other `.slint`
   file under `ui/` (recursively) carries a raw color or a size in any unit.
 
+## Icons
+
+`design/icons/` holds the Lucide icons the window uses (`lucide-static` 1.88.0, unchanged
+SVG files, license in `design/icons/LICENSE`). The folder is the list of icons: one file
+per icon, named as in Lucide. `build.rs` converts it into `ui/icons.slint` (`IconName`,
+`Icons.path`); `src/icons.rs` is the converter (`path`, `circle`, `rect`, `line`,
+`polyline`, `polygon`).
+
+- To add an icon: copy its SVG from the same Lucide release into `design/icons/`, then
+  `GDV_UPDATE_TOKENS=1 cargo build` and commit `ui/icons.slint`.
+- A build fails when `ui/icons.slint` does not match the folder.
+- `Icon` in `ui/parts.slint` draws every icon. No other `.slint` file sets a path string.
+
 - Slint takes a dash pattern only as literals, so `DashedOutline` (the `.empty` border) is
   generated into `ui/tokens.slint` from the `dash-length` size token.
 
@@ -22,8 +35,8 @@ file screens import.
 | File | Holds |
 |---|---|
 | `ui/app.slint` | The frameless window: the 0.2.7 dock (tabs, session group, settings button), the caption buttons, the place view |
-| `ui/parts.slint` | `Button`, `Tab`, `EmptyState`, `CaptionButton` with the 0.2.7 class values |
-| `ui/icons.slint` | The Lucide paths of the 0.2.7 window |
+| `ui/parts.slint` | `Icon`, `Button`, `Tab`, `EmptyState`, `CaptionButton` with the 0.2.7 class values |
+| `ui/icons.slint` | Generated: the Lucide paths of `design/icons/` |
 | `src/shell.rs` | Places, the `Screen` trait and `ScreenContext`; `TestScreen` fills a place until its screen is ported |
 | `src/locale.rs` | `desktop/locales/*.json`, flat keys, English fallback |
 | `src/theme.rs` | The theme choice: a saved `app_theme`, else the Windows app theme |

@@ -679,19 +679,20 @@ mod tests {
 
     // Strings and comments are skipped: a translation or a comment may name a
     // color without drawing it. Every other byte of every .slint file under
-    // ui/ is checked, recursively; only ui/tokens.slint is generated.
+    // ui/ is checked, recursively; only ui/tokens.slint and ui/icons.slint are
+    // generated.
     fn check_slint_tree(ui: &Path) -> Result<(), String> {
         let mut files = Vec::new();
         collect_slint_files(ui, &mut files)?;
         files.sort();
-        let generated = ui.join("tokens.slint");
+        let generated = [ui.join("tokens.slint"), ui.join("icons.slint")];
         for path in files {
-            if path == generated {
+            if generated.contains(&path) {
                 continue;
             }
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            check_slint_code(&path, &strip_strings_and_comments(&text))?;
+            check_slint_code(&path, &strip_strings_and_comments(&text), &text)?;
         }
         Ok(())
     }
@@ -710,8 +711,11 @@ mod tests {
         Ok(())
     }
 
-    fn check_slint_code(path: &Path, code: &str) -> Result<(), String> {
+    fn check_slint_code(path: &Path, code: &str, text: &str) -> Result<(), String> {
         let name = path.display();
+        if value_starts(code, text, "commands").contains(&'"') {
+            return Err(format!("{name}: inline path string; use Icon"));
+        }
         if has_hex_color(code) {
             return Err(format!("{name}: raw hex color; use Tokens"));
         }
@@ -737,6 +741,31 @@ mod tests {
             return Err(format!("{name}: raw size with unit {unit}; use Tokens"));
         }
         Ok(())
+    }
+
+    // The first character of every value bound to `property`. The binding is found
+    // in the stripped code, so a comment or a string does not count; the value is
+    // read from the original text, where a string literal still has its quote.
+    fn value_starts(code: &str, text: &str, property: &str) -> Vec<char> {
+        let mut starts = Vec::new();
+        for (at, _) in code.match_indices(property) {
+            let before = code[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                continue;
+            }
+            let after = code[at + property.len()..].trim_start();
+            let Some(value) = after.strip_prefix(':') else {
+                continue;
+            };
+            if value.starts_with('=') {
+                continue;
+            }
+            let offset = code.len() - value.len();
+            if let Some(first) = text[offset..].trim_start().chars().next() {
+                starts.push(first);
+            }
+        }
+        starts
     }
 
     fn has_hex_color(code: &str) -> bool {
@@ -1143,6 +1172,25 @@ mod tests {
             "screen.slint",
             "export component S { background: white; }",
             "raw color name white",
+        );
+    }
+
+    #[test]
+    fn guard_rejects_an_inline_path_string() {
+        probe_rejects(
+            "path",
+            "screen.slint",
+            "export component S inherits Path { commands: \"M5 12h14\"; }",
+            "inline path string",
+        );
+    }
+
+    #[test]
+    fn guard_allows_paths_from_the_icon_file() {
+        probe_accepts(
+            "icon-path",
+            "// commands: \"M1 1\"
+export component S inherits Path { commands: Icons.path(root.name); }",
         );
     }
 

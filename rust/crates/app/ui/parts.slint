@@ -2,7 +2,22 @@
 // and the caption buttons of the title bar overlay.
 
 import { Tokens, DashedOutline } from "tokens.slint";
-import { Icon, IconName } from "icons.slint";
+import { Icons, IconName } from "icons.slint";
+
+// Every icon of the window: a Lucide path from `icons.slint`, stroked.
+export component Icon inherits Path {
+    in property <IconName> name;
+    in property <brush> color;
+    commands: Icons.path(root.name);
+    viewbox-width: Icons.grid;
+    viewbox-height: Icons.grid;
+    width: Tokens.icon-md;
+    height: Tokens.icon-md;
+    stroke: root.color;
+    stroke-width: Tokens.icon-stroke-md;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
 
 export enum ButtonKind { normal, primary, ghost }
 
