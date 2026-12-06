@@ -43,6 +43,10 @@ export component AppWindow inherits Window {
     default-font-family: Tokens.font-sans;
     default-font-size: Tokens.font-size-small;
 
+    // As a browser draws a border: whole physical pixels, at least one. The dock
+    // keeps this rule's height out of its layout, so content centers as in 0.2.7.
+    property <length> dock-rule: max(1phx, floor(Tokens.line-hairline / 1phx) * 1phx);
+
     // The software renderer takes only a literal window background; a themed
     // one goes on a child that fills the window.
     Rectangle {
@@ -66,7 +70,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: Tokens.space-4;
                 padding-right: 3 * Tokens.caption-button-width + Tokens.dock-gap;
-                padding-bottom: Tokens.line-hairline;
+                padding-bottom: root.dock-rule;
                 spacing: Tokens.dock-gap;
 
                 HorizontalLayout {
@@ -153,8 +157,8 @@ export component AppWindow inherits Window {
             }
 
             Rectangle {
-                y: parent.height - Tokens.line-hairline;
-                height: Tokens.line-hairline;
+                y: parent.height - root.dock-rule;
+                height: root.dock-rule;
                 background: Tokens.line-soft;
             }
 

@@ -126,7 +126,9 @@ export component Tab {
         Text {
             text: root.text;
             color: root.selected ? Tokens.text-body : Tokens.text-muted;
-            font-size: Tokens.font-size-tab-label;
+            // The software renderer truncates a font size to whole physical pixels
+            // (13px at 150 % draws at 19); rounding keeps it nearest to the browser's.
+            font-size: round(Tokens.font-size-tab-label / 1phx) * 1phx;
             font-weight: Tokens.font-weight-tab-label;
             vertical-alignment: center;
         }
