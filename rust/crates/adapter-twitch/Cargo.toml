@@ -22,4 +22,4 @@ tokio-tungstenite = "0.28"
 
 [dev-dependencies]
 gdv-core = { path = "../core", features = ["testkit"] }
-tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "net"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }

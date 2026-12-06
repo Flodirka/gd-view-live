@@ -33,7 +33,7 @@ const LOOPBACK: Loopback = Loopback {
 const AUTHORIZE_ADDRESS: &str = "https://id.twitch.tv/oauth2/authorize";
 
 /// Main account scopes (`app/sources/websocket/twitch.js` 528-545).
-const MAIN_SCOPES: &[&str] = &[
+pub const MAIN_SCOPES: &[&str] = &[
     "chat:read",
     "chat:edit",
     "user:write:chat",
