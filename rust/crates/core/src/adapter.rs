@@ -220,11 +220,54 @@ pub struct ApiSignin {
     pub authorize_params: &'static [(&'static str, &'static str)],
 }
 
-/// The sign-in data of one adapter, per mode.
+string_enum! {
+    /// The account an API credential belongs to. Every adapter with API
+    /// sign-in has the `main` account; an adapter that posts bot messages
+    /// from a second account declares the `bot` account too.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub enum AccountRole {
+        #[default]
+        Main = "main",
+        Bot = "bot",
+    }
+}
+
+/// The sign-in data of one adapter, per mode and API account role.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SigninData {
     pub website: Option<WebsiteSignin>,
+    /// API sign-in of the `main` account.
     pub api: Option<ApiSignin>,
+    /// API sign-in of the `bot` account, when the adapter declares one.
+    pub api_bot: Option<ApiSignin>,
+}
+
+impl AccountRole {
+    /// True when a sign-in of this role opens the system browser. A `bot`
+    /// sign-in gives its authorize address to the caller instead: the user
+    /// opens it in the browser where the bot account is signed in.
+    pub fn opens_browser(self) -> bool {
+        self == Self::Main
+    }
+}
+
+impl SigninData {
+    /// The API sign-in of one account role, when the adapter declares it.
+    pub fn api_for(&self, role: AccountRole) -> Option<ApiSignin> {
+        match role {
+            AccountRole::Main => self.api,
+            AccountRole::Bot => self.api_bot,
+        }
+    }
+
+    /// The API account roles the adapter declares, `main` first.
+    pub fn api_roles(&self) -> Vec<AccountRole> {
+        AccountRole::ALL
+            .iter()
+            .copied()
+            .filter(|role| self.api_for(*role).is_some())
+            .collect()
+    }
 }
 
 /// What travels with an outgoing message beside its text.
@@ -719,6 +762,7 @@ mod tests {
         check_names(SourceMode::ALL, SourceMode::as_str);
         check_names(InputKind::ALL, InputKind::as_str);
         check_names(Support::ALL, Support::as_str);
+        check_names(AccountRole::ALL, AccountRole::as_str);
     }
 
     #[test]

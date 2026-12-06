@@ -8,7 +8,7 @@
 //! command and event a screen or an adapter uses, under stable snake-case names
 //! (`docs/CONTRACT.md`, Names). A serialized event carries its name in `event`.
 
-use crate::adapter::{SourceId, SourceInfo, SourceInput, SourceMode, SourceState};
+use crate::adapter::{AccountRole, SourceId, SourceInfo, SourceInput, SourceMode, SourceState};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::logging::LogEntry;
 use serde_json::Value;
@@ -38,6 +38,8 @@ pub struct OverlayStatus {
 pub struct Account {
     pub adapter_id: String,
     pub mode: SourceMode,
+    /// `main`, or another API account role the adapter declares.
+    pub role: AccountRole,
     pub name: String,
     pub id: String,
 }
@@ -84,11 +86,22 @@ pub enum CoreEvent {
         source_id: Option<u64>,
         payload: Value,
     },
-    /// A mode of an adapter signed in or out.
+    /// A mode and account role of an adapter signed in or out.
     SigninChanged {
         adapter_id: String,
         mode: SourceMode,
+        role: AccountRole,
         signed_in: bool,
+    },
+    /// A sign-in that does not open the system browser waits on its loopback
+    /// listener; `address` is the provider's authorize address for the user
+    /// to open in the browser where that account is signed in. The
+    /// `signin_start` answer still comes when the sign-in ends.
+    SigninLink {
+        adapter_id: String,
+        mode: SourceMode,
+        role: AccountRole,
+        address: String,
     },
     TestControlReady {
         port: u16,
@@ -178,12 +191,14 @@ pub enum CoreCommand {
     SigninStart {
         adapter_id: String,
         mode: SourceMode,
+        role: AccountRole,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
     /// Cancel a sign-in that is waiting for the user.
     SigninCancel {
         adapter_id: String,
         mode: SourceMode,
+        role: AccountRole,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
     /// Store the user's API client (id and optional secret) of an adapter in
@@ -198,6 +213,7 @@ pub enum CoreCommand {
     Signout {
         adapter_id: String,
         mode: SourceMode,
+        role: AccountRole,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
     /// Signed-in accounts of every adapter, from the credential store.
@@ -270,6 +286,7 @@ pub const EVENT_CATALOG: &[&str] = &[
     "settings_changed",
     "shutdown",
     "signin_changed",
+    "signin_link",
     "source_state",
     "sources_changed",
     "test_control_ready",
@@ -437,21 +454,33 @@ impl CoreHandle {
         .await
     }
 
-    pub async fn signin_start(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+    pub async fn signin_start(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        role: AccountRole,
+    ) -> Result<(), CoreError> {
         let adapter_id = adapter_id.to_string();
         self.request(|reply| CoreCommand::SigninStart {
             adapter_id,
             mode,
+            role,
             reply,
         })
         .await
     }
 
-    pub async fn signin_cancel(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+    pub async fn signin_cancel(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        role: AccountRole,
+    ) -> Result<(), CoreError> {
         let adapter_id = adapter_id.to_string();
         self.request(|reply| CoreCommand::SigninCancel {
             adapter_id,
             mode,
+            role,
             reply,
         })
         .await
@@ -475,11 +504,17 @@ impl CoreHandle {
         .await
     }
 
-    pub async fn signout(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+    pub async fn signout(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        role: AccountRole,
+    ) -> Result<(), CoreError> {
         let adapter_id = adapter_id.to_string();
         self.request(|reply| CoreCommand::Signout {
             adapter_id,
             mode,
+            role,
             reply,
         })
         .await
@@ -563,6 +598,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::SourcesChanged => "sources_changed",
         CoreEvent::Message { .. } => "message",
         CoreEvent::SigninChanged { .. } => "signin_changed",
+        CoreEvent::SigninLink { .. } => "signin_link",
         CoreEvent::TestControlReady { .. } => "test_control_ready",
         CoreEvent::Shutdown => "shutdown",
     }
@@ -638,11 +674,13 @@ mod tests {
             "signin_start" => CoreCommand::SigninStart {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
+                role: AccountRole::Main,
                 reply: oneshot::channel().0,
             },
             "signin_cancel" => CoreCommand::SigninCancel {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
+                role: AccountRole::Main,
                 reply: oneshot::channel().0,
             },
             "signin_client_set" => CoreCommand::SigninClientSet {
@@ -654,6 +692,7 @@ mod tests {
             "signout" => CoreCommand::Signout {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
+                role: AccountRole::Main,
                 reply: oneshot::channel().0,
             },
             "accounts_list" => CoreCommand::Accounts {
@@ -731,7 +770,14 @@ mod tests {
             "signin_changed" => CoreEvent::SigninChanged {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
+                role: AccountRole::Bot,
                 signed_in: true,
+            },
+            "signin_link" => CoreEvent::SigninLink {
+                adapter_id: "test".into(),
+                mode: SourceMode::Api,
+                role: AccountRole::Bot,
+                address: "https://auth.test.invalid/authorize?state=x".into(),
             },
             "test_control_ready" => CoreEvent::TestControlReady { port: 0 },
             "shutdown" => CoreEvent::Shutdown,

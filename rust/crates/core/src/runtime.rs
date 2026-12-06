@@ -1,6 +1,6 @@
 //! Core runtime: one current-thread Tokio runtime on one background thread.
 
-use crate::adapter::{Adapter, SigninData, SourceMode};
+use crate::adapter::{AccountRole, Adapter, SigninData, SourceMode};
 use crate::credentials::{oauth, OAuthClient};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
@@ -171,10 +171,10 @@ fn adapter_signin(registry: &Registry, adapter_id: &str) -> Result<SigninData, C
     Ok(registry.signin(adapter_id))
 }
 
-fn signin_not_declared(adapter_id: &str, mode: SourceMode) -> CoreError {
+fn signin_not_declared(adapter_id: &str, mode: SourceMode, role: AccountRole) -> CoreError {
     CoreError::with_data(
         CoreErrorCode::SigninNotDeclared,
-        serde_json::json!({ "adapter": adapter_id, "mode": mode }),
+        serde_json::json!({ "adapter": adapter_id, "mode": mode, "role": role }),
     )
 }
 
@@ -188,7 +188,11 @@ fn set_signin_client(
     client_secret: Option<String>,
 ) -> Result<(), CoreError> {
     if adapter_signin(registry, adapter_id)?.api.is_none() {
-        return Err(signin_not_declared(adapter_id, SourceMode::Api));
+        return Err(signin_not_declared(
+            adapter_id,
+            SourceMode::Api,
+            AccountRole::Main,
+        ));
     }
     let client_id = client_id.trim();
     if client_id.is_empty() {
@@ -204,24 +208,38 @@ fn set_signin_client(
 async fn sign_in(
     kit: Kit,
     registry: Arc<Registry>,
+    events: broadcast::Sender<CoreEvent>,
     adapter_id: String,
     mode: SourceMode,
+    role: AccountRole,
 ) -> Result<(), CoreError> {
     let data = adapter_signin(&registry, &adapter_id)?;
-    let not_declared = || signin_not_declared(&adapter_id, mode);
+    let not_declared = || signin_not_declared(&adapter_id, mode, role);
     match mode {
         SourceMode::Api => {
-            let signin = data.api.ok_or_else(not_declared)?;
+            let signin = data.api_for(role).ok_or_else(not_declared)?;
             let client = kit
                 .credentials
                 .oauth_client(&adapter_id)?
                 .ok_or_else(|| CoreError::new(CoreErrorCode::ClientIdMissing))?;
             let pending = oauth::begin(signin, client, kit.signin_texts()).await?;
-            oauth::open_in_browser(&pending.authorize_url)?;
+            if role.opens_browser() {
+                oauth::open_in_browser(&pending.authorize_url)?;
+            } else {
+                let _ = events.send(CoreEvent::SigninLink {
+                    adapter_id: adapter_id.clone(),
+                    mode,
+                    role,
+                    address: pending.authorize_url.clone(),
+                });
+            }
             let token = pending.finish().await?;
-            kit.credentials.set_api_token(&adapter_id, &token)
+            kit.credentials.set_api_token(&adapter_id, role, &token)
         }
         SourceMode::Website => {
+            if role != AccountRole::Main {
+                return Err(not_declared());
+            }
             let signin = data.website.ok_or_else(not_declared)?;
             let flow = kit
                 .website_signin
@@ -341,7 +359,7 @@ async fn run(
     let control: Option<()> = None;
 
     let mut signins: std::collections::HashMap<
-        (String, SourceMode),
+        (String, SourceMode, AccountRole),
         tokio::sync::oneshot::Sender<()>,
     > = std::collections::HashMap::new();
 
@@ -482,13 +500,24 @@ async fn run(
             CoreCommand::SigninStart {
                 adapter_id,
                 mode,
+                role,
                 reply,
             } => {
                 // A sign-in waits for the user, so it runs beside the command
-                // loop. A new sign-in of the same mode cancels the old one.
+                // loop. A new sign-in of the same mode and role cancels the
+                // old one.
                 let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
-                signins.insert((adapter_id.clone(), mode), cancel);
-                let work = sign_in(kit.clone(), Arc::clone(&registry), adapter_id.clone(), mode);
+                if let Some(old) = signins.insert((adapter_id.clone(), mode, role), cancel) {
+                    let _ = old.send(());
+                }
+                let work = sign_in(
+                    kit.clone(),
+                    Arc::clone(&registry),
+                    events.clone(),
+                    adapter_id.clone(),
+                    mode,
+                    role,
+                );
                 let events = events.clone();
                 tokio::spawn(async move {
                     let result = tokio::select! {
@@ -500,12 +529,14 @@ async fn run(
                             let _ = events.send(CoreEvent::SigninChanged {
                                 adapter_id,
                                 mode,
+                                role,
                                 signed_in: true,
                             });
                         }
                         Err(error) => log::warn!(
-                            "code=signin_failed adapter={adapter_id} mode={} reason={}",
+                            "code=signin_failed adapter={adapter_id} mode={} role={} reason={}",
                             mode.as_str(),
+                            role.as_str(),
                             error.code.as_str()
                         ),
                     }
@@ -515,9 +546,10 @@ async fn run(
             CoreCommand::SigninCancel {
                 adapter_id,
                 mode,
+                role,
                 reply,
             } => {
-                if let Some(cancel) = signins.remove(&(adapter_id, mode)) {
+                if let Some(cancel) = signins.remove(&(adapter_id, mode, role)) {
                     let _ = cancel.send(());
                 }
                 let _ = reply.send(Ok(()));
@@ -541,13 +573,15 @@ async fn run(
             CoreCommand::Signout {
                 adapter_id,
                 mode,
+                role,
                 reply,
             } => {
-                let result = kit.credentials.sign_out(&adapter_id, mode);
+                let result = kit.credentials.sign_out(&adapter_id, mode, role);
                 if let Ok(true) = result {
                     let _ = events.send(CoreEvent::SigninChanged {
                         adapter_id,
                         mode,
+                        role,
                         signed_in: false,
                     });
                 }
@@ -674,7 +708,7 @@ mod tests {
 
         // Without a Website sign-in flow in the kit the place names its part.
         let error = handle
-            .signin_start("test", SourceMode::Website)
+            .signin_start("test", SourceMode::Website, AccountRole::Main)
             .await
             .unwrap_err();
         assert_eq!(error.data["part"], json!("website_signin"));
@@ -806,7 +840,7 @@ mod tests {
         let mut events = handle.subscribe();
 
         handle
-            .signin_start("test", SourceMode::Website)
+            .signin_start("test", SourceMode::Website, AccountRole::Main)
             .await
             .unwrap();
         let changed = loop {
@@ -824,7 +858,7 @@ mod tests {
 
         assert_eq!(
             handle
-                .signin_start("missing", SourceMode::Api)
+                .signin_start("missing", SourceMode::Api, AccountRole::Main)
                 .await
                 .unwrap_err()
                 .code,
@@ -834,7 +868,7 @@ mod tests {
         // answers a code the window can show, before any browser opens.
         assert_eq!(
             handle
-                .signin_start("test", SourceMode::Api)
+                .signin_start("test", SourceMode::Api, AccountRole::Main)
                 .await
                 .unwrap_err()
                 .code,
@@ -874,7 +908,10 @@ mod tests {
         let client = kit.credentials.oauth_client("test").unwrap().unwrap();
         assert_eq!(client.secret(), Some("test-secret"));
 
-        handle.signout("test", SourceMode::Website).await.unwrap();
+        handle
+            .signout("test", SourceMode::Website, AccountRole::Main)
+            .await
+            .unwrap();
         assert!(handle.accounts().await.unwrap().is_empty());
         handle.shutdown().await.unwrap();
 
@@ -883,17 +920,130 @@ mod tests {
         let handle = start_with_kit(config, kit, adapters).unwrap();
         let waiting = {
             let handle = handle.clone();
-            tokio::spawn(async move { handle.signin_start("test", SourceMode::Website).await })
+            tokio::spawn(async move {
+                handle
+                    .signin_start("test", SourceMode::Website, AccountRole::Main)
+                    .await
+            })
         };
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         handle
-            .signin_cancel("test", SourceMode::Website)
+            .signin_cancel("test", SourceMode::Website, AccountRole::Main)
             .await
             .unwrap();
         assert_eq!(
             waiting.await.unwrap().unwrap_err().code,
             CoreErrorCode::SigninCancelled
         );
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `bot` sign-in opens no browser: it publishes its authorize address
+    /// in `signin_link` and waits on the loopback like a `main` sign-in. A
+    /// role the mode does not have is refused; sign-out of `bot` keeps `main`.
+    #[tokio::test]
+    async fn a_bot_signin_gives_its_link_and_waits() {
+        let dir = settings::temp_profile("runtime-bot-link");
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        };
+        let kit = Kit::open(&dir);
+        let adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(TestAdapter::default())];
+        let handle = start_with_kit(config, kit.clone(), adapters).unwrap();
+        let mut events = handle.subscribe();
+        handle
+            .signin_client_set("test", "client-one", None)
+            .await
+            .unwrap();
+
+        let waiting = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .signin_start("test", SourceMode::Api, AccountRole::Bot)
+                    .await
+            })
+        };
+        let address = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(CoreEvent::SigninLink {
+                    adapter_id,
+                    mode,
+                    role,
+                    address,
+                }) = events.recv().await
+                {
+                    assert_eq!(
+                        (adapter_id.as_str(), mode, role),
+                        ("test", SourceMode::Api, AccountRole::Bot)
+                    );
+                    return address;
+                }
+            }
+        })
+        .await
+        .expect("a bot sign-in publishes its link");
+        let query: std::collections::HashMap<String, String> = url::Url::parse(&address)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert_eq!(query["scope"], "chat:write");
+        assert_eq!(query["client_id"], "client-one");
+        assert!(!query["state"].is_empty());
+        // The listener waits: the redirect address answers on loopback.
+        let redirect = url::Url::parse(&query["redirect_uri"]).unwrap();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", redirect.port().unwrap())).is_ok());
+
+        handle
+            .signin_cancel("test", SourceMode::Api, AccountRole::Bot)
+            .await
+            .unwrap();
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().code,
+            CoreErrorCode::SigninCancelled
+        );
+        assert_eq!(
+            handle
+                .signin_start("test", SourceMode::Website, AccountRole::Bot)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::SigninNotDeclared
+        );
+
+        let token = |name: &str| crate::credentials::ApiToken {
+            access_token: format!("{name}-secret"),
+            ..Default::default()
+        };
+        kit.credentials
+            .set_api_token("test", AccountRole::Main, &token("main"))
+            .unwrap();
+        kit.credentials
+            .set_api_token("test", AccountRole::Bot, &token("bot"))
+            .unwrap();
+        handle
+            .signout("test", SourceMode::Api, AccountRole::Bot)
+            .await
+            .unwrap();
+        let changed = loop {
+            if let Ok(CoreEvent::SigninChanged {
+                role, signed_in, ..
+            }) = events.recv().await
+            {
+                break (role, signed_in);
+            }
+        };
+        assert_eq!(changed, (AccountRole::Bot, false));
+        let accounts = handle.accounts().await.unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].role, AccountRole::Main);
         handle.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

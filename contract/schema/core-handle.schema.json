@@ -363,7 +363,8 @@
               "additionalProperties": false,
               "required": [
                 "adapter_id",
-                "mode"
+                "mode",
+                "role"
               ],
               "properties": {
                 "adapter_id": {
@@ -372,11 +373,14 @@
                 },
                 "mode": {
                   "$ref": "#/$defs/mode"
+                },
+                "role": {
+                  "$ref": "#/$defs/role"
                 }
               }
             }
           },
-          "description": "Sign in one mode of an adapter. The answer comes when the sign-in ends: null, and `signin_changed` with `signed_in` true; or `adapter_missing`, `signin_not_declared`, `signin_cancelled`, `signin_refused`, `credential_io`, or `not_implemented` with {\"part\":\"website_signin\"} while the app gives no website sign-in flow. A new sign-in of the same mode cancels the one that waits."
+          "description": "Sign in one mode and account role of an adapter. A `main` API sign-in opens the system browser; a `bot` API sign-in opens no browser and publishes `signin_link` with the authorize address. The answer comes when the sign-in ends: null, and `signin_changed` with `signed_in` true; or `adapter_missing`, `signin_not_declared` (also a role the adapter or the mode does not declare), `client_id_missing`, `signin_cancelled`, `signin_refused`, `credential_io`, or `not_implemented` with {\"part\":\"website_signin\"} while the app gives no website sign-in flow. A new sign-in of the same mode and role cancels the one that waits."
         },
         {
           "type": "object",
@@ -394,7 +398,8 @@
               "additionalProperties": false,
               "required": [
                 "adapter_id",
-                "mode"
+                "mode",
+                "role"
               ],
               "properties": {
                 "adapter_id": {
@@ -403,11 +408,14 @@
                 },
                 "mode": {
                   "$ref": "#/$defs/mode"
+                },
+                "role": {
+                  "$ref": "#/$defs/role"
                 }
               }
             }
           },
-          "description": "Cancel a sign-in that waits for the user. Answer: null, also when no sign-in waits. The cancelled `signin_start` answers `signin_cancelled`."
+          "description": "Cancel a sign-in of one mode and role that waits for the user. Answer: null, also when no sign-in waits. The cancelled `signin_start` answers `signin_cancelled`."
         },
         {
           "type": "object",
@@ -464,7 +472,8 @@
               "additionalProperties": false,
               "required": [
                 "adapter_id",
-                "mode"
+                "mode",
+                "role"
               ],
               "properties": {
                 "adapter_id": {
@@ -473,11 +482,14 @@
                 },
                 "mode": {
                   "$ref": "#/$defs/mode"
+                },
+                "role": {
+                  "$ref": "#/$defs/role"
                 }
               }
             }
           },
-          "description": "Sign out one mode of an adapter and drop its stored credential. Answer: null, and `signin_changed` with `signed_in` false when a credential was stored; or `credential_io`."
+          "description": "Sign out one mode and account role of an adapter and drop its stored credential; the other role stays signed in. Answer: null, and `signin_changed` with `signed_in` false when a credential was stored; or `credential_io`."
         },
         {
           "type": "object",
@@ -490,7 +502,7 @@
               "const": "accounts_list"
             }
           },
-          "description": "Signed-in accounts of every adapter, read from the vault. No token or cookie value. Answer: array of account; or `credential_io`."
+          "description": "Signed-in accounts of every adapter and role, read from the vault. No token or cookie value. Answer: array of account; or `credential_io`."
         },
         {
           "type": "object",
@@ -750,6 +762,7 @@
             "event",
             "adapter_id",
             "mode",
+            "role",
             "signed_in"
           ],
           "properties": {
@@ -763,11 +776,45 @@
             "mode": {
               "$ref": "#/$defs/mode"
             },
+            "role": {
+              "$ref": "#/$defs/role"
+            },
             "signed_in": {
               "type": "boolean"
             }
           },
-          "description": "A mode of an adapter signed in or out."
+          "description": "A mode and account role of an adapter signed in or out."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "adapter_id",
+            "mode",
+            "role",
+            "address"
+          ],
+          "properties": {
+            "event": {
+              "const": "signin_link"
+            },
+            "adapter_id": {
+              "type": "string",
+              "description": "Registered adapter id."
+            },
+            "mode": {
+              "$ref": "#/$defs/mode"
+            },
+            "role": {
+              "$ref": "#/$defs/role"
+            },
+            "address": {
+              "type": "string",
+              "description": "The provider's authorize address, with the state of this sign-in. The window shows it with a copy button; it holds no token."
+            }
+          },
+          "description": "A sign-in that opens no browser (`bot` role) waits on its loopback listener. The user opens `address` in the browser where that account is signed in. The `signin_start` answer comes when the sign-in ends."
         },
         {
           "type": "object",
@@ -991,6 +1038,7 @@
       "required": [
         "adapter_id",
         "mode",
+        "role",
         "name",
         "id"
       ],
@@ -1000,6 +1048,9 @@
         },
         "mode": {
           "$ref": "#/$defs/mode"
+        },
+        "role": {
+          "$ref": "#/$defs/role"
         },
         "name": {
           "type": "string"
@@ -1045,6 +1096,13 @@
         "capture.user_id",
         "signin.website",
         "signin.api"
+      ]
+    },
+    "role": {
+      "description": "API account role. `main` is every adapter's account; `bot` is the second account an adapter declares for bot messages. Website mode has only `main`.",
+      "enum": [
+        "main",
+        "bot"
       ]
     }
   },

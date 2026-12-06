@@ -14,7 +14,7 @@ mod vault;
 
 pub use vault::Vault;
 
-use crate::adapter::{SourceMode, WebsiteSignin};
+use crate::adapter::{AccountRole, SourceMode, WebsiteSignin};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::Account;
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,40 @@ fn namespace(adapter_id: &str, mode: SourceMode) -> String {
     format!("{}.{adapter_id}", mode.as_str())
 }
 
+/// The vault namespace of one API account: `api.<id>` for the `main`
+/// account, so a record written before roles existed reads as `main`, and
+/// `api.<id>.<role>` for another role.
+fn api_namespace(adapter_id: &str, role: AccountRole) -> String {
+    match role {
+        AccountRole::Main => namespace(adapter_id, SourceMode::Api),
+        role => format!(
+            "{}.{}",
+            namespace(adapter_id, SourceMode::Api),
+            role.as_str()
+        ),
+    }
+}
+
+/// Read an account namespace back into its mode, adapter and role. Other
+/// namespaces (an API client) are not accounts.
+fn account_of(name: &str) -> Option<(SourceMode, String, AccountRole)> {
+    let mut parts = name.split('.');
+    let mode = SourceMode::from_name(parts.next()?)?;
+    let adapter_id = parts.next().filter(|id| !id.is_empty())?.to_string();
+    let role = match parts.next() {
+        None => AccountRole::Main,
+        Some(role) if mode == SourceMode::Api => match AccountRole::from_name(role)? {
+            AccountRole::Main => return None,
+            role => role,
+        },
+        Some(_) => return None,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((mode, adapter_id, role))
+}
+
 /// The vault namespace of an adapter's API client, `client.<id>`.
 fn client_namespace(adapter_id: &str) -> String {
     format!("client.{adapter_id}")
@@ -171,12 +205,22 @@ impl Credentials {
         }
     }
 
-    pub fn api_token(&self, adapter_id: &str) -> Result<Option<ApiToken>, CoreError> {
-        read(&self.vault, &namespace(adapter_id, SourceMode::Api))
+    /// The API token of one account role.
+    pub fn api_token(
+        &self,
+        adapter_id: &str,
+        role: AccountRole,
+    ) -> Result<Option<ApiToken>, CoreError> {
+        read(&self.vault, &api_namespace(adapter_id, role))
     }
 
-    pub fn set_api_token(&self, adapter_id: &str, token: &ApiToken) -> Result<(), CoreError> {
-        write(&self.vault, &namespace(adapter_id, SourceMode::Api), token)
+    pub fn set_api_token(
+        &self,
+        adapter_id: &str,
+        role: AccountRole,
+        token: &ApiToken,
+    ) -> Result<(), CoreError> {
+        write(&self.vault, &api_namespace(adapter_id, role), token)
     }
 
     pub fn website_session(&self, adapter_id: &str) -> Result<Option<WebsiteSession>, CoreError> {
@@ -232,33 +276,44 @@ impl Credentials {
         })
     }
 
-    /// Drop the credential of one mode. True when one was stored.
-    pub fn sign_out(&self, adapter_id: &str, mode: SourceMode) -> Result<bool, CoreError> {
-        self.vault.remove(&namespace(adapter_id, mode))
+    /// Drop the credential of one mode and account role. Website mode has
+    /// only the `main` account. True when one was stored.
+    pub fn sign_out(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        role: AccountRole,
+    ) -> Result<bool, CoreError> {
+        match mode {
+            SourceMode::Api => self.vault.remove(&api_namespace(adapter_id, role)),
+            SourceMode::Website if role == AccountRole::Main => {
+                self.vault.remove(&namespace(adapter_id, mode))
+            }
+            SourceMode::Website => Ok(false),
+        }
     }
 
-    /// Every stored credential as an account: adapter, mode and the account
-    /// name the platform gave, never a secret.
+    /// Every stored credential as an account: adapter, mode, role and the
+    /// account name the platform gave, never a secret.
     pub fn accounts(&self) -> Result<Vec<Account>, CoreError> {
         let mut accounts = Vec::new();
         for name in self.vault.namespaces()? {
-            // Other namespaces (an API client) are not accounts.
-            let Some((mode, adapter_id)) = name
-                .split_once('.')
-                .and_then(|(mode, adapter_id)| Some((SourceMode::from_name(mode)?, adapter_id)))
-            else {
+            let Some((mode, adapter_id, role)) = account_of(&name) else {
                 continue;
             };
             let account = match mode {
-                SourceMode::Api => self.api_token(adapter_id)?.and_then(|token| token.account),
+                SourceMode::Api => self
+                    .api_token(&adapter_id, role)?
+                    .and_then(|token| token.account),
                 SourceMode::Website => self
-                    .website_session(adapter_id)?
+                    .website_session(&adapter_id)?
                     .and_then(|session| session.account),
             };
             let account = account.unwrap_or_default();
             accounts.push(Account {
-                adapter_id: adapter_id.to_string(),
+                adapter_id,
                 mode,
+                role,
                 name: account.name,
                 id: account.id,
             });
@@ -298,7 +353,9 @@ mod tests {
                 name: "viewer_one".into(),
             }),
         };
-        credentials.set_api_token("test", &token).unwrap();
+        credentials
+            .set_api_token("test", AccountRole::Main, &token)
+            .unwrap();
         credentials
             .set_website_session(
                 "test",
@@ -308,7 +365,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(credentials.api_token("test").unwrap(), Some(token));
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Main).unwrap(),
+            Some(token)
+        );
         let client = OAuthClient {
             client_id: "test-client".into(),
             client_secret: Some("client-secret-one".into()),
@@ -348,18 +408,119 @@ mod tests {
                 assert!(!text.contains(secret), "{secret} on disk");
             }
         }
-        assert!(!format!("{:?}", credentials.api_token("test").unwrap()).contains("secret"));
+        assert!(!format!(
+            "{:?}",
+            credentials.api_token("test", AccountRole::Main).unwrap()
+        )
+        .contains("secret"));
         assert!(!format!("{session:?}").contains("secret"));
         let client = credentials.oauth_client("test").unwrap().unwrap();
         assert!(!format!("{client:?}").contains("client-secret"));
 
-        assert!(credentials.sign_out("test", SourceMode::Api).unwrap());
-        assert!(!credentials.sign_out("test", SourceMode::Api).unwrap());
-        assert_eq!(credentials.api_token("test").unwrap(), None);
+        assert!(credentials
+            .sign_out("test", SourceMode::Api, AccountRole::Main)
+            .unwrap());
+        assert!(!credentials
+            .sign_out("test", SourceMode::Api, AccountRole::Main)
+            .unwrap());
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Main).unwrap(),
+            None
+        );
         assert_eq!(
             credentials.renew_cookies("other", &[]).unwrap_err().code,
             CoreErrorCode::SessionMissing
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn named_token(access: &str, name: &str) -> ApiToken {
+        ApiToken {
+            access_token: access.into(),
+            account: Some(AccountName {
+                id: format!("id-{name}"),
+                name: name.into(),
+            }),
+            ..ApiToken::default()
+        }
+    }
+
+    /// Two roles of one adapter are stored and read apart; signing out the
+    /// bot leaves the main account; the list names each role.
+    #[test]
+    fn two_roles_of_one_adapter_are_kept_apart() {
+        let dir = crate::settings::temp_profile("credentials-roles");
+        let _ = std::fs::remove_dir_all(&dir);
+        let credentials = Credentials::open(&dir);
+        let main = named_token("main-secret", "viewer_one");
+        let bot = named_token("bot-secret", "viewer_two");
+        credentials
+            .set_api_token("test", AccountRole::Main, &main)
+            .unwrap();
+        credentials
+            .set_api_token("test", AccountRole::Bot, &bot)
+            .unwrap();
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Main).unwrap(),
+            Some(main.clone())
+        );
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Bot).unwrap(),
+            Some(bot)
+        );
+        let mut accounts = credentials.accounts().unwrap();
+        accounts.sort_by_key(|account| account.role.as_str());
+        let roles: Vec<_> = accounts
+            .iter()
+            .map(|account| (account.role, account.name.as_str()))
+            .collect();
+        assert_eq!(
+            roles,
+            vec![
+                (AccountRole::Bot, "viewer_two"),
+                (AccountRole::Main, "viewer_one")
+            ]
+        );
+        assert!(accounts.iter().all(|account| account.adapter_id == "test"));
+
+        assert!(credentials
+            .sign_out("test", SourceMode::Api, AccountRole::Bot)
+            .unwrap());
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Bot).unwrap(),
+            None
+        );
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Main).unwrap(),
+            Some(main)
+        );
+        assert!(!credentials
+            .sign_out("test", SourceMode::Website, AccountRole::Bot)
+            .unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record written before roles existed (`api.<id>`) reads as `main`.
+    #[test]
+    fn a_record_from_before_roles_reads_as_main() {
+        let dir = crate::settings::temp_profile("credentials-old-record");
+        let _ = std::fs::remove_dir_all(&dir);
+        let vault = Vault::open(&dir.join("vault"));
+        let old = named_token("old-secret", "viewer_one");
+        vault
+            .put("api.test", &serde_json::to_value(&old).unwrap())
+            .unwrap();
+        let credentials = Credentials::open(&dir);
+        assert_eq!(
+            credentials.api_token("test", AccountRole::Main).unwrap(),
+            Some(old)
+        );
+        let accounts = credentials.accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].role, AccountRole::Main);
+        assert_eq!(account_of("api.test.main"), None);
+        assert_eq!(account_of("website.test.bot"), None);
+        assert_eq!(account_of("client.test"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -294,6 +294,18 @@ impl Adapter for TestAdapter {
                 scopes: &["chat:read", "chat:write"],
                 authorize_params: &[],
             }),
+            api_bot: Some(ApiSignin {
+                grant: OAuthGrant::CodePkce,
+                loopback: Loopback {
+                    host: "127.0.0.1",
+                    port: 0,
+                    path: "/auth/test",
+                },
+                authorize_address: "https://auth.test.invalid/authorize",
+                token_address: Some("https://auth.test.invalid/token"),
+                scopes: &["chat:write"],
+                authorize_params: &[],
+            }),
         }
     }
 
