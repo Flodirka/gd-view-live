@@ -1,0 +1,3 @@
+{"message":{"type":"twitch","event":"cheer","chatname":"Viewer_Three","chatimg":"","userid":"2003","bits":100,"chatmessage":"Cheer100 nice","hasDonation":"100 bits","donoValue":1,"meta":{"userId":"2003","bits":100},"title":"CHEERS","textonly":false}}
+{"message":{"type":"twitch","event":"cheer","chatname":"Anonymous","chatimg":"","userid":null,"bits":1,"chatmessage":"Cheer1","hasDonation":"1 bit","donoValue":0.01,"meta":{"userId":null,"bits":1},"title":"CHEERS","textonly":false}}
+{"message":{"type":"twitch","event":"cheer","chatname":"Viewer_Three","chatimg":"","userid":"2003","bits":250,"chatmessage":"Cheer250 go","hasDonation":"250 bits","donoValue":2.5,"meta":{"userId":"2003","bits":250},"title":"CHEERS","textonly":false}}

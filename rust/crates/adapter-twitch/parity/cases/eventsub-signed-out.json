@@ -1,0 +1,1081 @@
+{
+ "signedIn": false,
+ "settings": {},
+ "users": {
+  "viewer_three": {
+   "id": "2003",
+   "login": "viewer_three",
+   "display_name": "Viewer_Three",
+   "profile_image_url": "https://static-cdn.jtvnw.net/user-default-pictures-uv/viewer-three-300x300.png"
+  },
+  "viewer_four": {
+   "id": "2004",
+   "login": "viewer_four",
+   "display_name": "Viewer_Four_Helix",
+   "profile_image_url": "https://static-cdn.jtvnw.net/user-default-pictures-uv/viewer-four-300x300.png"
+  }
+ },
+ "names": {
+  "viewer_four": "Viewer_Four",
+  "viewer_six": "Viewer_Six_Chat"
+ },
+ "frames": [
+  {
+   "metadata": {
+    "message_type": "session_keepalive"
+   },
+   "payload": {}
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.follow",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.follow",
+    "subscription_version": "2"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.follow",
+     "status": "enabled",
+     "type": "channel.follow",
+     "version": "2",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2001",
+     "user_login": "viewer_one",
+     "user_name": "Viewer_One",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "followed_at": "2023-11-14T22:13:20.123456789Z"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.subscribe",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.subscribe",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.subscribe",
+     "status": "enabled",
+     "type": "channel.subscribe",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2002",
+     "user_login": "viewer_two",
+     "user_name": "Viewer_Two",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "tier": "1000",
+     "is_gift": false
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.subscribe",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.subscribe",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.subscribe",
+     "status": "enabled",
+     "type": "channel.subscribe",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2002",
+     "user_login": "viewer_two",
+     "user_name": "Viewer_Two",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.subscription.message",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.subscription.message",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.subscription.message",
+     "status": "enabled",
+     "type": "channel.subscription.message",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2001",
+     "user_login": "viewer_one",
+     "user_name": "Viewer_One",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "tier": "2000",
+     "message": {
+      "text": "Six months <3",
+      "emotes": []
+     },
+     "cumulative_months": 6,
+     "streak_months": 3,
+     "duration_months": 1
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.subscription.message",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.subscription.message",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.subscription.message",
+     "status": "enabled",
+     "type": "channel.subscription.message",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2001",
+     "user_login": "viewer_one",
+     "user_name": "Viewer_One",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "tier": "1000",
+     "message": {
+      "text": ""
+     },
+     "cumulative_months": 2,
+     "streak_months": null
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.subscription.gift",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.subscription.gift",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.subscription.gift",
+     "status": "enabled",
+     "type": "channel.subscription.gift",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2002",
+     "user_login": "viewer_two",
+     "user_name": "Viewer_Two",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "total": 5,
+     "tier": "1000",
+     "cumulative_total": null,
+     "is_anonymous": false
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.cheer",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.cheer",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.cheer",
+     "status": "enabled",
+     "type": "channel.cheer",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2003",
+     "user_login": "viewer_three",
+     "user_name": "Viewer_Three",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "is_anonymous": false,
+     "message": "Cheer100 nice",
+     "bits": 100
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.cheer",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.cheer",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.cheer",
+     "status": "enabled",
+     "type": "channel.cheer",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "is_anonymous": true,
+     "user_id": null,
+     "user_login": null,
+     "user_name": null,
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "message": "Cheer1",
+     "bits": 1
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.bits.use",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.bits.use",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.bits.use",
+     "status": "enabled",
+     "type": "channel.bits.use",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2003",
+     "user_login": "viewer_three",
+     "user_name": "Viewer_Three",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "bits": 250,
+     "type": "cheer",
+     "message": {
+      "text": "Cheer250 go",
+      "fragments": []
+     },
+     "power_up": null
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.bits.use",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.bits.use",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.bits.use",
+     "status": "enabled",
+     "type": "channel.bits.use",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2003",
+     "user_login": "viewer_three",
+     "user_name": "Viewer_Three",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "bits": 50,
+     "type": "power_up",
+     "message": {
+      "text": "big",
+      "fragments": []
+     },
+     "power_up": {
+      "type": "gigantify_an_emote",
+      "emote": {
+       "id": "25",
+       "name": "Kappa"
+      },
+      "message_effect_id": null
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.bits.use",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.bits.use",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.bits.use",
+     "status": "enabled",
+     "type": "channel.bits.use",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2004",
+     "user_login": "viewer_four",
+     "user_name": "Viewer_Four",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "bits": "30",
+     "type": "power_up",
+     "message": null,
+     "power_up": {
+      "type": "message_effect",
+      "emote": null,
+      "message_effect_id": "cosmic-abyss"
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.bits.use",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.bits.use",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.bits.use",
+     "status": "enabled",
+     "type": "channel.bits.use",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2004",
+     "user_login": "viewer_four",
+     "user_name": "Viewer_Four",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "bits": 75,
+     "type": "custom_power_up",
+     "custom_power_up": {
+      "title": "Confetti",
+      "reward_id": "r-1"
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.bits.use",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.bits.use",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.bits.use",
+     "status": "enabled",
+     "type": "channel.bits.use",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2004",
+     "user_login": "viewer_four",
+     "user_name": "Viewer_Four",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "bits": 10,
+     "type": "combo"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.channel_points_custom_reward_redemption.add",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.channel_points_custom_reward_redemption.add",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.channel_points_custom_reward_redemption.add",
+     "status": "enabled",
+     "type": "channel.channel_points_custom_reward_redemption.add",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "id": "red-1",
+     "user_id": "2001",
+     "user_login": "viewer_one",
+     "user_name": "Viewer_One",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "user_input": "play song",
+     "status": "unfulfilled",
+     "reward": {
+      "id": "rw-1",
+      "title": "Song request",
+      "cost": 500,
+      "prompt": "Name a song"
+     },
+     "redeemed_at": "2023-11-14T22:13:21Z"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.channel_points_custom_reward_redemption.add",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.channel_points_custom_reward_redemption.add",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.channel_points_custom_reward_redemption.add",
+     "status": "enabled",
+     "type": "channel.channel_points_custom_reward_redemption.add",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "id": "red-2",
+     "user_id": "2002",
+     "user_login": "viewer_two",
+     "user_name": "Viewer_Two",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "user_input": "",
+     "status": "fulfilled",
+     "reward": {
+      "id": "rw-2",
+      "title": "Hydrate",
+      "cost": 100,
+      "prompt": "",
+      "background_color": "#00C7AC"
+     },
+     "redeemed_at": "2023-11-14T22:13:22Z"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.raid",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.raid",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.raid",
+     "status": "enabled",
+     "type": "channel.raid",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "from_broadcaster_user_id": "3001",
+     "from_broadcaster_user_login": "raider_one",
+     "from_broadcaster_user_name": "Raider_One",
+     "to_broadcaster_user_id": "1001",
+     "to_broadcaster_user_login": "test_channel",
+     "to_broadcaster_user_name": "Test_Channel",
+     "viewers": 42
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.ban",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.ban",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.ban",
+     "status": "enabled",
+     "type": "channel.ban",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2003",
+     "user_login": "viewer_three",
+     "user_name": "Viewer_Three",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "moderator_user_id": "1001",
+     "moderator_user_login": "test_channel",
+     "moderator_user_name": "Test_Channel",
+     "reason": "spam",
+     "banned_at": "2023-11-14T22:13:20.5Z",
+     "ends_at": null,
+     "is_permanent": true
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.ban",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.ban",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.ban",
+     "status": "enabled",
+     "type": "channel.ban",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2004",
+     "user_login": "viewer_four",
+     "user_name": "",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "moderator_user_id": "1002",
+     "moderator_user_login": "mod_one",
+     "moderator_user_name": "",
+     "reason": "",
+     "banned_at": "2023-11-14T22:13:20Z",
+     "ends_at": "2023-11-14T22:23:20Z",
+     "is_permanent": false
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.ban",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.ban",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.ban",
+     "status": "enabled",
+     "type": "channel.ban",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "user_id": "2006",
+     "user_login": "viewer_six",
+     "user_name": "Viewer_Six",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "banned_at": "2023-11-14T22:13:20Z",
+     "ends_at": "2023-11-14T22:13:20Z",
+     "is_permanent": false
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-stream.online",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "stream.online",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-stream.online",
+     "status": "enabled",
+     "type": "stream.online",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "id": "9001",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "type": "live",
+     "started_at": "2023-11-14T22:00:00Z"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-stream.offline",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "stream.offline",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-stream.offline",
+     "status": "enabled",
+     "type": "stream.offline",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.ad_break.begin",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.ad_break.begin",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.ad_break.begin",
+     "status": "enabled",
+     "type": "channel.ad_break.begin",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "duration_seconds": "60",
+     "started_at": "2023-11-14T22:13:20Z",
+     "is_automatic": "false",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "requester_user_id": "1001",
+     "requester_user_login": "test_channel",
+     "requester_user_name": "Test_Channel"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.hype_train.begin",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.hype_train.begin",
+    "subscription_version": "2"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.hype_train.begin",
+     "status": "enabled",
+     "type": "channel.hype_train.begin",
+     "version": "2",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "id": "ht-1",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "total": 137,
+     "progress": 137,
+     "goal": 500,
+     "level": 1,
+     "top_contributions": [
+      {
+       "user_id": "2005",
+       "user_login": "viewer_five",
+       "user_name": "Viewer_Five",
+       "type": "bits",
+       "total": 500
+      },
+      null,
+      {
+       "user_id": "2006",
+       "type": "subscription",
+       "total": "5"
+      }
+     ],
+     "last_contribution": {
+      "user_id": "2005",
+      "user_login": "viewer_five",
+      "user_name": "Viewer_Five",
+      "type": "bits",
+      "total": 500
+     },
+     "started_at": "2023-11-14T22:13:20Z",
+     "expires_at": "2023-11-14T22:18:20Z",
+     "type": "regular",
+     "is_shared_train": false,
+     "shared_train_participants": null,
+     "all_time_high_level": 4,
+     "all_time_high_total": 2845
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.hype_train.progress",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.hype_train.progress",
+    "subscription_version": "2"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.hype_train.progress",
+     "status": "enabled",
+     "type": "channel.hype_train.progress",
+     "version": "2",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "id": "ht-1",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "total": 700,
+     "progress": 200,
+     "goal": 1000,
+     "level": 2,
+     "top_contributions": [
+      {
+       "user_id": "2005",
+       "user_login": "viewer_five",
+       "user_name": "Viewer_Five",
+       "type": "bits",
+       "total": 500
+      }
+     ],
+     "last_contribution": null,
+     "started_at": "2023-11-14T22:13:20Z",
+     "expires_at": "2023-11-14T22:20:00Z",
+     "type": "golden_kappa",
+     "is_shared_train": true,
+     "shared_train_participants": [
+      {
+       "broadcaster_user_id": "1001"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.hype_train.end",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.hype_train.end",
+    "subscription_version": "2"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.hype_train.end",
+     "status": "enabled",
+     "type": "channel.hype_train.end",
+     "version": "2",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "id": "ht-1",
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "total": "1200",
+     "level": 3,
+     "top_contributions": [],
+     "started_at": "2023-11-14T22:13:20Z",
+     "ended_at": "2023-11-14T22:25:00Z",
+     "cooldown_ends_at": "2023-11-14T23:25:00Z"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_id": "m-channel.update",
+    "message_type": "notification",
+    "message_timestamp": "2023-11-14T22:13:20.000000000Z",
+    "subscription_type": "channel.update",
+    "subscription_version": "1"
+   },
+   "payload": {
+    "subscription": {
+     "id": "s-channel.update",
+     "status": "enabled",
+     "type": "channel.update",
+     "version": "1",
+     "condition": {
+      "broadcaster_user_id": "1001"
+     },
+     "transport": {
+      "method": "websocket",
+      "session_id": "session-1"
+     },
+     "created_at": "2023-11-14T22:00:00Z",
+     "cost": 0
+    },
+    "event": {
+     "broadcaster_user_id": "1001",
+     "broadcaster_user_login": "test_channel",
+     "broadcaster_user_name": "Test_Channel",
+     "title": "x"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "message_type": "notification"
+   },
+   "payload": {
+    "subscription": {
+     "type": "channel.follow"
+    }
+   }
+  }
+ ]
+}

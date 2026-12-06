@@ -6,4 +6,5 @@
 pub mod chat;
 pub mod directory;
 pub mod emotes;
+pub mod eventsub;
 pub mod irc;

@@ -62,12 +62,25 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn text(&self, key: &str, fallback: &str) -> String {
+    pub(crate) fn text(&self, key: &str, fallback: &str) -> String {
         self.texts.get(key, fallback)
     }
 
-    fn subscriber_label(&self) -> String {
+    pub(crate) fn subscriber_label(&self) -> String {
         self.text("twitch-subscriber-label", "Subscriber")
+    }
+
+    /// `formatBitAmount` of a `parseInt` result (`None` prints `NaN`).
+    pub(crate) fn bit_amount(&self, bits: Option<i64>) -> String {
+        let unit = if bits == Some(1) {
+            self.text("twitch-bit-singular", "bit")
+        } else {
+            self.text("twitch-bit-plural", "bits")
+        };
+        match bits {
+            Some(bits) => format!("{bits} {unit}"),
+            None => format!("NaN {unit}"),
+        }
     }
 }
 
@@ -284,8 +297,20 @@ impl Chat {
         }
     }
 
+    /// `rememberTwitchDisplayName`.
+    pub fn remember(&mut self, login: &str, display_name: &str) {
+        let login = login
+            .strip_prefix('@')
+            .unwrap_or(login)
+            .trim()
+            .to_lowercase();
+        if !login.is_empty() && !display_name.is_empty() {
+            self.names.insert(&login, display_name.to_string());
+        }
+    }
+
     /// `getRememberedTwitchDisplayName`.
-    fn remembered(&self, login: &str) -> String {
+    pub(crate) fn remembered(&self, login: &str) -> String {
         let normalized = login
             .strip_prefix('@')
             .unwrap_or(login)
@@ -497,27 +522,13 @@ impl Chat {
             .and_then(TagValue::text)
             .and_then(parse_int)
             .filter(|bits| *bits > 0);
-        let has_donation = bits.map(|bits| {
-            let unit = if bits == 1 {
-                ctx.text("twitch-bit-singular", "bit")
-            } else {
-                ctx.text("twitch-bit-plural", "bits")
-            };
-            format!("{bits} {unit}")
-        });
+        let has_donation = bits.map(|bits| ctx.bit_amount(Some(bits)));
 
         let display_name = n.chatname.clone();
         let reply = tags
             .filled("reply-parent-msg-body")
             .filter(|_| !settings.exclude_replying_to);
-        let login = user
-            .strip_prefix('@')
-            .unwrap_or(&user)
-            .trim()
-            .to_lowercase();
-        if !login.is_empty() && !display_name.is_empty() {
-            self.names.insert(&login, display_name.clone());
-        }
+        self.remember(&user, &display_name);
 
         let mut data = Map::new();
         if !event_lower.is_empty() && event_lower != "message" && event_lower != "chat" {

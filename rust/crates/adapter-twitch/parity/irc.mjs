@@ -15,8 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const root = process.cwd();
-const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+import { root, read, twitchSource, cut } from './twitch-source.mjs';
 const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 
 // A minimal DOM: textContent → innerHTML escapes as a browser does.
@@ -43,23 +42,6 @@ const chatModule = await import(pathToFileURL(path.join(root, 'app/providers/twi
 const emoteModule = await import(pathToFileURL(path.join(root, 'app/shared/utils/twitchEmotes.js')));
 
 // The twitch.js functions this chain runs, cut from the file by name.
-const twitchSource = read('app/sources/websocket/twitch.js');
-function cut(name) {
-  const match = new RegExp(`(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(twitchSource);
-  if (!match) throw new Error(`missing ${name}`);
-  // The body starts after the parameter list, which may hold `= {}`.
-  let depth = 0;
-  let body = match.index + match[0].length;
-  for (let parens = 1; parens > 0; body++) {
-    if (twitchSource[body] === '(') parens++;
-    if (twitchSource[body] === ')') parens--;
-  }
-  for (let i = twitchSource.indexOf('{', body); i < twitchSource.length; i++) {
-    if (twitchSource[i] === '{') depth++;
-    if (twitchSource[i] === '}' && --depth === 0) return twitchSource.slice(match.index, i + 1);
-  }
-  throw new Error(`unbalanced ${name}`);
-}
 const botLogins = /const TWITCH_BOT_LOGINS = new Set\(\[[\s\S]*?\]\);/.exec(twitchSource)[0];
 const names = [
   'getTranslation', 'formatTranslation', 'getSubscriberLabel', 'formatBitAmount',
