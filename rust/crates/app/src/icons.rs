@@ -83,13 +83,7 @@ pub fn svg_to_path(svg: &str) -> Result<String, String> {
                 }
                 seen_svg = true;
             }
-            "path" => parts.push(
-                element
-                    .attr("d")?
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
+            "path" => parts.push(path_data(element.attr("d")?)?),
             "circle" => parts.push(circle(&element)?),
             "rect" => parts.push(rect(&element)?),
             "line" => parts.push(line(&element)?),
@@ -105,6 +99,44 @@ pub fn svg_to_path(svg: &str) -> Result<String, String> {
         return Err("no drawing element".to_string());
     }
     Ok(parts.join(""))
+}
+
+// The `d` of one `path` element, ready to follow another element's commands.
+// SVG reads the first moveto of a path as absolute even when it is a relative
+// `m`, and the pairs after it as relative lines; joined to a previous element, a
+// leading `m` would move from that element's end. So it becomes `M`, and its
+// further pairs get an explicit `l`.
+fn path_data(d: &str) -> Result<String, String> {
+    let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(rest) = d.strip_prefix('m') else {
+        return Ok(d);
+    };
+    let (x, rest) = take_number(rest).ok_or("path starts with m and no x")?;
+    let (y, rest) = take_number(rest).ok_or("path starts with m and no y")?;
+    let rest = rest.trim_start_matches([' ', ',']);
+    let lines = if take_number(rest).is_some() { "l" } else { "" };
+    Ok(format!("M{x} {y}{lines}{rest}"))
+}
+
+// One SVG number at the start of `text` (after spaces or a comma), and the rest.
+fn take_number(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start_matches([' ', ',']);
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    if end < bytes.len() && (bytes[end] == b'-' || bytes[end] == b'+') {
+        end += 1;
+    }
+    let mut digits = false;
+    let mut dot = false;
+    while end < bytes.len() {
+        match bytes[end] {
+            b'0'..=b'9' => digits = true,
+            b'.' if !dot => dot = true,
+            _ => break,
+        }
+        end += 1;
+    }
+    digits.then(|| (&text[..end], &text[end..]))
 }
 
 struct Element {
@@ -333,8 +365,22 @@ mod tests {
                 "  <path d=\"M18 6 6 18\" />\n  <path d=\"m6 6\n 12 12\" />"
             ))
             .unwrap(),
-            "M18 6 6 18m6 6 12 12"
+            "M18 6 6 18M6 6l12 12"
         );
+    }
+
+    #[test]
+    fn a_leading_relative_move_is_absolute() {
+        // Lucide x: the second path must not start from the end of the first.
+        assert_eq!(
+            svg_to_path(&wrap(
+                "<path d=\"M18 6 6 18\" />\n<path d=\"m6 6 12 12\" />"
+            ))
+            .unwrap(),
+            "M18 6 6 18M6 6l12 12"
+        );
+        assert_eq!(path_data("m-.5,2.5").unwrap(), "M-.5 2.5");
+        assert_eq!(path_data("m1 2h3").unwrap(), "M1 2h3");
     }
 
     #[test]
