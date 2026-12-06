@@ -2,8 +2,9 @@
 //! (`app/shared/vendor/tmi.js` 1240-1265 log-on, 469-510 PING/PONG; options
 //! of `createTmiClientFactory`, `app/providers/twitch/chatClient.js` 903).
 //! Without a token it reads as an anonymous `justinfan` user. A dropped
-//! connection reconnects with the kit back-off (1 s doubling to 30 s, as
-//! `DEFAULT_RECONNECT` of the chat client).
+//! connection reports the loss, then reconnects with the kit back-off (1 s
+//! doubling to 30 s, as `DEFAULT_RECONNECT` of the chat client); the next
+//! join reports the recovery.
 
 use crate::irc::{self, IrcMessage};
 use crate::source::Incoming;
@@ -55,13 +56,17 @@ impl ChatSocket {
                 _ = stop.changed() => return,
                 result = self.session(&mut backoff) => result,
             };
-            self.joined.store(false, Ordering::SeqCst);
+            let was_joined = self.joined.swap(false, Ordering::SeqCst);
             let error = result
                 .err()
                 .unwrap_or_else(|| CoreError::new(CoreErrorCode::ConnectionLost));
             if error.code == CoreErrorCode::SessionExpired {
                 let _ = self.out.send(Incoming::Failed(error));
                 return;
+            }
+            // The source shows the loss until the next join.
+            if was_joined {
+                let _ = self.out.send(Incoming::Lost(error.clone()));
             }
             log::warn!(
                 "code={} part=chat attempt={}",

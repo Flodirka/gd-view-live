@@ -6,7 +6,12 @@
 //! to 30 s. Subscriptions follow the account's permissions
 //! (`createEventSubSubscriptions` 4835-5024): 409 counts as active, a type
 //! that got 403 is not asked again while the source runs.
+//!
+//! Beyond 0.2.7, as the Twitch EventSub guide asks: a `revocation` ends the
+//! subscription, so the chat shows the IRC copy of its events again, and a
+//! notification Twitch sends twice (same `message_id`) is passed on once.
 
+use crate::directory::Bounded;
 use crate::helix::{Helix, Validated};
 use crate::source::Incoming;
 use futures_util::StreamExt;
@@ -24,6 +29,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE_GRACE: Duration = Duration::from_secs(5);
+/// Notification ids kept for the duplicate check.
+const SEEN_LIMIT: usize = 1_000;
 
 /// What the account may read on the channel (`checkUserPermissions`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,21 +48,19 @@ impl Permissions {
     }
 
     /// Read them through Helix for `account` on `channel_id`.
-    pub async fn read(helix: &Helix, channel_id: &str, account: &Validated) -> Self {
-        let is_moderator = helix.is_moderator(channel_id, &account.user_id).await;
-        let channel = helix.channel(channel_id).await;
-        let kind = channel
-            .as_ref()
-            .and_then(|c| c.get("broadcaster_type"))
-            .and_then(Value::as_str);
-        let partner = channel
-            .as_ref()
-            .and_then(|c| c.get("partner"))
-            .is_some_and(|p| p == &Value::Bool(true));
+    /// `broadcaster_type` comes from the channel's user record (Helix Get
+    /// Users): the channel record of 0.2.7's `getBroadcasterStatus` has no
+    /// such field, so 0.2.7 never asked for subscription events.
+    pub async fn read(
+        helix: &Helix,
+        channel_id: &str,
+        broadcaster_type: &str,
+        account: &Validated,
+    ) -> Self {
         Self {
             is_broadcaster: channel_id == account.user_id,
-            is_moderator,
-            subscription_program: partner || kind == Some("affiliate"),
+            is_moderator: helix.is_moderator(channel_id, &account.user_id).await,
+            subscription_program: matches!(broadcaster_type, "affiliate" | "partner"),
             scopes: account.scopes.iter().cloned().collect(),
         }
     }
@@ -130,6 +135,8 @@ pub struct EventSocket {
     pub url: String,
     pub helix: Helix,
     pub channel_id: String,
+    /// `broadcaster_type` of the channel's user record.
+    pub broadcaster_type: String,
     pub account: Validated,
     /// Subscription types that are active; the chat mapping skips the IRC
     /// copy of their events.
@@ -195,11 +202,14 @@ impl EventSocket {
     pub async fn run(self, mut stop: watch::Receiver<()>) {
         let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
         let mut refused: HashSet<String> = HashSet::new();
+        // Kept across sessions: Twitch may send a notification again on the
+        // next socket.
+        let mut seen = Bounded::new(SEEN_LIMIT);
         loop {
             self.set_active(HashSet::new());
             let error = tokio::select! {
                 _ = stop.changed() => return,
-                result = self.session(&mut backoff, &mut refused) => result,
+                result = self.session(&mut backoff, &mut refused, &mut seen) => result,
             };
             self.set_active(HashSet::new());
             log::warn!(
@@ -221,7 +231,12 @@ impl EventSocket {
     }
 
     /// One session from its first welcome until the socket is lost.
-    async fn session(&self, backoff: &mut Backoff, refused: &mut HashSet<String>) -> CoreError {
+    async fn session(
+        &self,
+        backoff: &mut Backoff,
+        refused: &mut HashSet<String>,
+        seen: &mut Bounded<()>,
+    ) -> CoreError {
         let (mut socket, welcome) = match open(self.url.clone()).await {
             Ok(opened) => opened,
             Err(error) => return error,
@@ -285,7 +300,31 @@ impl EventSocket {
                     deadline = quiet.map(|q| Instant::now() + q);
                     match kind(&frame) {
                         "notification" => {
+                            let id = frame
+                                .pointer("/metadata/message_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if !id.is_empty() && seen.contains(id) {
+                                continue;
+                            }
+                            if !id.is_empty() {
+                                seen.insert(id, ());
+                            }
                             let _ = self.out.send(Incoming::EventSub(frame["payload"].clone()));
+                        }
+                        "revocation" => {
+                            let kind = frame
+                                .pointer("/payload/subscription/type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let status = frame
+                                .pointer("/payload/subscription/status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            log::warn!("code=subscription_revoked part=events subscription={kind} status={status}");
+                            if let Ok(mut active) = self.active.lock() {
+                                active.remove(kind);
+                            }
                         }
                         "session_reconnect" if replacement.is_none() => {
                             if let Some(url) = frame
@@ -304,7 +343,13 @@ impl EventSocket {
 
     /// Ask for the wanted subscriptions on a new session.
     async fn subscribe(&self, session_id: &str, refused: &mut HashSet<String>) {
-        let permissions = Permissions::read(&self.helix, &self.channel_id, &self.account).await;
+        let permissions = Permissions::read(
+            &self.helix,
+            &self.channel_id,
+            &self.broadcaster_type,
+            &self.account,
+        )
+        .await;
         let active = self.active.lock().map(|a| a.clone()).unwrap_or_default();
         let mut now_active = active.clone();
         for subscription in wanted(

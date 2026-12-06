@@ -10,12 +10,17 @@ use gdv_adapter_twitch::helix::Endpoints;
 use gdv_adapter_twitch::{irc, Twitch};
 use gdv_core::adapter::{AccountRole, Adapter, Engine, SendFlags, Source, SourceInput, SourceMode};
 use gdv_core::credentials::ApiToken;
+use gdv_core::handle::CoreEvent;
 use gdv_core::kit::PayloadTexts;
-use gdv_core::{CoreErrorCode, Ingest, Kit, SourceId, SourceSignal, SourceSink};
+use gdv_core::runtime::start_with_kit;
+use gdv_core::{
+    CoreConfig, CoreErrorCode, CoreHandle, Ingest, Kit, SourceId, SourceSignal, SourceSink,
+    SourceState,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
@@ -94,6 +99,23 @@ struct Answers {
     users: HashMap<String, Value>,
     badges: Value,
     subscribe_status: u16,
+    /// Time the token validation takes.
+    validate_delay: Duration,
+    /// Time each Helix users read takes.
+    users_delay: Duration,
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Self {
+            tokens: HashMap::new(),
+            users: HashMap::new(),
+            badges: json!({}),
+            subscribe_status: 202,
+            validate_delay: Duration::ZERO,
+            users_delay: Duration::ZERO,
+        }
+    }
 }
 
 impl Standin {
@@ -231,6 +253,14 @@ async fn serve_http(mut socket: TcpStream, answers: Answers, log: Arc<Mutex<Vec<
         headers,
         body,
     };
+    let delay = if request.path.starts_with("/validate") {
+        answers.validate_delay
+    } else if request.path.starts_with("/helix/users") {
+        answers.users_delay
+    } else {
+        Duration::ZERO
+    };
+    tokio::time::sleep(delay).await;
     let (status, answer) = answer(&request, &answers);
     log.lock().unwrap().push(request);
     let text = answer.to_string();
@@ -294,10 +324,6 @@ fn answer(request: &Request, answers: &Answers) -> (u16, Value) {
         ("GET", "/helix/chat/badges/global") => (200, json!({ "data": answers.badges["global"] })),
         ("GET", "/helix/chat/badges") => (200, json!({ "data": answers.badges["channel"] })),
         ("GET", "/helix/moderation/moderators") => (200, json!({ "data": [] })),
-        ("GET", "/helix/channels") => (
-            200,
-            json!({ "data": [{ "broadcaster_type": "affiliate", "partner": false }] }),
-        ),
         ("POST", "/helix/eventsub/subscriptions") => (answers.subscribe_status, json!({})),
         ("POST", "/helix/chat/messages") => (
             200,
@@ -382,6 +408,7 @@ async fn serve_events(socket: TcpStream, mut say: broadcast::Receiver<String>) {
 struct Running {
     source: Box<dyn Source>,
     signals: mpsc::UnboundedReceiver<Ingest>,
+    kit: Kit,
     profile: std::path::PathBuf,
 }
 
@@ -402,19 +429,20 @@ impl Running {
                 )
                 .unwrap();
         }
-        let adapter = Twitch::with_endpoints(kit, standin.endpoints.clone());
+        let adapter = Twitch::with_endpoints(kit.clone(), standin.endpoints.clone());
         let (tx, signals) = mpsc::unbounded_channel();
         let source = adapter
             .start(
                 SourceMode::Api,
                 Engine::Api,
                 SourceInput::Username("test_channel".into()),
-                SourceSink::new(SourceId(71), Engine::Api, tx),
+                SourceSink::new(SourceId(71), Engine::Api, 1, tx),
             )
             .unwrap();
         Self {
             source,
             signals,
+            kit,
             profile,
         }
     }
@@ -437,7 +465,7 @@ impl Running {
                     items.push(json!({ "message": payload }));
                 }
                 SourceSignal::Delete(data) => items.push(json!({ "delete": data })),
-                SourceSignal::Connected => {}
+                SourceSignal::Connected | SourceSignal::Lost(_) => {}
                 SourceSignal::Failed(error) => panic!("source failed: {}", error.code.as_str()),
             }
         }
@@ -466,13 +494,7 @@ fn case_lines(case: &Value) -> Vec<String> {
 #[tokio::test]
 async fn a_guest_reads_the_chat_and_reconnects() {
     logs();
-    let mut standin = Standin::start(Answers {
-        tokens: HashMap::new(),
-        users: HashMap::new(),
-        badges: json!({}),
-        subscribe_status: 202,
-    })
-    .await;
+    let mut standin = Standin::start(Answers::default()).await;
     let mut source = Running::start("twitch-standin-guest", &standin, None);
 
     assert_eq!(
@@ -495,7 +517,12 @@ async fn a_guest_reads_the_chat_and_reconnects() {
     let got = source.items(want.len()).await;
     common::check("irc-signed-out", got);
 
+    // The loss shows until the chat joins again.
     standin.say("CLOSE");
+    match source.next().await {
+        SourceSignal::Lost(error) => assert_eq!(error.code, CoreErrorCode::ConnectionLost),
+        other => panic!("expected the loss, got {other:?}"),
+    }
     assert_eq!(standin.heard("PASS").await, "PASS SCHMOOPIIE");
     assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
     assert_eq!(source.next().await, SourceSignal::Connected);
@@ -529,6 +556,8 @@ async fn a_signed_in_source_reads_chat_and_events_and_sends() {
     for (login, user) in events_case["users"].as_object().unwrap() {
         users.insert(login.clone(), user.clone());
     }
+    // Helix Get Users names the program; Get Channel Information does not.
+    users.get_mut("test_channel").unwrap()["broadcaster_type"] = json!("affiliate");
     let scopes: Vec<&str> = gdv_adapter_twitch::MAIN_SCOPES.to_vec();
     let mut standin = Standin::start(Answers {
         tokens: HashMap::from([(
@@ -540,6 +569,7 @@ async fn a_signed_in_source_reads_chat_and_events_and_sends() {
         // Refused subscriptions keep the IRC copies of events, as the case
         // records them.
         subscribe_status: 403,
+        ..Answers::default()
     })
     .await;
     let mut source = Running::start("twitch-standin-signed-in", &standin, Some(MAIN_TOKEN));
@@ -642,13 +672,7 @@ async fn a_signed_in_source_reads_chat_and_events_and_sends() {
 #[tokio::test]
 async fn a_refused_token_fails_the_source() {
     logs();
-    let standin = Standin::start(Answers {
-        tokens: HashMap::new(),
-        users: HashMap::new(),
-        badges: json!({}),
-        subscribe_status: 202,
-    })
-    .await;
+    let standin = Standin::start(Answers::default()).await;
     let mut source = Running::start("twitch-standin-refused", &standin, Some(MAIN_TOKEN));
     match source.next().await {
         SourceSignal::Failed(error) => assert_eq!(error.code, CoreErrorCode::SessionExpired),
@@ -658,4 +682,508 @@ async fn a_refused_token_fails_the_source() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(irc_heard.try_recv().is_err(), "no chat connection");
     assert_no_token_in_logs();
+}
+
+// Round 3: stop, sign-out, subscription eligibility, revocation, redelivery,
+// slow Helix.
+
+/// The validation answer of the main token, with every main scope.
+fn main_account() -> HashMap<String, Value> {
+    let scopes: Vec<&str> = gdv_adapter_twitch::MAIN_SCOPES.to_vec();
+    HashMap::from([(
+        MAIN_TOKEN.to_string(),
+        json!({ "client_id": "client-one", "login": "test_channel", "user_id": "1001", "scopes": scopes }),
+    )])
+}
+
+/// The Helix users of the signed-in cases; the channel has `broadcaster_type`.
+fn case_users(broadcaster_type: &str) -> HashMap<String, Value> {
+    let mut users = HashMap::new();
+    for case in ["irc-signed-in", "eventsub-signed-in"] {
+        for (login, user) in common::load(case)["users"].as_object().unwrap() {
+            users.insert(login.clone(), user.clone());
+        }
+    }
+    users.get_mut("test_channel").unwrap()["broadcaster_type"] = json!(broadcaster_type);
+    users
+}
+
+impl Standin {
+    /// EventSub subscription types asked so far, in order.
+    fn subscriptions(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter(|r| r.path.starts_with("/helix/eventsub/subscriptions"))
+            .map(|r| r.body["type"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    /// Wait until the subscription of `kind` was asked.
+    async fn wait_for_subscription(&self, kind: &str) {
+        tokio::time::timeout(WAIT, async {
+            while !self.subscriptions().iter().any(|asked| asked == kind) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no subscription {kind}"));
+    }
+
+    /// Chat lines heard within `wait` that start with `prefix`.
+    async fn heard_within(&mut self, prefix: &str, wait: Duration) -> usize {
+        let mut count = 0;
+        let until = tokio::time::Instant::now() + wait;
+        while let Ok(Some(line)) = tokio::time::timeout_at(until, self.irc_heard.recv()).await {
+            if line.starts_with(prefix) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn chat_sends(&self) -> usize {
+        self.requests()
+            .iter()
+            .filter(|r| r.path == "/helix/chat/messages")
+            .count()
+    }
+}
+
+/// A core with the Twitch adapter on the stand-in, as the app registers it.
+struct Core {
+    handle: CoreHandle,
+    events: broadcast::Receiver<CoreEvent>,
+    kit: Kit,
+    profile: std::path::PathBuf,
+}
+
+impl Core {
+    fn start(name: &str, standin: &Standin, token: Option<&str>) -> Self {
+        let profile = gdv_core::temp_profile(name);
+        let _ = std::fs::remove_dir_all(&profile);
+        let kit = Kit::open(&profile);
+        if let Some(token) = token {
+            kit.credentials
+                .set_api_token(
+                    "twitch",
+                    AccountRole::Main,
+                    &ApiToken {
+                        access_token: token.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let config = CoreConfig {
+            profile: Some(profile.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(profile.clone()),
+            test_control_port: None,
+        };
+        let adapter = Arc::new(Twitch::with_endpoints(
+            kit.clone(),
+            standin.endpoints.clone(),
+        ));
+        let handle = start_with_kit(config, kit.clone(), vec![adapter]).unwrap();
+        let events = handle.subscribe();
+        Self {
+            handle,
+            events,
+            kit,
+            profile,
+        }
+    }
+
+    /// Save the source and start it, as the window does.
+    async fn start_source(&mut self) -> SourceId {
+        let id = self
+            .handle
+            .source_add(
+                "twitch",
+                SourceMode::Api,
+                SourceInput::Username("test_channel".into()),
+            )
+            .await
+            .unwrap();
+        self.handle.source_restart(id).await.unwrap();
+        self.wait_for(id, &SourceState::Connected).await;
+        id
+    }
+
+    async fn wait_for(&mut self, id: SourceId, state: &SourceState) {
+        let events = &mut self.events;
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let Ok(CoreEvent::SourceState { info }) = events.recv().await {
+                    if info.id == id && &info.state == state {
+                        return;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {state:?}"));
+    }
+
+    /// Chat texts the hub published within `wait`.
+    async fn published_within(&mut self, wait: Duration) -> Vec<String> {
+        let mut texts = Vec::new();
+        let until = tokio::time::Instant::now() + wait;
+        while let Ok(event) = tokio::time::timeout_at(until, self.events.recv()).await {
+            if let Ok(CoreEvent::Message { payload, .. }) = event {
+                texts.push(payload["chatmessage"].as_str().unwrap_or("").to_string());
+            }
+        }
+        texts
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+/// A chat line from a viewer that the cases do not name.
+fn privmsg(n: usize, text: &str) -> String {
+    format!(
+        "@badge-info=;badges=;color=;display-name=Viewer_{n};emotes=;id=00000000-0000-4000-8000-{n:012};mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000000000;turbo=0;user-id={};user-type= :viewer_{n}!viewer_{n}@viewer_{n}.tmi.twitch.tv PRIVMSG #test_channel :{text}",
+        5000 + n
+    )
+}
+
+/// `source_stop` ends the chat connection and its retries; after a restart
+/// one connection runs, and each message reaches the hub once.
+#[tokio::test]
+async fn stop_and_restart_through_the_core_leave_one_connection() {
+    let mut standin = Standin::start(Answers::default()).await;
+    let mut core = Core::start("twitch-standin-stop", &standin, None);
+    let id = core.start_source().await;
+    assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
+
+    core.handle.source_stop(id).await.unwrap();
+    standin.say("CLOSE");
+    assert_eq!(
+        standin.heard_within("JOIN", Duration::from_secs(3)).await,
+        0,
+        "a stopped source does not reconnect"
+    );
+
+    core.handle.source_restart(id).await.unwrap();
+    core.wait_for(id, &SourceState::Connected).await;
+    assert_eq!(
+        standin
+            .heard_within("JOIN", Duration::from_millis(200))
+            .await,
+        1
+    );
+    core.handle.source_restart(id).await.unwrap();
+    core.wait_for(id, &SourceState::Connected).await;
+    standin
+        .heard_within("JOIN", Duration::from_millis(200))
+        .await;
+    // Every open chat connection hears the close; only the live start joins
+    // again.
+    standin.say("CLOSE");
+    assert_eq!(
+        standin.heard_within("JOIN", Duration::from_secs(3)).await,
+        1
+    );
+    core.wait_for(id, &SourceState::Connected).await;
+    standin.say(&privmsg(1, "once"));
+    assert_eq!(
+        core.published_within(Duration::from_millis(500)).await,
+        vec!["once"]
+    );
+    core.handle.shutdown().await.unwrap();
+}
+
+/// After sign-out the running source reads as a guest and cannot send as
+/// the removed account; the account list is empty. Signed in again, the
+/// source sends as the account.
+#[tokio::test]
+async fn signout_ends_the_use_of_the_token() {
+    let mut standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-standin-signout", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    core.handle.send_text(id, "before", false).await.unwrap();
+    assert_eq!(standin.chat_sends(), 1);
+
+    core.handle
+        .signout("twitch", SourceMode::Api, AccountRole::Main)
+        .await
+        .unwrap();
+    assert_eq!(
+        standin.heard("PASS").await,
+        format!("PASS oauth:{MAIN_TOKEN}")
+    );
+    assert_eq!(standin.heard("PASS").await, "PASS SCHMOOPIIE");
+    core.wait_for(id, &SourceState::Connected).await;
+    let error = core.handle.send_text(id, "after", false).await.unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::SessionMissing);
+    assert_eq!(standin.chat_sends(), 1);
+    assert!(core.handle.accounts().await.unwrap().is_empty());
+
+    // Sign in again: the token lands in the vault (the browser part of the
+    // sign-in is the kit's) and the source starts again with it.
+    core.kit
+        .credentials
+        .set_api_token(
+            "twitch",
+            AccountRole::Main,
+            &ApiToken {
+                access_token: MAIN_TOKEN.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    core.handle.source_restart(id).await.unwrap();
+    core.wait_for(id, &SourceState::Connected).await;
+    core.handle.send_text(id, "again", false).await.unwrap();
+    assert_eq!(standin.chat_sends(), 2);
+    core.handle.shutdown().await.unwrap();
+    assert_no_token_in_logs();
+}
+
+/// A validation that ends after a sign-out or a new sign-in writes nothing
+/// back to the vault.
+#[tokio::test]
+async fn a_late_validation_writes_no_removed_or_replaced_token() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        validate_delay: Duration::from_millis(500),
+        ..Answers::default()
+    })
+    .await;
+
+    let mut source = Running::start("twitch-standin-late-out", &standin, Some(MAIN_TOKEN));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    source
+        .kit
+        .credentials
+        .sign_out("twitch", SourceMode::Api, AccountRole::Main)
+        .unwrap();
+    assert_eq!(source.next().await, SourceSignal::Connected);
+    assert_eq!(
+        source
+            .kit
+            .credentials
+            .api_token("twitch", AccountRole::Main)
+            .unwrap(),
+        None
+    );
+
+    let source = Running::start("twitch-standin-late-new", &standin, Some(MAIN_TOKEN));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let newer = ApiToken {
+        access_token: "standin-newer-token".into(),
+        ..Default::default()
+    };
+    source
+        .kit
+        .credentials
+        .set_api_token("twitch", AccountRole::Main, &newer)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        source
+            .kit
+            .credentials
+            .api_token("twitch", AccountRole::Main)
+            .unwrap(),
+        Some(newer)
+    );
+}
+
+/// Subscription events follow `broadcaster_type` of the channel's user
+/// record: asked for an affiliate or a partner, not for a channel in
+/// neither program.
+#[tokio::test]
+async fn subscription_events_follow_the_user_record() {
+    const SUBSCRIPTIONS: [&str; 3] = [
+        "channel.subscribe",
+        "channel.subscription.gift",
+        "channel.subscription.message",
+    ];
+    for (kind, eligible) in [("affiliate", true), ("partner", true), ("", false)] {
+        let standin = Standin::start(Answers {
+            tokens: main_account(),
+            users: case_users(kind),
+            ..Answers::default()
+        })
+        .await;
+        let _source = Running::start(
+            &format!("twitch-standin-program-{kind}"),
+            &standin,
+            Some(MAIN_TOKEN),
+        );
+        // The last subscription 0.2.7 asks for.
+        standin
+            .wait_for_subscription("channel.hype_train.end")
+            .await;
+        let asked = standin.subscriptions();
+        for subscription in SUBSCRIPTIONS {
+            assert_eq!(
+                asked.iter().any(|a| a == subscription),
+                eligible,
+                "{subscription} for broadcaster_type {kind:?}"
+            );
+        }
+        assert!(
+            !standin
+                .requests()
+                .iter()
+                .any(|r| r.path.starts_with("/helix/channels")),
+            "the program comes from the user record"
+        );
+    }
+}
+
+/// The new-subscriber line of the signed-in IRC case.
+fn sub_line() -> String {
+    case_lines(&common::load("irc-signed-in"))
+        .into_iter()
+        .find(|line| line.contains("msg-id=sub;"))
+        .unwrap()
+}
+
+/// While `channel.subscribe` is active the IRC sub notice is skipped (0.2.7
+/// skips it the same way); after Twitch revokes the subscription, the IRC
+/// copy shows again.
+#[tokio::test]
+async fn a_revoked_subscription_brings_back_the_irc_copy() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let mut source = Running::start("twitch-standin-revoke", &standin, Some(MAIN_TOKEN));
+    assert_eq!(source.next().await, SourceSignal::Connected);
+    standin
+        .wait_for_subscription("channel.hype_train.end")
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    standin.say(&sub_line());
+    standin.say(&privmsg(1, "marker one"));
+    let got = source.items(1).await;
+    assert_eq!(got[0]["message"]["chatmessage"], "marker one");
+
+    let revocation = json!({
+        "metadata": { "message_id": "r-1", "message_type": "revocation", "subscription_type": "channel.subscribe" },
+        "payload": { "subscription": { "id": "s-sub", "type": "channel.subscribe", "status": "authorization_revoked", "version": "1" } }
+    });
+    standin.events_say.send(revocation.to_string()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    standin.say(&sub_line());
+    let got = source.items(1).await;
+    assert_eq!(got[0]["message"]["event"], "new_subscriber");
+}
+
+/// A notification Twitch sends twice with one `message_id` is passed on once.
+#[tokio::test]
+async fn a_redelivered_notification_arrives_once() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let mut source = Running::start("twitch-standin-redeliver", &standin, Some(MAIN_TOKEN));
+    assert_eq!(source.next().await, SourceSignal::Connected);
+    standin
+        .wait_for_subscription("channel.hype_train.end")
+        .await;
+    let follow = common::load("eventsub-signed-in")["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f.pointer("/metadata/subscription_type") == Some(&json!("channel.follow")))
+        .unwrap()
+        .clone();
+    let mut other = follow.clone();
+    other["metadata"]["message_id"] = json!("redelivery-other");
+    other["payload"]["event"]["user_name"] = json!("Viewer_Other");
+    other["payload"]["event"]["user_login"] = json!("viewer_other");
+    for frame in [&follow, &follow, &other] {
+        standin.events_say.send(frame.to_string()).unwrap();
+    }
+    let got = source.items(2).await;
+    assert_ne!(
+        got[0]["message"]["chatname"], got[1]["message"]["chatname"],
+        "the second item is the other follow, not the copy"
+    );
+}
+
+/// With a cold cache and a Helix that takes 400 ms per users read, chat at
+/// 10 messages per second from new users arrives in order and on time, and a
+/// send does not wait for the lookups.
+#[tokio::test]
+async fn slow_helix_keeps_chat_in_order_and_on_time() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        users_delay: Duration::from_millis(400),
+        ..Answers::default()
+    })
+    .await;
+    let mut source = Running::start("twitch-standin-slow", &standin, Some(MAIN_TOKEN));
+    assert_eq!(source.next().await, SourceSignal::Connected);
+
+    const COUNT: usize = 30;
+    let mut said = Vec::new();
+    let mut arrived = Vec::new();
+    let mut send_took = Duration::ZERO;
+    for n in 0..COUNT {
+        said.push(Instant::now());
+        standin.say(&privmsg(n, &format!("line {n}")));
+        if n == COUNT / 2 {
+            let started = Instant::now();
+            source
+                .source
+                .send("while busy", SendFlags::default())
+                .await
+                .unwrap();
+            send_took = started.elapsed();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while let Ok(Some(ingest)) =
+            tokio::time::timeout(Duration::ZERO, source.signals.recv()).await
+        {
+            if let SourceSignal::Payload(payload) = ingest.signal {
+                arrived.push((payload["chatmessage"].clone(), Instant::now()));
+            }
+        }
+    }
+    while arrived.len() < COUNT {
+        match source.next().await {
+            SourceSignal::Payload(payload) => {
+                arrived.push((payload["chatmessage"].clone(), Instant::now()))
+            }
+            SourceSignal::Failed(error) => panic!("source failed: {}", error.code.as_str()),
+            _ => {}
+        }
+    }
+    let mut slowest = Duration::ZERO;
+    for (n, (text, at)) in arrived.iter().enumerate() {
+        assert_eq!(text, &json!(format!("line {n}")), "order");
+        slowest = slowest.max(at.saturating_duration_since(said[n]));
+    }
+    // One lookup limit (1 s) for the batch plus the batch before it.
+    assert!(
+        slowest < Duration::from_millis(2_300),
+        "slowest {slowest:?}"
+    );
+    assert!(
+        send_took < Duration::from_millis(600),
+        "send took {send_took:?}"
+    );
 }

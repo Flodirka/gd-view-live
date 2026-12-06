@@ -16,6 +16,8 @@ pub struct UserInfo {
     pub login: String,
     pub display_name: String,
     pub profile_image_url: String,
+    /// `affiliate`, `partner` or empty (Helix Get Users).
+    pub broadcaster_type: String,
 }
 
 impl UserInfo {
@@ -33,6 +35,7 @@ impl UserInfo {
             login: text("login"),
             display_name: text("display_name"),
             profile_image_url: text("profile_image_url"),
+            broadcaster_type: text("broadcaster_type"),
         };
         (!user.id.is_empty() || !user.login.is_empty()).then_some(user)
     }
@@ -73,6 +76,10 @@ impl<V> Bounded<V> {
                 self.values.remove(&oldest);
             }
         }
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.values.contains_key(key)
     }
 
     pub fn len(&self) -> usize {

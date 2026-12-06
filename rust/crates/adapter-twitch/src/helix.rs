@@ -182,14 +182,6 @@ impl Helix {
         .unwrap_or(false)
     }
 
-    /// `getBroadcasterStatus`: the channel record, `None` on any failure.
-    pub async fn channel(&self, channel_id: &str) -> Option<Value> {
-        self.get(&format!("/channels?broadcaster_id={channel_id}"))
-            .await
-            .ok()
-            .and_then(|data| data["data"].get(0).cloned())
-    }
-
     /// Create one EventSub subscription on a WebSocket session. The HTTP
     /// status of the answer.
     pub async fn subscribe(

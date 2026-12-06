@@ -4,7 +4,12 @@
 //! Start-up follows `connect` of 0.2.7 (`twitch.js` 2189-2275): validate the
 //! main token, read the channel and its badges, join the chat, then open
 //! EventSub. Without a main token the chat is read anonymously and EventSub
-//! stays closed. Every task of the source ends when the core drops it.
+//! stays closed. Every task of the source ends when the core stops it.
+//!
+//! The mapping runs in a task of its own, so a slow Helix lookup never holds
+//! a send. It takes what the connections queued as one batch: one bounded
+//! Helix lookup for every user the batch names, then each item in arrival
+//! order.
 
 use crate::chat::{Chat, ChatSettings, Context, Out};
 use crate::chat_socket::{ChatSocket, Login};
@@ -24,8 +29,14 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, watch};
+
+/// Most items the mapping takes as one batch.
+const BATCH_LIMIT: usize = 100;
+/// Longest wait of one batch for its Helix lookup. Past it the batch goes
+/// out without the users it did not get; a later message asks again.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(1);
 
 /// What the connections hand the mapping, in arrival order.
 pub enum Incoming {
@@ -34,6 +45,8 @@ pub enum Incoming {
     EventSub(Value),
     /// The chat joined the channel.
     Connected,
+    /// The chat lost the channel and reconnects.
+    Lost(CoreError),
     /// A failure the source cannot recover from.
     Failed(CoreError),
 }
@@ -49,7 +62,7 @@ pub struct AccountStatus {
 
 /// A role's token and who it belongs to. `Ok(None)`: no token, or Twitch
 /// refused it. The account goes into the vault record, so the account list
-/// names it.
+/// names it, unless the user signed out or in again during the check.
 pub async fn signed_in_account(
     kit: &Kit,
     endpoints: &Endpoints,
@@ -65,9 +78,12 @@ pub async fn signed_in_account(
         id: account.user_id.clone(),
         name: account.login.clone(),
     };
-    if token.account.as_ref() != Some(&name) {
+    if token.account.as_ref() != Some(&name)
+        && kit
+            .credentials
+            .name_api_account(ADAPTER_ID, role, &token.access_token, &name)?
+    {
         token.account = Some(name);
-        kit.credentials.set_api_token(ADAPTER_ID, role, &token)?;
     }
     Ok(Some((token, account)))
 }
@@ -152,19 +168,25 @@ struct Sender {
 
 impl Run {
     async fn main(self, channel: String, mut send_rx: mpsc::UnboundedReceiver<SendRequest>) {
+        let stopped = self.handle.stopped();
+        tokio::pin!(stopped);
+        // Dropping `stop_tx` ends the connections and their retries.
         let (stop_tx, stop_rx) = watch::channel(());
-        let (in_tx, mut in_rx) = mpsc::unbounded_channel();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
         let setup = tokio::select! {
             setup = self.setup(channel, in_tx, stop_rx) => setup,
-            // The core dropped the source while it started.
+            _ = &mut stopped => return,
+            // Sends while the source starts are refused.
             _ = wait_closed(&mut send_rx) => return,
         };
-        let Some((mut mapping, sender)) = setup else {
+        let Some((mapping, sender)) = setup else {
             return;
         };
+        let mapping = tokio::spawn(mapping.run(in_rx, self.sink));
         let sender = Arc::new(sender);
         loop {
             tokio::select! {
+                _ = &mut stopped => break,
                 request = send_rx.recv() => match request {
                     Some((text, flags, reply)) => {
                         let sender = Arc::clone(&sender);
@@ -174,10 +196,10 @@ impl Run {
                     }
                     None => break,
                 },
-                Some(incoming) = in_rx.recv() => mapping.take(incoming, &self.sink).await,
             }
         }
         drop(stop_tx);
+        mapping.abort();
     }
 
     /// Check the account, find the channel, open the connections. `None`
@@ -209,6 +231,7 @@ impl Run {
         };
         let mut directory = Directory::default();
         let mut channel_id = None;
+        let mut broadcaster_type = String::new();
         let main = main.map(|(token, account)| Main {
             helix: helix_for(&self.endpoints, &token, &account),
             account,
@@ -234,6 +257,7 @@ impl Run {
             if let Ok((global, own)) = main.helix.badges(&user.id).await {
                 directory.badges = Some((badge_set(&global), badge_set(&own)));
             }
+            broadcaster_type = user.broadcaster_type;
             channel_id = Some(user.id);
         }
         let joined = Arc::new(AtomicBool::new(false));
@@ -254,6 +278,7 @@ impl Run {
                 url: self.endpoints.eventsub.clone(),
                 helix: main.helix.clone(),
                 channel_id: channel_id.clone(),
+                broadcaster_type,
                 account: main.account.clone(),
                 active: Arc::clone(&active),
                 out: in_tx,
@@ -310,16 +335,50 @@ fn now_ms() -> f64 {
 }
 
 impl Mapping {
-    async fn take(&mut self, incoming: Incoming, sink: &SourceSink) {
+    /// Map what the connections send until they end.
+    async fn run(mut self, mut in_rx: mpsc::UnboundedReceiver<Incoming>, sink: SourceSink) {
+        while let Some(first) = in_rx.recv().await {
+            let mut batch = vec![first];
+            while batch.len() < BATCH_LIMIT {
+                match in_rx.try_recv() {
+                    Ok(incoming) => batch.push(incoming),
+                    Err(_) => break,
+                }
+            }
+            self.take_batch(batch, &sink).await;
+        }
+    }
+
+    /// One bounded lookup for the whole batch, then every item in order.
+    async fn take_batch(&mut self, batch: Vec<Incoming>, sink: &SourceSink) {
+        let mut logins = Vec::new();
+        let mut ids = Vec::new();
+        for incoming in &batch {
+            match incoming {
+                Incoming::Irc(message) => {
+                    let (more_logins, more_ids) = chat::lookups(message);
+                    logins.extend(more_logins);
+                    ids.extend(more_ids);
+                }
+                Incoming::EventSub(payload) => logins.extend(eventsub::lookups(payload)),
+                _ => {}
+            }
+        }
+        let _ = tokio::time::timeout(LOOKUP_LIMIT, self.look_up(logins, ids)).await;
+        for incoming in batch {
+            self.take(incoming, sink);
+        }
+    }
+
+    fn take(&mut self, incoming: Incoming, sink: &SourceSink) {
         let out = match incoming {
             Incoming::Connected => return sink.connected(),
+            Incoming::Lost(error) => return sink.lost(error),
             Incoming::Failed(error) => {
                 log::warn!("code={} part=chat", error.code.as_str());
                 return sink.failed(error);
             }
             Incoming::Irc(message) => {
-                let (logins, ids) = chat::lookups(&message);
-                self.look_up(logins, ids).await;
                 let settings = ChatSettings::read(&self.kit.settings);
                 let active = self.active.lock().map(|a| a.clone()).unwrap_or_default();
                 let ctx = Context {
@@ -335,7 +394,6 @@ impl Mapping {
                     .collect::<Vec<_>>()
             }
             Incoming::EventSub(payload) => {
-                self.look_up(eventsub::lookups(&payload), Vec::new()).await;
                 let settings = ChatSettings::read(&self.kit.settings);
                 let none = HashSet::new();
                 let ctx = Context {
@@ -356,30 +414,51 @@ impl Mapping {
         }
     }
 
-    /// Ask Helix for the users the mapping reads and does not know yet.
+    /// Ask Helix for the users the mapping reads and does not know yet,
+    /// each once, logins and ids at the same time. Each answer lands as it
+    /// comes, so a lookup cut by the batch limit keeps what arrived.
     async fn look_up(&mut self, logins: Vec<String>, ids: Vec<String>) {
-        let Some(helix) = &self.helix else {
+        let Some(helix) = self.helix.clone() else {
             return;
         };
-        let logins: Vec<String> = logins
-            .into_iter()
-            .filter(|login| !login.is_empty() && !self.directory.knows_login(login))
-            .collect();
-        if !logins.is_empty() {
-            if let Ok(found) = helix.users(&logins, false).await {
-                for (login, user) in found {
-                    self.directory.add_login(&login, user);
-                }
+        let unknown = |keys: Vec<String>, known: &dyn Fn(&str) -> bool| {
+            let mut keys: Vec<String> = keys
+                .into_iter()
+                .filter(|key| !key.is_empty() && !known(key))
+                .collect();
+            keys.sort();
+            keys.dedup();
+            keys
+        };
+        let logins = unknown(logins, &|login| self.directory.knows_login(login));
+        let ids = unknown(ids, &|id| self.directory.knows_id(id));
+        let by_login = async {
+            if logins.is_empty() {
+                return None;
             }
-        }
-        let ids: Vec<String> = ids
-            .into_iter()
-            .filter(|id| !id.is_empty() && !self.directory.knows_id(id))
-            .collect();
-        if !ids.is_empty() {
-            if let Ok(found) = helix.users(&ids, true).await {
-                for (id, user) in found {
-                    self.directory.add_id(&id, user);
+            helix.users(&logins, false).await.ok()
+        };
+        let by_id = async {
+            if ids.is_empty() {
+                return None;
+            }
+            helix.users(&ids, true).await.ok()
+        };
+        tokio::pin!(by_login, by_id);
+        let (mut login_done, mut id_done) = (false, false);
+        while !(login_done && id_done) {
+            tokio::select! {
+                found = &mut by_login, if !login_done => {
+                    login_done = true;
+                    for (login, user) in found.into_iter().flatten() {
+                        self.directory.add_login(&login, user);
+                    }
+                }
+                found = &mut by_id, if !id_done => {
+                    id_done = true;
+                    for (id, user) in found.into_iter().flatten() {
+                        self.directory.add_id(&id, user);
+                    }
                 }
             }
         }
