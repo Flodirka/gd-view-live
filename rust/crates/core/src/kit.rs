@@ -67,6 +67,12 @@ impl PayloadTexts {
         }
     }
 
+    /// True when the app set texts. 0.2.7 then prints its own text for a
+    /// notice instead of the platform's (`useTranslatedNoticeText`).
+    pub fn is_set(&self) -> bool {
+        self.texts.lock().is_ok_and(|texts| !texts.is_empty())
+    }
+
     /// The text of `key`, else `fallback`.
     pub fn get(&self, key: &str, fallback: &str) -> String {
         self.texts
@@ -177,5 +183,7 @@ mod tests {
             "viewer_one folgt"
         );
         assert_eq!(texts.get("other", "Other"), "Other");
+        assert!(texts.is_set());
+        assert!(!PayloadTexts::default().is_set());
     }
 }

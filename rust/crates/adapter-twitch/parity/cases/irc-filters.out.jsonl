@@ -1,0 +1,5 @@
+{"delete":{"type":"twitch","chatname":"viewer_one"}}
+{"delete":{"type":"twitch","chatname":"viewer_two"}}
+{"delete":{"type":"twitch","chatname":"viewer_nine"}}
+{"delete":{"type":"twitch","id":"0b1c2d3e-0000-4000-8000-000000000001","chatname":"viewer_one"}}
+{"delete":{"type":"twitch"}}

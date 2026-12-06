@@ -1,0 +1,22 @@
+[package]
+name = "gdv-adapter-twitch"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "GD View Live Twitch adapter, API mode: IRC chat, EventSub events, Helix send."
+
+[lib]
+name = "gdv_adapter_twitch"
+path = "src/lib.rs"
+
+[dependencies]
+gdv-core = { path = "../core" }
+serde_json = { workspace = true }
+log = { workspace = true }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+futures-util = "0.3.34"
+url = "2.5.9"
+
+[dev-dependencies]
+gdv-core = { path = "../core", features = ["testkit"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "net"] }

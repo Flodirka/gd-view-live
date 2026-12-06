@@ -2,7 +2,7 @@
 # the app (core and window in one process).
 [workspace]
 resolver = "2"
-members = ["crates/app", "crates/contract", "crates/core", "crates/fixtures"]
+members = ["crates/adapter-twitch", "crates/app", "crates/contract", "crates/core", "crates/fixtures"]
 
 [workspace.package]
 version = "0.1.0"

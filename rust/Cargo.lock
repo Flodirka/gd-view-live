@@ -1385,6 +1385,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdv-adapter-twitch"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "gdv-core",
+ "log",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "gdv-app"
 version = "0.1.0"
 dependencies = [
