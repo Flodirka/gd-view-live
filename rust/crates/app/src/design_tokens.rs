@@ -796,7 +796,8 @@ mod tests {
     }
 
     // A bare 0 and 0.0 are the only length values allowed without a unit; 0px
-    // is still a pixel size and fails.
+    // is still a pixel size and fails. `1phx` is the unit that converts between
+    // logical and physical pixels, not a size, and passes.
     fn raw_length_unit(code: &str) -> Option<&'static str> {
         const UNITS: [&str; 7] = ["phx", "rem", "px", "pt", "mm", "cm", "in"];
         let bytes = code.as_bytes();
@@ -818,7 +819,8 @@ mod tests {
                     let after = end + unit_bytes.len();
                     let boundary = after == bytes.len()
                         || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
-                    if boundary {
+                    let conversion = unit == "phx" && &code[i..end] == "1";
+                    if boundary && !conversion {
                         return Some(unit);
                     }
                 }
@@ -1232,6 +1234,14 @@ mod tests {
             "icon-path",
             "// commands: \"M1 1\"
 export component S inherits Path { commands: Icons.path(root.name); }",
+        );
+    }
+
+    #[test]
+    fn guard_allows_the_physical_pixel_unit() {
+        probe_accepts(
+            "phx-unit",
+            "export component S { out property <float> n: self.height / 1phx; }",
         );
     }
 

@@ -202,7 +202,7 @@ export component CaptionButton {
     property <float> center-px: root.height / 2 / 1phx;
     property <float> odd: mod(root.line-px, 2);
     property <float> sharp-px: floor(root.center-px + 0.5 - root.odd) + 0.5 * root.odd;
-    property <length> line-shift: root.icon == IconName.minus ? (root.sharp-px - root.center-px) * 1phx : 0px;
+    property <length> line-shift: root.icon == IconName.minus ? (root.sharp-px - root.center-px) * 1phx : 0;
 
     width: Tokens.caption-button-width;
 
