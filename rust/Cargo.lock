@@ -1391,8 +1391,11 @@ dependencies = [
  "futures-util",
  "gdv-core",
  "log",
+ "rand",
+ "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "url",
 ]
 

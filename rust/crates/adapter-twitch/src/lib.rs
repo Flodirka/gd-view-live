@@ -1,10 +1,203 @@
 //! The Twitch adapter, API mode (`docs/PLATFORMS.md`): chat over Twitch IRC on
 //! WebSocket, events over EventSub, sending through Helix. The platform data
 //! (addresses, scopes, limits) is declared here; the core runs it through the
-//! kit.
+//! kit. Nothing of the adapter runs until a source starts.
 
 pub mod chat;
+pub mod chat_socket;
 pub mod directory;
 pub mod emotes;
+pub mod event_socket;
 pub mod eventsub;
+pub mod helix;
 pub mod irc;
+pub mod source;
+
+use gdv_core::adapter::{
+    engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,
+    Loopback, OAuthGrant, SendCapabilities, SendSplit, SigninCapabilities, SigninData, Source,
+    SourceInput, SourceMode, SourceSink, Support,
+};
+use gdv_core::{CoreError, Kit};
+use helix::Endpoints;
+
+pub const ADAPTER_ID: &str = "twitch";
+
+/// The 0.2.7 sign-in loopback (`desktop/resources/electron-twitch-handler.js`).
+const LOOPBACK: Loopback = Loopback {
+    host: "localhost",
+    port: 17563,
+    path: "/auth/twitch",
+};
+
+const AUTHORIZE_ADDRESS: &str = "https://id.twitch.tv/oauth2/authorize";
+
+/// Main account scopes (`app/sources/websocket/twitch.js` 528-545).
+const MAIN_SCOPES: &[&str] = &[
+    "chat:read",
+    "chat:edit",
+    "user:write:chat",
+    "channel:bot",
+    "bits:read",
+    "moderator:read:followers",
+    "moderator:read:chatters",
+    "channel:read:subscriptions",
+    "channel:read:hype_train",
+    "channel:moderate",
+    "moderator:manage:banned_users",
+    "moderator:manage:chat_messages",
+    "channel:manage:broadcast",
+    "channel:read:ads",
+    "channel:manage:ads",
+    "channel:read:redemptions",
+];
+
+/// Bot account scopes (`TWITCH_BOT_REQUIRED_SCOPES`, `twitch.js` 571).
+const BOT_SCOPES: &[&str] = &["user:write:chat", "user:bot"];
+
+/// The events the adapter sends (`event` of its payloads).
+const EVENTS: &[&str] = &[
+    "new_follower",
+    "new_subscriber",
+    "resub",
+    "subscription_gift",
+    "cheer",
+    "powerup",
+    "reward",
+    "raid",
+    "host",
+    "watch_streak",
+    "user_banned",
+    "stream_online",
+    "stream_offline",
+    "ad_break",
+    "hype_train",
+];
+
+/// Twitch's chat message limit, in characters.
+const MAX_LENGTH: usize = 500;
+
+fn api_signin(scopes: &'static [&'static str]) -> ApiSignin {
+    ApiSignin {
+        grant: OAuthGrant::Implicit,
+        loopback: LOOPBACK,
+        authorize_address: AUTHORIZE_ADDRESS,
+        token_address: None,
+        scopes,
+        authorize_params: &[],
+    }
+}
+
+/// A Twitch login from a source input: `#`, `@` and case dropped; 1 to 25
+/// letters, digits or `_`.
+pub fn normalize_channel(value: &str) -> Option<String> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('#')
+        .or_else(|| value.strip_prefix('@'))
+        .unwrap_or(value)
+        .to_lowercase();
+    let valid = (1..=25).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    valid.then_some(value)
+}
+
+fn not_a_channel() -> CoreError {
+    gdv_core::adapter::not_a_channel()
+}
+
+pub struct Twitch {
+    kit: Kit,
+    endpoints: Endpoints,
+}
+
+impl Twitch {
+    pub fn new(kit: Kit) -> Self {
+        Self::with_endpoints(kit, Endpoints::default())
+    }
+
+    /// An adapter that talks to other addresses (tests).
+    pub fn with_endpoints(kit: Kit, endpoints: Endpoints) -> Self {
+        Self { kit, endpoints }
+    }
+}
+
+impl Adapter for Twitch {
+    fn id(&self) -> &str {
+        ADAPTER_ID
+    }
+
+    fn support(&self) -> Support {
+        Support::Tested
+    }
+
+    fn types(&self) -> &[&str] {
+        &["twitch"]
+    }
+
+    fn input_kind(&self) -> InputKind {
+        InputKind::Handle
+    }
+
+    /// A channel login, or empty for the signed-in account's own channel.
+    fn parse_input(&self, value: &str) -> Result<SourceInput, CoreError> {
+        if value.trim().is_empty() {
+            return Ok(SourceInput::Username(String::new()));
+        }
+        normalize_channel(value)
+            .map(SourceInput::Username)
+            .ok_or_else(not_a_channel)
+    }
+
+    fn modes(&self) -> &[SourceMode] {
+        &[SourceMode::Api]
+    }
+
+    fn capabilities(&self, _mode: SourceMode) -> Capabilities {
+        Capabilities {
+            capture: CaptureCapabilities {
+                chat: true,
+                events: EVENTS.iter().map(|event| event.to_string()).collect(),
+                user_id: vec![SourceMode::Api],
+            },
+            send: Some(SendCapabilities {
+                max_length: Some(MAX_LENGTH),
+                split: Some(SendSplit {
+                    kept_prefixes: vec!["/me ".into()],
+                }),
+            }),
+            signin: SigninCapabilities {
+                website: false,
+                api: true,
+            },
+        }
+    }
+
+    fn signin(&self) -> SigninData {
+        SigninData {
+            website: None,
+            api: Some(api_signin(MAIN_SCOPES)),
+            api_bot: Some(api_signin(BOT_SCOPES)),
+        }
+    }
+
+    fn start(
+        &self,
+        mode: SourceMode,
+        engine: Engine,
+        input: SourceInput,
+        sink: SourceSink,
+    ) -> Result<Box<dyn Source>, CoreError> {
+        if mode != SourceMode::Api || engine != Engine::Api {
+            return Err(engine_not_declared(engine));
+        }
+        Ok(source::start(
+            self.kit.clone(),
+            self.endpoints.clone(),
+            input,
+            sink,
+        ))
+    }
+}
