@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 gdv-core = { path = "../core" }
+gdv-adapter-twitch = { path = "../adapter-twitch" }
 serde_json = { workspace = true }
 log = { workspace = true }
 # Blocks on the core for settings at start and at exit.

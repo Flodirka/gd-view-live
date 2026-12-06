@@ -24,7 +24,11 @@ fn main() {
         eprintln!("log init failed: {error}");
     }
     let kit = Kit::open(&profile);
-    let core = match start_with_kit(config, kit.clone(), Vec::new()) {
+    let core = match start_with_kit(
+        config,
+        kit.clone(),
+        vec![Arc::new(gdv_adapter_twitch::Twitch::new(kit.clone()))],
+    ) {
         Ok(core) => core,
         Err(error) => {
             log::error!("code={} data={}", error.code.as_str(), error.data);
