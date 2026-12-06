@@ -165,15 +165,15 @@ export component AppWindow inherits Window {
                 background: Tokens.surface-raised;
                 HorizontalLayout {
                 CaptionButton {
-                    glyph: "\u{E921}";
+                    icon: IconName.minus;
                     clicked => { root.minimized = true; }
                 }
                 CaptionButton {
-                    glyph: root.maximized ? "\u{E923}" : "\u{E922}";
+                    icon: root.maximized ? IconName.copy : IconName.square;
                     clicked => { root.maximized = !root.maximized; }
                 }
                 CaptionButton {
-                    glyph: "\u{E8BB}";
+                    icon: IconName.x;
                     close: true;
                     clicked => { root.close-window(); }
                 }

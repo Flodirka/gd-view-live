@@ -726,6 +726,9 @@ mod tests {
         if value_starts(code, text, "commands").contains(&'"') {
             return Err(format!("{name}: inline path string; use Icon"));
         }
+        if value_starts(code, text, "font-family").contains(&'"') {
+            return Err(format!("{name}: raw font family; use Tokens"));
+        }
         if has_hex_color(code) {
             return Err(format!("{name}: raw hex color; use Tokens"));
         }
@@ -1192,6 +1195,16 @@ mod tests {
             "screen.slint",
             "export component S inherits Path { commands: \"M5 12h14\"; }",
             "inline path string",
+        );
+    }
+
+    #[test]
+    fn guard_rejects_a_raw_font_family() {
+        probe_rejects(
+            "family",
+            "screen.slint",
+            "export component S inherits Text { font-family: \"Segoe Fluent Icons\"; }",
+            "raw font family",
         );
     }
 

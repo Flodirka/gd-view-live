@@ -182,7 +182,7 @@ export component EmptyState {
 
 // One button of the title bar overlay: minimize, maximize or restore, close.
 export component CaptionButton {
-    in property <string> glyph;
+    in property <IconName> icon;
     in property <bool> close;
     callback clicked;
 
@@ -194,13 +194,11 @@ export component CaptionButton {
         background: !touch.has-hover ? root.clear
             : root.close ? Tokens.caption-close-hover : Tokens.control-hover-bg;
     }
-    Text {
-        text: root.glyph;
-        font-family: "Segoe Fluent Icons";
-        font-size: Tokens.caption-glyph;
+    Icon {
+        name: root.icon;
         color: root.close && touch.has-hover ? Tokens.on-caption-close : Tokens.text-body;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
