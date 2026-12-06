@@ -12,6 +12,8 @@ pub mod eventsub;
 pub mod helix;
 pub mod irc;
 pub mod source;
+#[cfg(feature = "standin")]
+pub mod standin;
 
 use gdv_core::adapter::{
     engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,

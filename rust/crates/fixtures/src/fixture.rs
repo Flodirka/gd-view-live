@@ -61,6 +61,10 @@ pub enum Step {
     ExpectIncreasingId { listener: String, count: u64 },
     /// Wait without expectations (letting frames settle).
     Sleep { ms: u64 },
+    /// Call a method of the test host that stands in for a platform (start a
+    /// source on a stand-in, feed it raw frames, read what it was sent); its
+    /// answer is checked by `expect_response`.
+    Platform { method: String, params: Value },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -290,6 +294,14 @@ fn parse_step(entry: &Value) -> Result<Step, String> {
         }),
         "sleep" => Ok(Step::Sleep {
             ms: value.as_u64().unwrap_or(0),
+        }),
+        "platform" => Ok(Step::Platform {
+            method: value
+                .get("method")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "platform step has no method".to_string())?
+                .to_string(),
+            params: value.get("params").cloned().unwrap_or(Value::Null),
         }),
         other => Err(format!("unknown step kind '{other}'")),
     }
@@ -526,6 +538,11 @@ pub fn run(
                     let mut resolved = request.clone();
                     resolve_placeholders(&mut resolved, &room, &room2);
                     last_response = Some(target.command(&resolved)?);
+                }
+                Step::Platform { method, params } => {
+                    let mut resolved = params.clone();
+                    resolve_placeholders(&mut resolved, &room, &room2);
+                    last_response = Some(target.platform(&method, &resolved)?);
                 }
                 Step::Send { listener, frame } => {
                     let mut resolved = frame.clone();
@@ -982,6 +999,9 @@ fn serialize_step(step: &Step) -> Result<Value, String> {
             "expect_increasing_id": { "listener": listener, "count": count }
         }),
         Step::Sleep { ms } => serde_json::json!({ "sleep": ms }),
+        Step::Platform { method, params } => {
+            serde_json::json!({ "platform": { "method": method, "params": params } })
+        }
     })
 }
 

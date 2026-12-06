@@ -85,6 +85,24 @@ pub fn start_with_adapters(
     start_with_kit(config, Kit::open(&profile), adapters)
 }
 
+/// Methods a test host adds to the test-control port.
+#[cfg(feature = "test-control")]
+type ControlHook = Option<Arc<dyn crate::test_control::ControlExtension>>;
+#[cfg(not(feature = "test-control"))]
+type ControlHook = Option<std::convert::Infallible>;
+
+/// Start the core with a test-control extension: a test host that links
+/// adapters answers methods of its own on the port.
+#[cfg(feature = "test-control")]
+pub fn start_with_control(
+    config: CoreConfig,
+    kit: Kit,
+    adapters: Vec<Arc<dyn Adapter>>,
+    extension: Arc<dyn crate::test_control::ControlExtension>,
+) -> Result<CoreHandle, CoreError> {
+    start_inner(config, kit, adapters, Some(extension))
+}
+
 /// Start the core and return its one public handle. The app builds the kit,
 /// gives a clone to each adapter, and passes the same kit here. Each adapter
 /// registers before the hub starts; the registry does not change while the
@@ -93,6 +111,15 @@ pub fn start_with_kit(
     config: CoreConfig,
     kit: Kit,
     adapters: Vec<Arc<dyn Adapter>>,
+) -> Result<CoreHandle, CoreError> {
+    start_inner(config, kit, adapters, ControlHook::default())
+}
+
+fn start_inner(
+    config: CoreConfig,
+    kit: Kit,
+    adapters: Vec<Arc<dyn Adapter>>,
+    hook: ControlHook,
 ) -> Result<CoreHandle, CoreError> {
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
     let settings = Arc::new(SettingsStore::open(&profile)?);
@@ -118,7 +145,7 @@ pub fn start_with_kit(
                     }
                 };
                 runtime.block_on(run(
-                    config, kit, adapters, settings, handle, events, commands,
+                    config, kit, adapters, settings, handle, events, commands, hook,
                 ));
             }
         })
@@ -252,6 +279,7 @@ async fn sign_in(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     config: CoreConfig,
     kit: Kit,
@@ -260,6 +288,7 @@ async fn run(
     handle: CoreHandle,
     events: broadcast::Sender<CoreEvent>,
     mut commands: tokio::sync::mpsc::UnboundedReceiver<CoreCommand>,
+    hook: ControlHook,
 ) {
     let profile = config
         .profile
@@ -341,10 +370,10 @@ async fn run(
             port,
             handle.clone(),
             &settings,
-            events.clone(),
             hub.clone(),
             test_adapter,
             stream_id,
+            hook,
         )
         .await
         {
@@ -358,6 +387,8 @@ async fn run(
     };
     #[cfg(not(feature = "test-control"))]
     let control: Option<()> = None;
+    #[cfg(not(feature = "test-control"))]
+    let _ = hook;
 
     let mut signins: std::collections::HashMap<
         (String, SourceMode, AccountRole),

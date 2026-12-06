@@ -58,9 +58,16 @@ pub trait FixtureTarget {
     fn take_send_log(&mut self) -> Result<Vec<Value>, String>;
     fn reset_settings(&mut self, keys: &[String]) -> Result<(), String>;
     fn state(&mut self) -> Result<Value, String>;
+    /// A method of a test host that stands in for a platform.
+    fn platform(&mut self, method: &str, params: &Value) -> Result<Value, String>;
 }
 
 impl FixtureTarget for ElectronTarget {
+    fn platform(&mut self, method: &str, _params: &Value) -> Result<Value, String> {
+        Err(format!(
+            "platform step '{method}' needs the Rust fixture host (gdv-fixture-host)"
+        ))
+    }
     fn room(&self) -> String {
         self.room.clone()
     }

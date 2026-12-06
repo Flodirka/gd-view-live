@@ -1,0 +1,618 @@
+{
+  "covers": [
+    "B2:capture-message",
+    "B2:capture-html",
+    "B2:capture-badges"
+  ],
+  "ignore": [
+    "$.out",
+    "$.tid"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-api-chat-guest",
+  "settings": {},
+  "steps": [
+    {
+      "platform": {
+        "method": "twitch_source",
+        "params": {
+          "token": null,
+          "answers": {
+            "tokens": {},
+            "users": {},
+            "badges": {
+              "global": [],
+              "channel": []
+            },
+            "subscribe_status": 403
+          }
+        }
+      }
+    },
+    {
+      "platform": {
+        "method": "twitch_frames",
+        "params": {
+          "chat": [
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000001;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :hello <b>world</b> & co",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=25:0-4,9-13;id=0b1c2d3e-0000-4000-8000-000000000002;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :Kappa hi Kappa",
+            "@badge-info=subscriber/14;badges=broadcaster/1,subscriber/12;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000003;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :subbed",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000004;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type=;reply-parent-msg-body=hey\\sthere;reply-parent-display-name=Viewer_Two;reply-parent-user-login=viewer_two :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :yes indeed",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000005;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :\u0001ACTION waves\u0001",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000006;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type=;bits=100 :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :Cheer100 nice",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Nightbot;emotes=;id=0b1c2d3e-0000-4000-8000-000000000007;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=3001;user-type= :nightbot!nightbot@nightbot.tmi.twitch.tv PRIVMSG #test_channel :!help",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000008;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type=;gifs=0-4|gif1|https://media.example.test/party.gif :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :party",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000009;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type=;source-room-id=1002;source-badges=subscriber/3;source-badge-info=subscriber/5;source-id=0b1c2d3e-0000-4000-8000-000000000099 :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :from the other room",
+            "@badge-info=;badges=moderator/1;color=#1E90FF;display-name=Viewer_Two;emotes=;id=0b1c2d3e-0000-4000-8000-000000000010;mod=1;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2002;user-type= :viewer_two!viewer_two@viewer_two.tmi.twitch.tv PRIVMSG #test_channel :a mod speaks",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=25:3-7;id=0b1c2d3e-0000-4000-8000-000000000017;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :😀 Kappa <3 'q'",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=425618:0-2/25:4-8;id=0b1c2d3e-0000-4000-8000-000000000018;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :LUL Kappa",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000019;mod=0;room-id=1001;subscriber=1;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :tag says sub",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000020;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type=;bits=11015 :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :Kappa1000 PogChamp5 cheer10000",
+            "@badge-info=;badges=;color=#1E90FF;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000021;mod=0;room-id=1001;subscriber=0;tmi-sent-ts=1700000001000;turbo=0;user-id=2001;user-type= :viewer_one!viewer_one@viewer_one.tmi.twitch.tv PRIVMSG #test_channel :",
+            ":jtv!jtv@jtv.tmi.twitch.tv PRIVMSG #test_channel :Viewer_One is now hosting you.",
+            "@badge-info=subscriber/1;badges=subscriber/0;color=;display-name=Viewer_Two;emotes=;id=0b1c2d3e-0000-4000-8000-000000000011;login=viewer_two;mod=0;msg-id=sub;msg-param-cumulative-months=1;msg-param-sub-plan=1000;msg-param-sub-plan-name=Channel\\sSub;system-msg=Viewer_Two\\ssubscribed\\sat\\sTier\\s1.;room-id=1001;subscriber=0;tmi-sent-ts=1700000011000;user-id=2002;user-type= :tmi.twitch.tv USERNOTICE #test_channel",
+            "@badge-info=subscriber/6;badges=subscriber/6;color=;display-name=Viewer_Two;emotes=;id=0b1c2d3e-0000-4000-8000-000000000012;login=viewer_two;mod=0;msg-id=resub;msg-param-cumulative-months=6;msg-param-streak-months=2;msg-param-sub-plan=Prime;msg-param-sub-plan-name=Channel\\sSub;system-msg=Viewer_Two\\ssubscribed\\swith\\sPrime.\\sThey\\shave\\ssubscribed\\sfor\\s6\\smonths!;room-id=1001;subscriber=0;tmi-sent-ts=1700000012000;user-id=2002;user-type= :tmi.twitch.tv USERNOTICE #test_channel :still <here>",
+            "@badge-info=;badges=;color=;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000013;login=viewer_one;mod=0;msg-id=subgift;msg-param-months=1;msg-param-recipient-display-name=Viewer_Three;msg-param-recipient-id=2003;msg-param-recipient-user-name=viewer_three;msg-param-sub-plan=1000;system-msg=Viewer_One\\sgifted\\sa\\sTier\\s1\\ssub\\sto\\sViewer_Three!;room-id=1001;subscriber=0;tmi-sent-ts=1700000013000;user-id=2001;user-type= :tmi.twitch.tv USERNOTICE #test_channel",
+            "@badge-info=;badges=;color=;display-name=AnAnonymousGifter;emotes=;id=0b1c2d3e-0000-4000-8000-000000000022;login=ananonymousgifter;mod=0;msg-id=anonsubgift;msg-param-months=1;msg-param-recipient-display-name=Viewer_Three;msg-param-recipient-user-name=viewer_three;msg-param-sub-plan=1000;system-msg=An\\sanonymous\\suser\\sgifted\\sa\\sTier\\s1\\ssub\\sto\\sViewer_Three!;room-id=1001;subscriber=0;tmi-sent-ts=1700000022000;user-id=2099;user-type= :tmi.twitch.tv USERNOTICE #test_channel",
+            "@badge-info=;badges=;color=;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000023;login=viewer_one;mod=0;msg-id=submysterygift;msg-param-mass-gift-count=5;msg-param-sub-plan=1000;system-msg=Viewer_One\\sis\\sgifting\\s5\\ssubs!;room-id=1001;subscriber=0;tmi-sent-ts=1700000023000;user-id=2001;user-type= :tmi.twitch.tv USERNOTICE #test_channel",
+            "@badge-info=;badges=;color=;display-name=Raider_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000014;login=raider_one;mod=0;msg-id=raid;msg-param-displayName=Raider_One;msg-param-login=raider_one;msg-param-viewerCount=42;system-msg=42\\sraiders\\sfrom\\sRaider_One\\shave\\sjoined!;room-id=1001;subscriber=0;tmi-sent-ts=1700000014000;user-id=2004;user-type= :tmi.twitch.tv USERNOTICE #test_channel",
+            "@badge-info=;badges=;color=;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000015;login=viewer_one;mod=0;msg-id=viewermilestone;msg-param-category=watch-streak;msg-param-id=ms1;msg-param-value=5;system-msg=Viewer_One\\swatched\\s5\\sconsecutive\\sstreams!;room-id=1001;subscriber=0;tmi-sent-ts=1700000015000;user-id=2001;user-type= :tmi.twitch.tv USERNOTICE #test_channel :hype",
+            "@badge-info=;badges=;color=;display-name=Viewer_One;emotes=;id=0b1c2d3e-0000-4000-8000-000000000016;login=viewer_one;mod=0;msg-id=announcement;msg-param-color=PRIMARY;system-msg=;room-id=1001;subscriber=0;tmi-sent-ts=1700000016000;user-id=2001;user-type= :tmi.twitch.tv USERNOTICE #test_channel :news",
+            "@room-id=1001;target-user-id=2001;tmi-sent-ts=1700000007000 :tmi.twitch.tv CLEARCHAT #test_channel :viewer_one",
+            "@ban-duration=600;room-id=1001;target-user-id=2002;tmi-sent-ts=1700000008000 :tmi.twitch.tv CLEARCHAT #test_channel :viewer_two",
+            "@ban-duration=60;room-id=1001;target-user-id=2009;tmi-sent-ts=1700000008000 :tmi.twitch.tv CLEARCHAT #test_channel :viewer_nine",
+            "@login=viewer_one;room-id=;target-msg-id=0b1c2d3e-0000-4000-8000-000000000001;tmi-sent-ts=1700000009000 :tmi.twitch.tv CLEARMSG #test_channel :hello",
+            "@login=;room-id=;target-msg-id=;tmi-sent-ts=1700000009000 :tmi.twitch.tv CLEARMSG #test_channel :gone",
+            "@room-id=1001;tmi-sent-ts=1700000010000 :tmi.twitch.tv CLEARCHAT #test_channel"
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "hello &lt;b&gt;world&lt;/b&gt; &amp; co",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "<img src=\"https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0\" alt=\"Kappa\" title=\"Kappa\" class=\"regular-emote\"> hi <img src=\"https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0\" alt=\"Kappa\" title=\"Kappa\" class=\"regular-emote\">",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000002"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "subbed",
+          "membership": "Subscriber",
+          "subtitle": "12-Months",
+          "mod": true,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000003"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "initial": "hey there",
+          "reply": "yes indeed",
+          "chatmessage": "<i><small>hey there:&nbsp;</small></i> yes indeed",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000004"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "event": "action",
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "waves",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000005"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "event": "cheer",
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "<img src=\"https://d3aqoihi2n8ty8.cloudfront.net/actions/cheer/dark/animated/100/1.gif\" alt=\"Cheer 100\" title=\"Cheer 100\" class=\"regular-emote\" /><strong>100</strong> nice",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "100 bits",
+          "donoValue": 1,
+          "meta": {
+            "bits": 100
+          },
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "title": "CHEERS",
+          "id": "0b1c2d3e-0000-4000-8000-000000000006"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Nightbot",
+          "username": "nightbot",
+          "userid": "3001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "!help",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "bot": true,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000007"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "https://media.example.test/party.gif",
+          "meta": {
+            "gifLabel": "party"
+          },
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000008"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "from the other room",
+          "membership": "Subscriber",
+          "subtitle": "3-Months",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000009"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_Two",
+          "username": "viewer_two",
+          "userid": "2002",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "a mod speaks",
+          "membership": "",
+          "subtitle": "",
+          "mod": true,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000010"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "😀 <img src=\"https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0\" alt=\"Kappa\" title=\"Kappa\" class=\"regular-emote\"> &lt;3 &#039;q&#039;",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000017"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "<img src=\"https://static-cdn.jtvnw.net/emoticons/v2/425618/default/dark/2.0\" alt=\"LUL\" title=\"LUL\" class=\"regular-emote\"> <img src=\"https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0\" alt=\"Kappa\" title=\"Kappa\" class=\"regular-emote\">",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000018"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "tag says sub",
+          "membership": "Subscriber",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000019"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "event": "cheer",
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "<img src=\"https://d3aqoihi2n8ty8.cloudfront.net/actions/kappa/dark/animated/1000/1.gif\" alt=\"Kappa 1000\" title=\"Kappa 1000\" class=\"regular-emote\" /><strong>1000</strong> <img src=\"https://d3aqoihi2n8ty8.cloudfront.net/actions/pogchamp/dark/animated/1/1.gif\" alt=\"PogChamp 5\" title=\"PogChamp 5\" class=\"regular-emote\" /><strong>5</strong> <img src=\"https://d3aqoihi2n8ty8.cloudfront.net/actions/cheer/dark/animated/10000/1.gif\" alt=\"cheer 10000\" title=\"cheer 10000\" class=\"regular-emote\" /><strong>10000</strong>",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "11015 bits",
+          "donoValue": 110.15,
+          "meta": {
+            "bits": 11015
+          },
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "title": "CHEERS",
+          "id": "0b1c2d3e-0000-4000-8000-000000000020"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "chatname": "Viewer_One",
+          "username": "viewer_one",
+          "userid": "2001",
+          "contentimg": "",
+          "chatbadges": "",
+          "backgroundColor": "",
+          "textColor": "#1E90FF",
+          "nameColor": "#1E90FF",
+          "chatmessage": "",
+          "membership": "",
+          "subtitle": "",
+          "mod": false,
+          "chatimg": "",
+          "timestamp": 1700000001000,
+          "hasDonation": "",
+          "sourceName": "test_channel",
+          "textonly": false,
+          "type": "twitch",
+          "id": "0b1c2d3e-0000-4000-8000-000000000021"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "type": "twitch",
+          "event": "host",
+          "textonly": false,
+          "chatmessage": "viewer_one is hosting with 0 viewers!",
+          "chatname": "viewer_one"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "type": "twitch",
+          "event": "new_subscriber",
+          "textonly": false,
+          "chatmessage": "Viewer_Two subscribed at Tier 1. - Viewer_Two subscribed!",
+          "membership": "Subscriber",
+          "chatname": "Viewer_Two"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "type": "twitch",
+          "event": "resub",
+          "textonly": false,
+          "chatmessage": "Viewer_Two subscribed with Prime. They have subscribed for 6 months! - still &lt;here&gt;",
+          "membership": "Subscriber",
+          "chatname": "Viewer_Two"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "type": "twitch",
+          "event": "subscription_gift",
+          "textonly": false,
+          "chatmessage": "Viewer_One gifted a Tier 1 sub to Viewer_Three!",
+          "membership": "Subscriber",
+          "chatname": "Viewer_One"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "type": "twitch",
+          "event": "subscription_gift",
+          "textonly": false,
+          "chatmessage": "An anonymous user gifted a Tier 1 sub to Viewer_Three!",
+          "membership": "Subscriber",
+          "chatname": "AnAnonymousGifter"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "type": "twitch",
+          "event": "raid",
+          "textonly": false,
+          "chatmessage": "Raider_One is raiding with 42 viewers!",
+          "chatname": "Raider_One"
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "delete": {
+            "type": "twitch",
+            "chatname": "Viewer_One"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "delete": {
+            "type": "twitch",
+            "chatname": "Viewer_Two"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "delete": {
+            "type": "twitch",
+            "chatname": "viewer_nine"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "delete": {
+            "type": "twitch",
+            "id": "0b1c2d3e-0000-4000-8000-000000000001",
+            "chatname": "Viewer_One"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "listener": "window",
+        "frame": {
+          "delete": {
+            "type": "twitch"
+          }
+        }
+      }
+    }
+  ],
+  "timeout_ms": 5000
+}

@@ -99,7 +99,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.subscribe",
+    "message_id": "m-channel.subscribe-2",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.subscribe",
@@ -175,7 +175,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.subscription.message",
+    "message_id": "m-channel.subscription.message-2",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.subscription.message",
@@ -290,7 +290,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.cheer",
+    "message_id": "m-channel.cheer-2",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.cheer",
@@ -368,7 +368,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.bits.use",
+    "message_id": "m-channel.bits.use-2",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.bits.use",
@@ -416,7 +416,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.bits.use",
+    "message_id": "m-channel.bits.use-3",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.bits.use",
@@ -458,7 +458,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.bits.use",
+    "message_id": "m-channel.bits.use-4",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.bits.use",
@@ -498,7 +498,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.bits.use",
+    "message_id": "m-channel.bits.use-5",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.bits.use",
@@ -578,7 +578,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.channel_points_custom_reward_redemption.add",
+    "message_id": "m-channel.channel_points_custom_reward_redemption.add-2",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.channel_points_custom_reward_redemption.add",
@@ -699,7 +699,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.ban",
+    "message_id": "m-channel.ban-2",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.ban",
@@ -740,7 +740,7 @@
   },
   {
    "metadata": {
-    "message_id": "m-channel.ban",
+    "message_id": "m-channel.ban-3",
     "message_type": "notification",
     "message_timestamp": "2023-11-14T22:13:20.000000000Z",
     "subscription_type": "channel.ban",

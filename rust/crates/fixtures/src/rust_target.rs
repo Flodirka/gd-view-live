@@ -302,4 +302,8 @@ impl FixtureTarget for RustTarget {
     fn state(&mut self) -> Result<Value, String> {
         call(self.control_port, "state", json!({}))
     }
+
+    fn platform(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        call(self.control_port, method, params.clone())
+    }
 }

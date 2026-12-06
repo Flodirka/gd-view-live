@@ -9,6 +9,10 @@ description = "GD View Live Twitch adapter, API mode: IRC chat, EventSub events,
 name = "gdv_adapter_twitch"
 path = "src/lib.rs"
 
+[features]
+# The local Twitch stand-in, for the adapter's tests and the fixture host.
+standin = ["tokio/net", "tokio/io-util"]
+
 [dependencies]
 gdv-core = { path = "../core" }
 serde_json = { workspace = true }
@@ -21,5 +25,6 @@ serde = { workspace = true }
 tokio-tungstenite = "0.28"
 
 [dev-dependencies]
+gdv-adapter-twitch = { path = ".", features = ["standin"] }
 gdv-core = { path = "../core", features = ["testkit"] }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }

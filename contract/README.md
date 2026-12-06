@@ -67,6 +67,24 @@ against the Rust core only:
   --core rust/target/debug/gdv-core.exe --fixtures contract/fixtures-rust
 ```
 
+## Twitch fixtures
+
+`fixtures-twitch/` feeds raw IRC and EventSub frames to a local Twitch stand-in
+and expects what 0.2.7 publishes for them, through the real adapter and hub.
+`rust/crates/adapter-twitch/parity/fixtures.mjs` generates them from the parity
+cases and the 0.2.7 code; regenerate them when a case changes. A `platform`
+step (`{"platform": {"method", "params"}}`) calls the host's stand-in, and its
+answer is the response that `expect_response` checks. They run against
+`gdv-fixture-host`, a test core that links the Twitch adapter. It is a
+workspace of its own, so its test control never reaches an app build:
+
+```sh
+cargo build --manifest-path rust/crates/fixture-host/Cargo.toml
+./rust/target/debug/gdv-fixtures.exe run --target rust --app app \
+  --core rust/crates/fixture-host/target/debug/gdv-fixture-host.exe \
+  --fixtures contract/fixtures-twitch
+```
+
 ## Covers labels
 
 `covers` names the `docs/CONTRACT.md` row a fixture proves:

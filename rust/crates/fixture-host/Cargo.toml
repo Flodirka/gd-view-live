@@ -1,0 +1,20 @@
+[package]
+name = "gdv-fixture-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Test host for the raw-frame fixtures: the core with test control, the Twitch adapter and a local Twitch stand-in. Never shipped."
+
+[[bin]]
+name = "gdv-fixture-host"
+path = "src/main.rs"
+
+[dependencies]
+gdv-core = { path = "../core", features = ["test-control"] }
+gdv-adapter-twitch = { path = "../adapter-twitch", features = ["standin"] }
+serde_json = "1"
+log = "0.4.35"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+
+# A workspace of its own: its features never reach the app or the core build.
+[workspace]

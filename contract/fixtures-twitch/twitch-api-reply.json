@@ -1,0 +1,162 @@
+{
+  "covers": [
+    "B1:relay-reply",
+    "B7:send-route"
+  ],
+  "ignore": [
+    "$.out",
+    "$.tid"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "twitch-api-reply",
+  "settings": {},
+  "steps": [
+    {
+      "platform": {
+        "method": "twitch_source",
+        "params": {
+          "token": "fixture-main-token",
+          "answers": {
+            "tokens": {
+              "fixture-main-token": {
+                "client_id": "client-one",
+                "login": "test_channel",
+                "user_id": "1001",
+                "scopes": [
+                  "chat:read",
+                  "chat:edit",
+                  "user:write:chat",
+                  "channel:bot",
+                  "bits:read",
+                  "moderator:read:followers",
+                  "moderator:read:chatters",
+                  "channel:read:subscriptions",
+                  "channel:read:hype_train",
+                  "channel:moderate",
+                  "moderator:manage:banned_users",
+                  "moderator:manage:chat_messages",
+                  "channel:manage:broadcast",
+                  "channel:read:ads",
+                  "channel:manage:ads",
+                  "channel:read:redemptions"
+                ]
+              }
+            },
+            "users": {
+              "viewer_one": {
+                "id": "2001",
+                "login": "viewer_one",
+                "display_name": "Viewer_One",
+                "profile_image_url": "https://img.example.test/2001.png"
+              },
+              "viewer_two": {
+                "id": "2002",
+                "login": "viewer_two",
+                "display_name": "Viewer_Two",
+                "profile_image_url": "https://img.example.test/2002.png"
+              },
+              "test_channel": {
+                "id": "1001",
+                "login": "test_channel",
+                "display_name": "Test_Channel",
+                "profile_image_url": "https://img.example.test/1001.png",
+                "broadcaster_type": "affiliate"
+              },
+              "other_channel": {
+                "id": "1002",
+                "login": "other_channel",
+                "display_name": "Other_Channel",
+                "profile_image_url": "https://img.example.test/1002.png"
+              }
+            },
+            "badges": {
+              "global": [
+                {
+                  "set_id": "subscriber",
+                  "versions": [
+                    {
+                      "id": "0",
+                      "image_url_2x": "https://badge.example.test/sub0.png"
+                    }
+                  ]
+                },
+                {
+                  "set_id": "moderator",
+                  "versions": [
+                    {
+                      "id": "1",
+                      "image_url_2x": "https://badge.example.test/mod1.png"
+                    }
+                  ]
+                },
+                {
+                  "set_id": "broadcaster",
+                  "versions": [
+                    {
+                      "id": "1",
+                      "image_url_2x": "https://badge.example.test/bc1.png"
+                    }
+                  ]
+                }
+              ],
+              "channel": [
+                {
+                  "set_id": "subscriber",
+                  "versions": [
+                    {
+                      "id": "12",
+                      "image_url_2x": "https://badge.example.test/sub12.png"
+                    },
+                    {
+                      "id": "6",
+                      "image_url_2x": ""
+                    }
+                  ]
+                }
+              ]
+            },
+            "subscribe_status": 403
+          }
+        }
+      }
+    },
+    {
+      "send": {
+        "listener": "window",
+        "frame": {
+          "dockInput": true,
+          "response": "hello from the relay",
+          "tid": 72
+        }
+      }
+    },
+    {
+      "sleep": 850
+    },
+    {
+      "platform": {
+        "method": "twitch_sends",
+        "params": {}
+      }
+    },
+    {
+      "expect_response": {
+        "frame": [
+          {
+            "broadcaster_id": "1001",
+            "sender_id": "1001",
+            "message": "hello from the relay"
+          }
+        ]
+      }
+    }
+  ],
+  "timeout_ms": 5000
+}

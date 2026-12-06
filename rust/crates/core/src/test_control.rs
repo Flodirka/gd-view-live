@@ -2,7 +2,9 @@
 //!
 //! Wire protocol: one JSON request per frame with `id`, `method`, `params`;
 //! one JSON response with the same `id` and `result` or `error`.
-//! Methods: `reset`, `inject_capture`, `command`, `state`, `send_log`.
+//! Methods: `reset`, `inject_capture`, `command`, `state`, `send_log`. A
+//! test host that links adapters adds methods of its own through
+//! [`ControlExtension`].
 
 use crate::adapter::{Adapter, SourceInput, SourceMode};
 use crate::error::{CoreError, CoreErrorCode};
@@ -12,10 +14,22 @@ use crate::settings::SettingsStore;
 pub use crate::testkit::TestAdapter;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+/// The answer of one extension method.
+pub type ControlCall = Pin<Box<dyn Future<Output = Result<Value, CoreError>> + Send>>;
+
+/// Methods a test host adds to the port, for example a fixture host that
+/// feeds a platform stand-in. The core knows no method of it.
+pub trait ControlExtension: Send + Sync {
+    /// Answer one method; `None` when the extension has no such method.
+    fn call(&self, method: &str, params: Value, handle: CoreHandle) -> Option<ControlCall>;
+}
 
 #[derive(Clone)]
 pub struct TestControlHandle {
@@ -34,10 +48,10 @@ pub async fn start(
     port: u16,
     handle: CoreHandle,
     settings: &SettingsStore,
-    events: broadcast::Sender<CoreEvent>,
     hub: HubHandle,
     adapter: Arc<TestAdapter>,
     room: String,
+    extension: Option<Arc<dyn ControlExtension>>,
 ) -> Result<TestControlHandle, CoreError> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -52,7 +66,7 @@ pub async fn start(
     let snapshot = Arc::new(settings.snapshot());
 
     tokio::spawn(async move {
-        let _ = events.send(CoreEvent::TestControlReady { port });
+        handle.emit(CoreEvent::TestControlReady { port });
         loop {
             tokio::select! {
                 _ = stop_rx.recv() => break,
@@ -63,6 +77,7 @@ pub async fn start(
                         snapshot: Arc::clone(&snapshot),
                         adapter: Arc::clone(&adapter),
                         room: room.clone(),
+                        extension: extension.clone(),
                     };
                     tokio::spawn(serve(socket, ctx));
                 }
@@ -77,6 +92,7 @@ struct Context {
     snapshot: Arc<Value>,
     adapter: Arc<TestAdapter>,
     room: String,
+    extension: Option<Arc<dyn ControlExtension>>,
 }
 
 async fn serve(socket: TcpStream, ctx: Context) {
@@ -144,10 +160,19 @@ async fn dispatch(method: &str, params: &Value, ctx: &Context) -> Result<Value, 
             "needs_hub": false,
         })),
         "send_log" => Ok(Value::Array(ctx.adapter.take_sends().await)),
-        other => Err(CoreError::with_data(
-            CoreErrorCode::NotImplemented,
-            json!({ "method": other }),
-        )),
+        other => {
+            let call = ctx
+                .extension
+                .as_ref()
+                .and_then(|extension| extension.call(other, params.clone(), ctx.handle.clone()));
+            match call {
+                Some(call) => call.await,
+                None => Err(CoreError::with_data(
+                    CoreErrorCode::NotImplemented,
+                    json!({ "method": other }),
+                )),
+            }
+        }
     }
 }
 
@@ -158,6 +183,7 @@ mod tests {
     use futures_util::StreamExt;
     use std::net::TcpListener;
     use std::time::Duration;
+    use tokio::sync::broadcast;
     use tokio::time::timeout;
     use tokio_tungstenite::{client_async, tungstenite::Message as WsMessage};
 

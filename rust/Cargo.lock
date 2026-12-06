@@ -1389,6 +1389,7 @@ name = "gdv-adapter-twitch"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "gdv-adapter-twitch",
  "gdv-core",
  "log",
  "rand",

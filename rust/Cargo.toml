@@ -3,6 +3,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/adapter-twitch", "crates/app", "crates/contract", "crates/core", "crates/fixtures"]
+# The fixture host turns on test control in the core; a workspace of its own
+# keeps that feature out of every build of this workspace.
+exclude = ["crates/fixture-host"]
 
 [workspace.package]
 version = "0.1.0"
