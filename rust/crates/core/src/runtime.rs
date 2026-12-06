@@ -96,6 +96,7 @@ pub fn start_with_kit(
 ) -> Result<CoreHandle, CoreError> {
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
     let settings = Arc::new(SettingsStore::open(&profile)?);
+    kit.settings.attach(Arc::clone(&settings));
     let (events, _) = broadcast::channel(256);
     let (handle, commands) = CoreHandle::new(events.clone());
 

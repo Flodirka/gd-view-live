@@ -129,6 +129,18 @@ impl SettingsStore {
         self.data.read().expect("settings lock poisoned").clone()
     }
 
+    /// `getSettingFlag` of one stored value (see [`setting_flag`]).
+    pub fn flag(&self, key: &str) -> bool {
+        let data = self.data.read().expect("settings lock poisoned");
+        setting_flag(&data, key)
+    }
+
+    /// `getSettingTextValue` of one stored value (see [`setting_text`]).
+    pub fn text(&self, key: &str) -> String {
+        let data = self.data.read().expect("settings lock poisoned");
+        setting_text(&data, key)
+    }
+
     /// The hub settings: every top-level value except `CORE_KEYS`.
     pub fn hub_snapshot(&self) -> Value {
         let mut data = self.snapshot();
@@ -237,6 +249,40 @@ fn insert(data: &mut Value, key: &str, value: Value) {
         if let Some(object) = current.as_object_mut() {
             object.insert((*last).into(), value);
         }
+    }
+}
+
+pub(crate) fn numbered(kind: &str, prefix: &str) -> bool {
+    kind.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `getSettingFlag` (`app/background.js:2351`).
+pub fn setting_flag(settings: &Value, key: &str) -> bool {
+    match settings.get(key) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Object(entry)) => entry.get("setting") == Some(&Value::Bool(true)),
+        _ => false,
+    }
+}
+
+/// `getSettingTextValue` (`app/background.js:13998`): `textsetting`, then
+/// the first `textparamN`; a plain string is read as is.
+pub fn setting_text(settings: &Value, key: &str) -> String {
+    match settings.get(key) {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Object(entry)) => {
+            if let Some(text) = entry.get("textsetting").and_then(Value::as_str) {
+                return text.trim().to_string();
+            }
+            entry
+                .iter()
+                .find(|(name, value)| numbered(name, "textparam") && value.is_string())
+                .and_then(|(_, value)| value.as_str())
+                .map(|text| text.trim().to_string())
+                .unwrap_or_default()
+        }
+        _ => String::new(),
     }
 }
 

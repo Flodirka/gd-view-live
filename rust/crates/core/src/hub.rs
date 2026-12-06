@@ -16,7 +16,7 @@ use crate::registry::Registry;
 use crate::relay::RelayHandle;
 use crate::runner::{sender_and_text, SourceRunner, SourceStore};
 use crate::sanitize::{decode_html_entities, filter_xss, sanitize_url};
-use crate::settings::{SettingsStore, CORE_KEYS};
+use crate::settings::{numbered, setting_flag, setting_text, SettingsStore, CORE_KEYS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -73,40 +73,6 @@ fn is_object_toggle(kind: &str) -> bool {
 }
 
 /// `<prefix>` followed by one or more digits.
-fn numbered(kind: &str, prefix: &str) -> bool {
-    kind.strip_prefix(prefix)
-        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
-}
-
-/// `getSettingFlag` (`app/background.js:2351`).
-fn setting_flag(settings: &Value, key: &str) -> bool {
-    match settings.get(key) {
-        Some(Value::Bool(value)) => *value,
-        Some(Value::Object(entry)) => entry.get("setting") == Some(&Value::Bool(true)),
-        _ => false,
-    }
-}
-
-/// `getSettingTextValue` (`app/background.js:13998`): `textsetting`, then
-/// the first `textparamN`; a plain string is read as is.
-fn setting_text(settings: &Value, key: &str) -> String {
-    match settings.get(key) {
-        Some(Value::String(text)) => text.trim().to_string(),
-        Some(Value::Object(entry)) => {
-            if let Some(text) = entry.get("textsetting").and_then(Value::as_str) {
-                return text.trim().to_string();
-            }
-            entry
-                .iter()
-                .find(|(name, value)| numbered(name, "textparam") && value.is_string())
-                .and_then(|(_, value)| value.as_str())
-                .map(|text| text.trim().to_string())
-                .unwrap_or_default()
-        }
-        _ => String::new(),
-    }
-}
-
 /// GD View Live turns `showdocksentmessages` on in every profile
 /// (`desktop/app.js` `ensureHubRelay`), so an unset value reads as on.
 fn show_own_replies(settings: &Value) -> bool {
