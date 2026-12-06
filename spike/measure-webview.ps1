@@ -27,6 +27,7 @@ if ($Mode -eq 'full') {
 $combined = @('--shared', '--no-gpu', '--no-images', '--no-media', '--no-fonts', '--low', '--cleanup')
 $cases = [ordered]@{
     'baseline' = @()
+    'combined' = $combined
     'shared' = @('--shared')
     'no-gpu' = @('--no-gpu')
     'no-images' = @('--no-images')
@@ -34,7 +35,6 @@ $cases = [ordered]@{
     'no-fonts' = @('--no-fonts')
     'low' = @('--low')
     'cleanup' = @('--cleanup')
-    'combined' = $combined
 }
 if ($Mode -eq 'smoke') { $cases = [ordered]@{ 'combined' = $combined } }
 if ($Mode -eq 'soak') { $cases = [ordered]@{ 'combined' = $combined } }
@@ -127,7 +127,15 @@ for ($repeat = 1; $repeat -le $repeats; $repeat++) {
                 $profile = Get-Item -LiteralPath (Join-Path $dir $name) -ErrorAction SilentlyContinue
                 if ($profile -and $profile.PSIsContainer -and $profile.Parent.FullName -eq $dir -and
                     !($profile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    Remove-Item -LiteralPath $profile.FullName -Recurse -Force -ErrorAction Continue
+                    for ($attempt = 0; $attempt -lt 4; $attempt++) {
+                        try {
+                            Remove-Item -LiteralPath $profile.FullName -Recurse -Force -ErrorAction Stop
+                            break
+                        } catch {
+                            if ($attempt -eq 3) { Write-Warning "Temporary profile cleanup failed for $case run $repeat." }
+                            else { Start-Sleep -Milliseconds 500 }
+                        }
+                    }
                 }
             }
         }
