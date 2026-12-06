@@ -5,8 +5,8 @@
 //! capability.
 
 use crate::adapter::{
-    Adapter, Capabilities, Capability, Engine, SigninData, SiteProtocolModule, SourceMode,
-    WebsiteData,
+    Adapter, Capabilities, Capability, Engine, SendCapabilities, SigninData, SiteProtocolModule,
+    SourceMode, WebsiteData,
 };
 use std::sync::Arc;
 
@@ -67,10 +67,10 @@ impl Registry {
         Some(adapter.engine_capabilities(mode, engine))
     }
 
-    /// `send.max_length` for one engine of a mode.
-    pub fn max_length_on(&self, id: &str, mode: SourceMode, engine: Engine) -> Option<usize> {
+    /// The send data (length limit, split) for one engine of a mode.
+    pub fn send_on(&self, id: &str, mode: SourceMode, engine: Engine) -> Option<SendCapabilities> {
         self.capabilities_on(id, mode, engine)
-            .and_then(|capabilities| capabilities.max_length())
+            .and_then(|capabilities| capabilities.send)
     }
 
     /// `true` when the adapter declares `capability` for the given `mode`, on
@@ -204,6 +204,7 @@ mod tests {
                         capture: Default::default(),
                         send: Some(SendCapabilities {
                             max_length: Some(500),
+                            split: None,
                         }),
                         signin: SigninCapabilities {
                             website: true,
@@ -217,6 +218,7 @@ mod tests {
                         capture: Default::default(),
                         send: Some(SendCapabilities {
                             max_length: Some(500),
+                            split: None,
                         }),
                         signin: SigninCapabilities {
                             website: false,
@@ -239,6 +241,7 @@ mod tests {
                         capture: Default::default(),
                         send: Some(SendCapabilities {
                             max_length: Some(200),
+                            split: None,
                         }),
                         signin: SigninCapabilities {
                             website: true,
@@ -252,6 +255,7 @@ mod tests {
                         capture: Default::default(),
                         send: Some(SendCapabilities {
                             max_length: Some(200),
+                            split: None,
                         }),
                         signin: SigninCapabilities {
                             website: false,
@@ -330,10 +334,11 @@ mod tests {
             let mut declared = Capabilities::default();
             match capability {
                 Capability::Modes => {}
-                Capability::Send => declared.send = Some(SendCapabilities { max_length: None }),
+                Capability::Send => declared.send = Some(SendCapabilities::default()),
                 Capability::SendMaxLength => {
                     declared.send = Some(SendCapabilities {
                         max_length: Some(500),
+                        split: None,
                     })
                 }
                 Capability::CaptureChat => declared.capture.chat = true,
@@ -418,11 +423,15 @@ mod tests {
         let mut registry = Registry::new();
         registry.register(Arc::new(TestAdapter::default()));
         assert_eq!(
-            registry.max_length_on("test", SourceMode::Website, Engine::Page),
+            registry
+                .send_on("test", SourceMode::Website, Engine::Page)
+                .and_then(|send| send.max_length),
             Some(500)
         );
         assert_eq!(
-            registry.max_length_on("test", SourceMode::Api, Engine::Page),
+            registry
+                .send_on("test", SourceMode::Api, Engine::Page)
+                .and_then(|send| send.max_length),
             None
         );
     }

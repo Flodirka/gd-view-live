@@ -459,10 +459,19 @@ async fn run(
                 bot,
                 reply,
             } => {
-                let _ = match &hub {
-                    Some(hub) => reply.send(hub.send_text(source_id, &text, bot).await),
-                    None => reply.send(Err(no_hub())),
-                };
+                // A split text takes a pause between parts: the answer waits
+                // off the command loop.
+                match &hub {
+                    Some(hub) => {
+                        let hub = hub.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(hub.send_text(source_id, &text, bot).await);
+                        });
+                    }
+                    None => {
+                        let _ = reply.send(Err(no_hub()));
+                    }
+                }
             }
             CoreCommand::SourceRestart { id, reply } => {
                 let _ = match &hub {

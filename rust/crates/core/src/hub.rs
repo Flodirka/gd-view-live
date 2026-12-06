@@ -17,6 +17,7 @@ use crate::relay::RelayHandle;
 use crate::runner::{sender_and_text, SourceRunner, SourceStore};
 use crate::sanitize::{decode_html_entities, filter_xss, sanitize_url};
 use crate::settings::{numbered, setting_flag, setting_text, SettingsStore, CORE_KEYS};
+use crate::split;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -89,6 +90,20 @@ pub struct HubMessage {
     pub source_adapter_id: String,
     pub source_tid: Option<u64>,
 }
+
+/// What a send did: how many parts the platform accepted out of how many,
+/// and the text still unsent (0.2.7 `acceptedChunks`, `totalChunks`,
+/// `remainingMessage`). A refused part answers an error whose data carries
+/// the same fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendResult {
+    pub accepted_parts: usize,
+    pub total_parts: usize,
+    pub remaining_text: String,
+}
+
+/// The pause between two parts of a split text (`twitch.js` 3266).
+const PART_PAUSE: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// The hub's handle for the core runtime and tests.
 #[derive(Clone)]
@@ -215,11 +230,17 @@ impl HubHandle {
             .unwrap_or_else(|_| Err(CoreError::new(CoreErrorCode::NotRunning)))
     }
 
-    /// Post text through one running source, cut to its engine's length limit.
-    /// A missing source or an undeclared send answers the caller at once; the
-    /// send itself reports through [`HubEvent::ReplyRouted`] or
+    /// Post text through one running source: cut to its engine's length
+    /// limit, or split into parts when the engine declares a split. The
+    /// answer comes when the last part is sent or one is refused; each part
+    /// also reports through [`HubEvent::ReplyRouted`] or
     /// [`HubEvent::SendRefused`].
-    pub async fn send_text(&self, id: SourceId, text: &str, bot: bool) -> Result<(), CoreError> {
+    pub async fn send_text(
+        &self,
+        id: SourceId,
+        text: &str,
+        bot: bool,
+    ) -> Result<SendResult, CoreError> {
         let (reply, answer) = oneshot::channel();
         self.command(HubCommand::Send {
             id,
@@ -308,7 +329,7 @@ enum HubCommand {
         id: SourceId,
         text: String,
         bot: bool,
-        reply: oneshot::Sender<Result<(), CoreError>>,
+        reply: oneshot::Sender<Result<SendResult, CoreError>>,
     },
     Frame {
         frame: Value,
@@ -776,8 +797,14 @@ impl HubRuntime {
             });
             self.publish(echo, "", None);
         }
+        // `messageOrigin` (`app/background.js:18214`): `outgoingOrigin` wins
+        // over `bot`; the bot account sends a `chatbot` message.
+        let bot_account = match frame.get("outgoingOrigin").and_then(Value::as_str) {
+            Some(origin) if !origin.is_empty() => origin == "chatbot",
+            _ => bot || frame.get("botRoleControlled").is_some_and(truthy),
+        };
         for id in self.reply_targets(frame.get("tid")) {
-            let _ = self.send_to_source(id, response, bot, shown);
+            self.send_to_source(id, response, bot_account, shown, None);
         }
     }
 
@@ -791,27 +818,34 @@ impl HubRuntime {
         }
     }
 
-    /// Send through one source, cut to its `send.max_length`. The send runs off
-    /// the hub task, so a slow platform never holds ingest.
+    /// Send through one source: cut to its `send.max_length`, or split into
+    /// parts when the engine declares `send.split`. The send runs off the hub
+    /// task, so a slow platform never holds ingest; `reply` gets the result.
     fn send_to_source(
         &mut self,
         id: u64,
         response: &str,
         bot: bool,
         shown: bool,
-    ) -> Result<(), CoreError> {
+        reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,
+    ) {
+        let refuse = |events: &broadcast::Sender<HubEvent>,
+                      reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,
+                      error: CoreError| {
+            let _ = events.send(HubEvent::SendRefused {
+                source_id: id,
+                code: error.code,
+            });
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(error));
+            }
+        };
         let (Some(source), Some(info)) = (
             self.runner.running(SourceId(id)),
             self.runner.info(SourceId(id)),
         ) else {
-            let _ = self.events.send(HubEvent::SendRefused {
-                source_id: id,
-                code: CoreErrorCode::SourceMissing,
-            });
-            return Err(CoreError::with_data(
-                CoreErrorCode::SourceMissing,
-                json!({ "source": id }),
-            ));
+            let error = CoreError::with_data(CoreErrorCode::SourceMissing, json!({ "source": id }));
+            return refuse(&self.events, reply, error);
         };
         let adapter_id = info.adapter_id.clone();
         let mode = info.mode;
@@ -820,42 +854,73 @@ impl HubRuntime {
             self.registry
                 .can_on(&adapter_id, mode, engine, Capability::Send)
         }) {
-            let _ = self.events.send(HubEvent::SendRefused {
-                source_id: id,
-                code: CoreErrorCode::SendNotDeclared,
-            });
-            return Err(CoreError::with_data(
+            let error = CoreError::with_data(
                 CoreErrorCode::SendNotDeclared,
                 json!({ "adapter": adapter_id, "engine": engine.map(crate::adapter::Engine::as_str) }),
-            ));
+            );
+            return refuse(&self.events, reply, error);
         }
-        let max_length =
-            engine.and_then(|engine| self.registry.max_length_on(&adapter_id, mode, engine));
-        let text = match max_length {
-            Some(max) => limit_string_utf16(response, max),
-            None => response.to_string(),
+        let send = engine
+            .and_then(|engine| self.registry.send_on(&adapter_id, mode, engine))
+            .unwrap_or_default();
+        let parts: Vec<split::Part> = match (send.max_length, &send.split) {
+            (Some(max), Some(rule)) => split::plan(response, max, rule),
+            (Some(max), None) => vec![split::Part {
+                text: limit_string_utf16(response, max),
+                remaining_text: String::new(),
+            }],
+            (None, _) => vec![split::Part {
+                text: response.to_string(),
+                remaining_text: String::new(),
+            }],
         };
         if shown {
-            self.own_replies.record(id, &text);
+            for part in &parts {
+                self.own_replies.record(id, &part.text);
+            }
         }
-        let sending = source.send(&text, SendFlags { bot });
         let events = self.events.clone();
+        let unsent = response.to_string();
         tokio::spawn(async move {
-            let event = match sending.await {
-                Ok(()) => HubEvent::ReplyRouted {
+            let total_parts = parts.len();
+            let mut remaining_text = unsent;
+            for (index, part) in parts.into_iter().enumerate() {
+                if index > 0 {
+                    tokio::time::sleep(PART_PAUSE).await;
+                }
+                if let Err(error) = source.send(&part.text, SendFlags { bot }).await {
+                    let _ = events.send(HubEvent::SendRefused {
+                        source_id: id,
+                        code: error.code,
+                    });
+                    if let Some(reply) = reply {
+                        let mut data = error.data.clone();
+                        if !data.is_object() {
+                            data = json!({});
+                        }
+                        data["accepted_parts"] = json!(index);
+                        data["total_parts"] = json!(total_parts);
+                        data["remaining_text"] = json!(remaining_text);
+                        let _ = reply.send(Err(CoreError::with_data(error.code, data)));
+                    }
+                    return;
+                }
+                remaining_text = part.remaining_text;
+                let _ = events.send(HubEvent::ReplyRouted {
                     source_id: id,
-                    adapter_id,
-                    text,
+                    adapter_id: adapter_id.clone(),
+                    text: part.text,
                     bot,
-                },
-                Err(error) => HubEvent::SendRefused {
-                    source_id: id,
-                    code: error.code,
-                },
-            };
-            let _ = events.send(event);
+                });
+            }
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(SendResult {
+                    accepted_parts: total_parts,
+                    total_parts,
+                    remaining_text,
+                }));
+            }
         });
-        Ok(())
     }
 
     /// The answer the engine gives to the window's requests
@@ -1147,7 +1212,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             bot,
                             reply,
                         } => {
-                            let _ = reply.send(runtime.send_to_source(id.0, &text, bot, false));
+                            runtime.send_to_source(id.0, &text, bot, false, Some(reply));
                         }
                         HubCommand::Frame { frame, reply } => {
                             let _ = reply.send(runtime.handle_frame(&frame).await);
@@ -1180,6 +1245,9 @@ mod tests {
         types: Vec<&'static str>,
         modes: Vec<SourceMode>,
         max_length: usize,
+        split: Option<crate::adapter::SendSplit>,
+        /// A send of this text fails, as a platform refusal.
+        refuse: Option<&'static str>,
         sends: Arc<std::sync::Mutex<Vec<(u64, String, bool)>>>,
         account: Option<crate::adapter::PostingAccount>,
     }
@@ -1208,6 +1276,7 @@ mod tests {
                 capture: Default::default(),
                 send: Some(SendCapabilities {
                     max_length: Some(self.max_length),
+                    split: self.split.clone(),
                 }),
                 signin: Default::default(),
             }
@@ -1227,10 +1296,16 @@ mod tests {
             let id = sink.source_id();
             sink.connected();
             let sends = Arc::clone(&self.sends);
+            let refuse = self.refuse;
             tokio::spawn(async move {
                 while let Some((text, flags, reply)) = rx.recv().await {
+                    let refused = refuse == Some(text.as_str());
                     sends.lock().unwrap().push((id.0, text, flags.bot));
-                    let _ = reply.send(Ok(()));
+                    let _ = reply.send(if refused {
+                        Err(CoreError::new(CoreErrorCode::HttpStatus))
+                    } else {
+                        Ok(())
+                    });
                 }
             });
             let handle = SourceHandle::new(id, self.id.clone(), mode, engine, tx);
@@ -1245,9 +1320,137 @@ mod tests {
             types,
             modes: vec![SourceMode::Website, SourceMode::Api],
             max_length,
+            split: None,
+            refuse: None,
             sends: Arc::new(std::sync::Mutex::new(Vec::new())),
             account: None,
         })
+    }
+
+    /// A hub with one running source (id 71) of an adapter that splits at
+    /// `max_length` and keeps `/me `.
+    async fn split_hub(
+        name: &str,
+        max_length: usize,
+        refuse: Option<&'static str>,
+    ) -> (TestHub, Arc<TestAdapter>) {
+        let mut chat = adapter("chat", vec!["chat"], max_length);
+        let declared = Arc::get_mut(&mut chat).unwrap();
+        declared.split = Some(crate::adapter::SendSplit {
+            kept_prefixes: vec!["/me ".into()],
+        });
+        declared.refuse = refuse;
+        let mut registry = Registry::new();
+        registry.register(chat.clone());
+        let test = test_hub(name, Arc::new(registry), json!({})).await;
+        test.hub
+            .start_source("chat", SourceMode::Api, SourceInput::Username("x".into()))
+            .await
+            .unwrap();
+        (test, chat)
+    }
+
+    fn sent_texts(adapter: &TestAdapter) -> Vec<String> {
+        adapter
+            .sends
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, text, _)| text.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_long_text_goes_out_as_parts_with_a_pause() {
+        let (test, chat) = split_hub("hub-split", 10, None).await;
+        let started = Instant::now();
+        let result = test
+            .hub
+            .send_text(SourceId(71), "/me aaa bbb ccc", false)
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= PART_PAUSE * 2);
+        assert_eq!(
+            result,
+            SendResult {
+                accepted_parts: 3,
+                total_parts: 3,
+                remaining_text: String::new(),
+            }
+        );
+        assert_eq!(sent_texts(&chat), vec!["/me aaa", "/me bbb", "/me ccc"]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_second_part_stops_the_send() {
+        let (test, chat) = split_hub("hub-split-refused", 10, Some("/me bbb")).await;
+        let error = test
+            .hub
+            .send_text(SourceId(71), "/me aaa bbb ccc", false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::HttpStatus);
+        assert_eq!(
+            error.data,
+            json!({ "accepted_parts": 1, "total_parts": 3, "remaining_text": "/me bbb ccc" })
+        );
+        // The third part is never tried.
+        assert_eq!(sent_texts(&chat), vec!["/me aaa", "/me bbb"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_split_the_text_is_cut_and_sent_once() {
+        let chat = adapter("chat", vec!["chat"], 5);
+        let mut registry = Registry::new();
+        registry.register(chat.clone());
+        let test = test_hub("hub-cut", Arc::new(registry), json!({})).await;
+        test.hub
+            .start_source("chat", SourceMode::Api, SourceInput::Username("x".into()))
+            .await
+            .unwrap();
+        let result = test
+            .hub
+            .send_text(SourceId(71), "hello world", false)
+            .await
+            .unwrap();
+        assert_eq!((result.accepted_parts, result.total_parts), (1, 1));
+        assert_eq!(sent_texts(&chat), vec!["hello"]);
+    }
+
+    /// `messageOrigin` (`app/background.js:18214`): `outgoingOrigin` wins
+    /// over `bot` and `botRoleControlled`.
+    #[tokio::test]
+    async fn the_bot_account_follows_the_message_origin() {
+        let (test, chat) = split_hub("hub-origin", 500, None).await;
+        for frame in [
+            json!({ "response": "a", "tid": 71, "bot": true }),
+            json!({ "response": "b", "tid": 71, "bot": true, "outgoingOrigin": "relay" }),
+            json!({ "response": "c", "tid": 71, "outgoingOrigin": "chatbot" }),
+            json!({ "response": "d", "tid": 71, "botRoleControlled": true }),
+            json!({ "response": "e", "tid": 71, "outgoingOrigin": "", "bot": true }),
+            json!({ "response": "f", "tid": 71 }),
+        ] {
+            test.hub.frame(frame).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let flags: Vec<(String, bool)> = chat
+            .sends
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, text, bot)| (text.clone(), *bot))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                ("a".to_string(), true),
+                ("b".to_string(), false),
+                ("c".to_string(), true),
+                ("d".to_string(), true),
+                ("e".to_string(), true),
+                ("f".to_string(), false),
+            ]
+        );
     }
 
     fn make_test_registry() -> Arc<Registry> {

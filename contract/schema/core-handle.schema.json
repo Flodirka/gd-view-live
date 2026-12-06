@@ -345,7 +345,7 @@
               }
             }
           },
-          "description": "Post text through one running source, cut to the running engine's length limit. Answer: null; refused when the engine does not declare send."
+          "description": "Post text through one running source: cut to the running engine's length limit, or split into parts when the engine declares `send.split` (350 ms between parts, stop at the first refused part). Answer: `{accepted_parts, total_parts, remaining_text}` after the last part; refused when the engine does not declare send; a refused part answers its error with the same three fields in `data`."
         },
         {
           "type": "object",

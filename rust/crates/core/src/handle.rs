@@ -10,6 +10,7 @@
 
 use crate::adapter::{AccountRole, SourceId, SourceInfo, SourceInput, SourceMode, SourceState};
 use crate::error::{CoreError, CoreErrorCode};
+use crate::hub::SendResult;
 use crate::logging::LogEntry;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -179,12 +180,13 @@ pub enum CoreCommand {
         id: SourceId,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// Post text through one running source, cut to the engine's length limit.
+    /// Post text through one running source: cut to the engine's length
+    /// limit, or split into parts when the engine declares a split.
     Send {
         source_id: SourceId,
         text: String,
         bot: bool,
-        reply: oneshot::Sender<Result<(), CoreError>>,
+        reply: oneshot::Sender<Result<SendResult, CoreError>>,
     },
     /// Sign in one mode of an adapter. The vault and the Edge flow are T149
     /// and T157; until they land this answers `not_implemented`.
@@ -443,7 +445,7 @@ impl CoreHandle {
         source_id: SourceId,
         text: &str,
         bot: bool,
-    ) -> Result<(), CoreError> {
+    ) -> Result<SendResult, CoreError> {
         let text = text.to_string();
         self.request(|reply| CoreCommand::Send {
             source_id,

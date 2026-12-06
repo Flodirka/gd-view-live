@@ -96,9 +96,20 @@ pub struct CaptureCapabilities {
 }
 
 /// Sending, with the platform length limit.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SendCapabilities {
     pub max_length: Option<usize>,
+    /// A text over `max_length` goes out as parts (`crate::split`); without
+    /// it the text is cut at the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SendSplit>,
+}
+
+/// How the hub splits a long text into parts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendSplit {
+    /// Command prefixes, such as `"/me "`, that a text keeps on every part.
+    pub kept_prefixes: Vec<String>,
 }
 
 /// Sign-in routes the adapter offers.

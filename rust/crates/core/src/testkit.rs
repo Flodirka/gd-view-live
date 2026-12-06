@@ -255,6 +255,7 @@ impl Adapter for TestAdapter {
             },
             send: Some(SendCapabilities {
                 max_length: Some(500),
+                split: None,
             }),
             signin: SigninCapabilities {
                 website: mode == SourceMode::Website,

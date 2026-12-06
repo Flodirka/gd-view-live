@@ -244,7 +244,7 @@ impl SeenAcrossEngines {
 
 /// One known source: running, failed or saved and stopped.
 struct Entry {
-    source: Option<Box<dyn Source>>,
+    source: Option<Arc<dyn Source>>,
     info: SourceInfo,
     saved: bool,
     seen: SeenAcrossEngines,
@@ -584,10 +584,8 @@ impl SourceRunner {
     }
 
     /// The running source of an id, for a send.
-    pub fn running(&self, id: SourceId) -> Option<&dyn Source> {
-        self.sources
-            .get(&id)
-            .and_then(|entry| entry.source.as_deref())
+    pub fn running(&self, id: SourceId) -> Option<Arc<dyn Source>> {
+        self.sources.get(&id).and_then(|entry| entry.source.clone())
     }
 
     /// The ids of every running source.
@@ -710,7 +708,7 @@ impl SourceRunner {
         input: SourceInput,
         first: usize,
         mut cause: Option<(Engine, CoreError)>,
-    ) -> Result<(Box<dyn Source>, SourceInfo), CoreError> {
+    ) -> Result<(Arc<dyn Source>, SourceInfo), CoreError> {
         let mut info = SourceInfo {
             id,
             adapter_id: adapter.id().to_string(),
@@ -745,7 +743,7 @@ impl SourceRunner {
             self.emit_state(&info);
             let sink = SourceSink::new(id, engine, self.ingest_tx.clone());
             match adapter.start(mode, engine, input.clone(), sink) {
-                Ok(source) => return Ok((source, info)),
+                Ok(source) => return Ok((Arc::from(source), info)),
                 Err(error) => cause = Some((engine, error)),
             }
         }
