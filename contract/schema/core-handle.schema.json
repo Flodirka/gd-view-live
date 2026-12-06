@@ -715,6 +715,18 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["event", "source_id", "connection", "available"],
+          "properties": {
+            "event": { "const": "source_connection" },
+            "source_id": { "$ref": "#/$defs/source_id" },
+            "connection": { "type": "string" },
+            "available": { "type": "boolean" }
+          },
+          "description": "An auxiliary connection became available or unavailable. The chat state is reported by source_state."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": [
             "event"
           ],

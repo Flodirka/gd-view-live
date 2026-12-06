@@ -78,6 +78,12 @@ pub enum CoreEvent {
     SourceState {
         info: SourceInfo,
     },
+    /// An auxiliary connection changed availability. Chat state is separate.
+    SourceConnection {
+        source_id: SourceId,
+        connection: String,
+        available: bool,
+    },
     /// The set of running sources changed. A screen reloads `source_list`.
     SourcesChanged,
     /// The hub published a message on the dock channel (out 4). The payload
@@ -289,6 +295,7 @@ pub const EVENT_CATALOG: &[&str] = &[
     "shutdown",
     "signin_changed",
     "signin_link",
+    "source_connection",
     "source_state",
     "sources_changed",
     "test_control_ready",
@@ -597,6 +604,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::OverlayError { .. } => "overlay_error",
         CoreEvent::SettingsChanged { .. } => "settings_changed",
         CoreEvent::SourceState { .. } => "source_state",
+        CoreEvent::SourceConnection { .. } => "source_connection",
         CoreEvent::SourcesChanged => "sources_changed",
         CoreEvent::Message { .. } => "message",
         CoreEvent::SigninChanged { .. } => "signin_changed",
@@ -763,6 +771,11 @@ mod tests {
                     input: SourceInput::Username("test".into()),
                     state: SourceState::Connected,
                 },
+            },
+            "source_connection" => CoreEvent::SourceConnection {
+                source_id: SourceId(1),
+                connection: "events".into(),
+                available: false,
             },
             "sources_changed" => CoreEvent::SourcesChanged,
             "message" => CoreEvent::Message {

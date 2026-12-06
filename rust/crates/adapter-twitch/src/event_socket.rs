@@ -13,17 +13,17 @@
 
 use crate::directory::Bounded;
 use crate::helix::{Helix, Validated};
-use crate::source::Incoming;
+use crate::source::{CaptureQueue, Incoming};
 use futures_util::StreamExt;
 use gdv_core::transport::{ws, Backoff, WsStream};
-use gdv_core::{CoreError, CoreErrorCode};
+use gdv_core::{CoreError, CoreErrorCode, SourceSink};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -141,7 +141,8 @@ pub struct EventSocket {
     /// Subscription types that are active; the chat mapping skips the IRC
     /// copy of their events.
     pub active: Arc<Mutex<HashSet<String>>>,
-    pub out: mpsc::UnboundedSender<Incoming>,
+    pub out: CaptureQueue,
+    pub sink: SourceSink,
 }
 
 type Replacement = Pin<Box<dyn Future<Output = Result<(WsStream, Value), CoreError>> + Send>>;
@@ -205,13 +206,15 @@ impl EventSocket {
         // Kept across sessions: Twitch may send a notification again on the
         // next socket.
         let mut seen = Bounded::new(SEEN_LIMIT);
+        let mut available = None;
         loop {
             self.set_active(HashSet::new());
             let error = tokio::select! {
                 _ = stop.changed() => return,
-                result = self.session(&mut backoff, &mut refused, &mut seen) => result,
+                result = self.session(&mut backoff, &mut refused, &mut seen, &mut available) => result,
             };
             self.set_active(HashSet::new());
+            self.report_connection(&mut available, false);
             log::warn!(
                 "code={} part=events attempt={}",
                 error.code.as_str(),
@@ -230,12 +233,20 @@ impl EventSocket {
         }
     }
 
+    fn report_connection(&self, previous: &mut Option<bool>, available: bool) {
+        if *previous != Some(available) {
+            *previous = Some(available);
+            self.sink.connection("eventsub", available);
+        }
+    }
+
     /// One session from its first welcome until the socket is lost.
     async fn session(
         &self,
         backoff: &mut Backoff,
         refused: &mut HashSet<String>,
         seen: &mut Bounded<()>,
+        available: &mut Option<bool>,
     ) -> CoreError {
         let (mut socket, welcome) = match open(self.url.clone()).await {
             Ok(opened) => opened,
@@ -248,6 +259,7 @@ impl EventSocket {
             .unwrap_or("")
             .to_string();
         self.subscribe(&session_id, refused).await;
+        self.report_connection(available, true);
         let mut quiet = keepalive(&welcome);
         let mut deadline = quiet.map(|q| Instant::now() + q);
         let mut replacement: Option<Replacement> = None;
@@ -310,7 +322,9 @@ impl EventSocket {
                             if !id.is_empty() {
                                 seen.insert(id, ());
                             }
-                            let _ = self.out.send(Incoming::EventSub(frame["payload"].clone()));
+                            self.out
+                                .push(Incoming::EventSub(frame["payload"].clone()))
+                                .await;
                         }
                         "revocation" => {
                             let kind = frame

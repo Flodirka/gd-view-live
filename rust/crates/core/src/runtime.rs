@@ -468,7 +468,7 @@ async fn run(
             }
             CoreCommand::SourceStop { id, reply } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.stop_source(id)),
+                    Some(hub) => reply.send(hub.stop_source(id).await),
                     None => reply.send(Err(no_hub())),
                 };
             }
@@ -570,7 +570,7 @@ async fn run(
                         Ok(()) => {
                             // Running sources take the new credential.
                             if let Some(hub) = &signed_hub {
-                                let _ = hub.restart_signed_in(&adapter_id, mode);
+                                let _ = hub.restart_signed_in(&adapter_id, mode).await;
                             }
                             let _ = events.send(CoreEvent::SigninChanged {
                                 adapter_id,
@@ -626,7 +626,7 @@ async fn run(
                 if let Ok(true) = result {
                     // Running sources drop the removed credential.
                     if let Some(hub) = &hub {
-                        let _ = hub.restart_signed_in(&adapter_id, mode);
+                        let _ = hub.restart_signed_in(&adapter_id, mode).await;
                     }
                     let _ = events.send(CoreEvent::SigninChanged {
                         adapter_id,

@@ -704,6 +704,17 @@ impl SourceRunner {
                 self.emit_state(&info);
                 None
             }
+            SourceSignal::Connection {
+                connection,
+                available,
+            } => {
+                let _ = self.core_events.send(CoreEvent::SourceConnection {
+                    source_id,
+                    connection: connection.into(),
+                    available,
+                });
+                None
+            }
             SourceSignal::Failed(error) => {
                 self.fail_over(source_id, engine, error);
                 None

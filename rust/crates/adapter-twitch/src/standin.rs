@@ -221,9 +221,11 @@ async fn serve_http(mut socket: TcpStream, answers: Answers, log: Arc<Mutex<Vec<
     } else {
         Duration::ZERO
     };
-    tokio::time::sleep(delay).await;
     let (status, answer) = answer(&request, &answers);
     log.lock().unwrap().push(request);
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     let text = answer.to_string();
     let response = format!(
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
@@ -356,6 +358,10 @@ async fn serve_events(socket: TcpStream, mut say: broadcast::Receiver<String>) {
             }
             line = say.recv() => {
                 let Ok(line) = line else { return };
+                if line == "CLOSE" {
+                    let _ = ws.close(None).await;
+                    return;
+                }
                 if ws.send(Message::text(line)).await.is_err() {
                     return;
                 }

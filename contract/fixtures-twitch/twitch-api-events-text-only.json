@@ -1146,7 +1146,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1164,7 +1164,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1185,7 +1185,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1202,7 +1202,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1222,7 +1222,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1242,7 +1242,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1263,7 +1263,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1285,7 +1285,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1307,7 +1307,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1329,7 +1329,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1356,7 +1356,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1379,7 +1379,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1402,7 +1402,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1427,7 +1427,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1453,7 +1453,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1471,7 +1471,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -1482,7 +1482,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1507,7 +1507,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -1518,7 +1518,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1543,7 +1543,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -1554,7 +1554,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1579,7 +1579,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1591,7 +1591,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1601,7 +1601,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1615,7 +1615,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1668,7 +1668,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1712,7 +1712,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1741,6 +1741,12 @@
             "eventSubType": "channel.hype_train.end"
           }
         }
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 1200
       }
     }
   ],

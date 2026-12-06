@@ -1145,7 +1145,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1167,7 +1167,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1189,7 +1189,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -1208,6 +1208,12 @@
           "title": "CHEERS",
           "textonly": false
         }
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 1200
       }
     }
   ],

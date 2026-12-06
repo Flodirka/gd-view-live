@@ -46,15 +46,16 @@ After recording, review each fixture by hand. Replace volatile values such as
 `id`, `timestamp` and the room id (`$room`) and put volatile paths in `ignore`.
 Do not commit real channel names, user names, ids or tokens.
 
-Record mode fills only `expect`, `expect_response` and `expect_send` steps that
+Record mode fills only `expect`, `expect_next`, `expect_response` and `expect_send` steps that
 have no `frame`, and writes a fixture back only when it passes.
 
 Every fixture passes alone (`--filter <name>`) and in any order. The hub sends
 broadcasts of its own (for example `monetization_update`) to every listener in
-the room. A step matches only the frames it names, so these broadcasts do not
-fail a fixture. `expect_none` with a `frame` fails only on a frame that matches
+the room. `expect` searches for a matching subset and can pass over those
+broadcasts. `expect_none` with a `frame` fails only on a frame that matches
 that subset; `expect_none` without a `frame` fails on any frame that no earlier
-step consumed, so use it only in a room the hub does not publish to.
+step consumed, including unrelated hub broadcasts. `expect_next` checks the
+oldest unconsumed frame and fails if it differs from the expected subset.
 
 ## Rust-only fixtures
 

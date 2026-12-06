@@ -151,8 +151,8 @@ impl HubHandle {
     }
 
     /// Stop a running source. An unknown id is ignored.
-    pub fn stop_source(&self, id: SourceId) -> Result<(), CoreError> {
-        self.command(HubCommand::StopSource { id })
+    pub async fn stop_source(&self, id: SourceId) -> Result<(), CoreError> {
+        self.ask(|reply| HubCommand::StopSource { id, reply }).await
     }
 
     /// Start a known source again from its preferred engine.
@@ -163,11 +163,17 @@ impl HubHandle {
 
     /// Restart the running sources of an adapter and mode after its sign-in
     /// changed.
-    pub fn restart_signed_in(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
-        self.command(HubCommand::RestartSignedIn {
+    pub async fn restart_signed_in(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+    ) -> Result<(), CoreError> {
+        self.ask(|reply| HubCommand::RestartSignedIn {
             adapter_id: adapter_id.to_string(),
             mode,
+            reply,
         })
+        .await
     }
 
     /// Save a new source without starting it.
@@ -307,10 +313,12 @@ enum HubCommand {
     },
     StopSource {
         id: SourceId,
+        reply: oneshot::Sender<Result<(), CoreError>>,
     },
     RestartSignedIn {
         adapter_id: String,
         mode: SourceMode,
+        reply: oneshot::Sender<Result<(), CoreError>>,
     },
     RestartSource {
         id: SourceId,
@@ -1205,9 +1213,13 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                         HubCommand::StartSource { adapter_id, mode, input, reply } => {
                             let _ = reply.send(runtime.runner.start(&adapter_id, mode, input));
                         }
-                        HubCommand::StopSource { id } => runtime.stop_source(id),
-                        HubCommand::RestartSignedIn { adapter_id, mode } => {
+                        HubCommand::StopSource { id, reply } => {
+                            runtime.stop_source(id);
+                            let _ = reply.send(Ok(()));
+                        }
+                        HubCommand::RestartSignedIn { adapter_id, mode, reply } => {
                             runtime.runner.restart_signed_in(&adapter_id, mode);
+                            let _ = reply.send(Ok(()));
                         }
                         HubCommand::RestartSource { id, reply } => {
                             let _ = reply.send(runtime.runner.restart(id));

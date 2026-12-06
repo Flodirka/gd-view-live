@@ -127,7 +127,9 @@ impl Running {
                     items.push(json!({ "message": payload }));
                 }
                 SourceSignal::Delete(data) => items.push(json!({ "delete": data })),
-                SourceSignal::Connected | SourceSignal::Lost(_) => {}
+                SourceSignal::Connected
+                | SourceSignal::Lost(_)
+                | SourceSignal::Connection { .. } => {}
                 SourceSignal::Failed(error) => panic!("source failed: {}", error.code.as_str()),
             }
         }
@@ -484,7 +486,7 @@ async fn stop_and_restart_through_the_core_leave_one_connection() {
     assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
 
     core.handle.source_stop(id).await.unwrap();
-    standin.say("CLOSE");
+    let _ = standin.irc_say.send("CLOSE".into());
     assert_eq!(
         standin.heard_within("JOIN", Duration::from_secs(3)).await,
         0,
@@ -570,6 +572,158 @@ async fn signout_ends_the_use_of_the_token() {
     assert_eq!(standin.chat_sends(), 2);
     core.handle.shutdown().await.unwrap();
     assert_no_token_in_logs();
+}
+
+#[tokio::test]
+async fn pending_bot_validation_cannot_send_after_signout() {
+    const BOT_TOKEN: &str = "standin-pending-bot-token";
+    let mut tokens = main_account();
+    tokens.insert(
+        BOT_TOKEN.into(),
+        json!({ "client_id": "client-one", "login": "test_bot", "user_id": "1002",
+                "scopes": ["user:write:chat", "user:bot"] }),
+    );
+    let answers = Answers {
+        tokens,
+        users: case_users("affiliate"),
+        ..Answers::default()
+    };
+    let standin = Standin::start(answers.clone()).await;
+    let mut core = Core::start("twitch-standin-pending-bot", &standin, Some(MAIN_TOKEN));
+    core.kit
+        .credentials
+        .set_api_token(
+            "twitch",
+            AccountRole::Bot,
+            &ApiToken {
+                access_token: BOT_TOKEN.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let id = core.start_source().await;
+    standin.clear_requests();
+    standin.set_answers(Answers {
+        validate_delay: Duration::from_secs(1),
+        ..answers
+    });
+    let handle = core.handle.clone();
+    let pending = tokio::spawn(async move { handle.send_text(id, "pending", true).await });
+    standin.wait_for_request("GET", "/validate", 1).await;
+    core.handle
+        .signout("twitch", SourceMode::Api, AccountRole::Bot)
+        .await
+        .unwrap();
+    assert_eq!(standin.chat_sends(), 0);
+    let result = tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(standin.chat_sends(), 0, "send used the removed bot token");
+    assert_eq!(result.unwrap_err().code, CoreErrorCode::NotRunning);
+    core.handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn irc_loss_does_not_wait_for_avatar_lookup() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        users_delay: Duration::from_secs(2),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-standin-irc-loss", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    standin.clear_requests();
+    standin.say(&privmsg(99, "while lookup waits"));
+    standin.wait_for_request("GET", "/helix/users", 1).await;
+    standin.say("CLOSE");
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        core.wait_for(
+            id,
+            &SourceState::Reconnecting {
+                code: CoreErrorCode::ConnectionLost,
+            },
+        ),
+    )
+    .await
+    .expect("IRC loss waited for the avatar lookup");
+    core.handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_capture_queue_releases_the_lookup_and_drains_in_order() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let mut source = Running::start("twitch-standin-queue-full", &standin, Some(MAIN_TOKEN));
+    assert_eq!(source.next().await, SourceSignal::Connected);
+    standin.set_answers(Answers {
+        users_delay: Duration::from_secs(2),
+        ..Answers::default()
+    });
+    standin.clear_requests();
+    standin.say(&privmsg(0, "line 0"));
+    standin.wait_for_request("GET", "/helix/users", 1).await;
+    const COUNT: usize = 250;
+    let burst = (1..COUNT)
+        .map(|n| privmsg(n, &format!("line {n}")))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    standin.say(&burst);
+    let first = tokio::time::timeout(Duration::from_millis(500), source.items(1))
+        .await
+        .expect("a full queue did not release the slow lookup");
+    let rest = source.items(COUNT - 1).await;
+    for (n, item) in first.into_iter().chain(rest).enumerate() {
+        assert_eq!(item["message"]["chatmessage"], json!(format!("line {n}")));
+    }
+    source.source.stop();
+}
+
+#[tokio::test]
+async fn eventsub_loss_and_recovery_leave_irc_connected() {
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-standin-events-loss", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    let mut events = core.handle.subscribe();
+    standin
+        .wait_for_subscription("channel.hype_train.end")
+        .await;
+    standin.events_say.send("CLOSE".into()).unwrap();
+    tokio::time::timeout(WAIT, async {
+        let mut lost = false;
+        loop {
+            if let CoreEvent::SourceConnection {
+                source_id,
+                connection,
+                available,
+            } = events.recv().await.unwrap()
+            {
+                assert_eq!(source_id, id);
+                assert_eq!(connection, "eventsub");
+                assert_eq!(
+                    core.handle.source_state(id).await.unwrap(),
+                    SourceState::Connected
+                );
+                if lost && available {
+                    return;
+                }
+                lost |= !available;
+            }
+        }
+    })
+    .await
+    .expect("no EventSub loss and recovery");
+    core.handle.shutdown().await.unwrap();
 }
 
 /// A validation that ends after a sign-out or a new sign-in writes nothing

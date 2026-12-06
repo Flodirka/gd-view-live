@@ -76,7 +76,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -102,7 +102,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -128,7 +128,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -154,7 +154,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -182,7 +182,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "event": "action",
@@ -209,7 +209,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "event": "cheer",
@@ -240,7 +240,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Nightbot",
@@ -267,7 +267,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -296,7 +296,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -322,7 +322,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_Two",
@@ -348,7 +348,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -374,7 +374,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -400,7 +400,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -426,7 +426,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "event": "cheer",
@@ -457,7 +457,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "chatname": "Viewer_One",
@@ -483,7 +483,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -495,7 +495,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -508,7 +508,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -521,7 +521,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -534,7 +534,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -547,7 +547,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "type": "twitch",
@@ -559,7 +559,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -570,7 +570,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -581,7 +581,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -592,7 +592,7 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
@@ -604,13 +604,19 @@
       }
     },
     {
-      "expect": {
+      "expect_next": {
         "listener": "window",
         "frame": {
           "delete": {
             "type": "twitch"
           }
         }
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 1200
       }
     }
   ],

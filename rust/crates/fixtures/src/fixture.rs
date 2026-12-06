@@ -44,6 +44,7 @@ pub enum Step {
         listener: String,
         frame: Option<Value>,
         timeout_ms: Option<u64>,
+        next: bool,
     },
     /// Prove that no frame arrives on one listener within the wait. With a
     /// `frame`, only frames that match it as a subset count; without one,
@@ -260,7 +261,7 @@ fn parse_step(entry: &Value) -> Result<Step, String> {
                 .unwrap_or_default()
                 .to_string(),
         }),
-        "expect" => Ok(Step::Expect {
+        "expect" | "expect_next" => Ok(Step::Expect {
             listener: value
                 .get("listener")
                 .and_then(Value::as_str)
@@ -268,6 +269,7 @@ fn parse_step(entry: &Value) -> Result<Step, String> {
                 .to_string(),
             frame: value.get("frame").cloned(),
             timeout_ms: value.get("timeout_ms").and_then(Value::as_u64),
+            next: key == "expect_next",
         }),
         "expect_none" => Ok(Step::ExpectNone {
             listener: value
@@ -567,6 +569,7 @@ pub fn run(
                     listener,
                     frame,
                     timeout_ms,
+                    next,
                 } => {
                     // In record mode an empty frame means "record the next
                     // frame"; in run mode it is a fixture error.
@@ -604,6 +607,11 @@ pub fn run(
                                 None if wildcard => (true, Diff::default()),
                                 None => subset_match(&expected, &actual, &fixture.ignore),
                             };
+                            if next && !matched {
+                                return Err(format!(
+                                    "unexpected next frame on '{listener}': {actual}; expected {expected}"
+                                ));
+                            }
                             if !matched && !wildcard {
                                 let score = diff.missing.len() + diff.unequal.len();
                                 if best_diff
@@ -955,6 +963,7 @@ fn serialize_step(step: &Step) -> Result<Value, String> {
             listener,
             frame,
             timeout_ms,
+            next,
         } => {
             let mut map = Map::new();
             map.insert("listener".to_string(), Value::String(listener.clone()));
@@ -964,7 +973,8 @@ fn serialize_step(step: &Step) -> Result<Value, String> {
             if let Some(timeout_ms) = timeout_ms {
                 map.insert("timeout_ms".to_string(), Value::from(*timeout_ms));
             }
-            serde_json::json!({ "expect": Value::Object(map) })
+            let key = if *next { "expect_next" } else { "expect" };
+            serde_json::json!({ (key): Value::Object(map) })
         }
         Step::ExpectNone {
             listener,

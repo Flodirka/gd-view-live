@@ -80,7 +80,7 @@ function sourceStep(input) {
 
 function expectSteps(rows) {
   return rows.map((row) => ({
-    expect: { listener: 'window', frame: row.message ? published(row.message) : { delete: row.delete } },
+    expect_next: { listener: 'window', frame: row.message ? published(row.message) : { delete: row.delete } },
   }));
 }
 
@@ -97,6 +97,7 @@ function fixture(name, covers, caseName) {
       sourceStep(input),
       { platform: { method: 'twitch_frames', params: frames } },
       ...expectSteps(rows),
+      { expect_none: { listener: 'window', wait_ms: 1200 } },
     ],
     timeout_ms: 5000,
   };

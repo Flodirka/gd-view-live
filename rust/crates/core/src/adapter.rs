@@ -346,6 +346,11 @@ pub enum SourceSignal {
     Connected,
     /// The engine lost its connection and reconnects by itself.
     Lost(CoreError),
+    /// An auxiliary connection changed availability independently of chat.
+    Connection {
+        connection: &'static str,
+        available: bool,
+    },
     /// The engine cannot go on. The source runner moves the source to the
     /// next engine of its mode or stops it with this code.
     Failed(CoreError),
@@ -365,6 +370,7 @@ pub struct Ingest {
 /// The sink an engine uses to reach the hub: payloads and its own state.
 /// It carries the source id and the engine, so the hub knows where each
 /// signal came from.
+#[derive(Clone)]
 pub struct SourceSink {
     source_id: SourceId,
     engine: Engine,
@@ -408,6 +414,14 @@ impl SourceSink {
     /// `connected` reports the recovery.
     pub fn lost(&self, error: CoreError) {
         self.signal(SourceSignal::Lost(error));
+    }
+
+    /// Report auxiliary connection health without changing the chat state.
+    pub fn connection(&self, connection: &'static str, available: bool) {
+        self.signal(SourceSignal::Connection {
+            connection,
+            available,
+        });
     }
 
     /// Report that the engine cannot go on, with a reason code.
@@ -586,15 +600,24 @@ impl Source for SourceHandle {
         flags: SendFlags,
     ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>> {
         let send_tx = self.send_tx.clone();
+        let stopped = self.stopped.subscribe();
         let text = text.to_string();
         Box::pin(async move {
+            if *stopped.borrow() {
+                return Err(CoreError::new(CoreErrorCode::NotRunning));
+            }
             let (reply_tx, reply_rx) = oneshot::channel();
             send_tx
                 .send((text, flags, reply_tx))
                 .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))?;
-            reply_rx
-                .await
-                .unwrap_or(Err(CoreError::new(CoreErrorCode::Internal)))
+            reply_rx.await.unwrap_or_else(|_| {
+                let code = if *stopped.borrow() {
+                    CoreErrorCode::NotRunning
+                } else {
+                    CoreErrorCode::Internal
+                };
+                Err(CoreError::new(code))
+            })
         })
     }
 

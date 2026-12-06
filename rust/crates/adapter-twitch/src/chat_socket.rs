@@ -7,14 +7,14 @@
 //! join reports the recovery.
 
 use crate::irc::{self, IrcMessage};
-use crate::source::Incoming;
+use crate::source::{CaptureQueue, Incoming};
 use futures_util::{SinkExt, StreamExt};
 use gdv_core::transport::{ws, Backoff, WsStream};
-use gdv_core::{CoreError, CoreErrorCode};
+use gdv_core::{CoreError, CoreErrorCode, SourceSink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 /// tmi.js pings after this much quiet time ...
@@ -34,7 +34,8 @@ pub struct ChatSocket {
     pub url: String,
     pub channel: String,
     pub login: Option<Login>,
-    pub out: mpsc::UnboundedSender<Incoming>,
+    pub out: CaptureQueue,
+    pub sink: SourceSink,
     /// True while the channel is joined: the main account sends only then
     /// (`isTwitchChatConnected`).
     pub joined: Arc<AtomicBool>,
@@ -61,12 +62,13 @@ impl ChatSocket {
                 .err()
                 .unwrap_or_else(|| CoreError::new(CoreErrorCode::ConnectionLost));
             if error.code == CoreErrorCode::SessionExpired {
-                let _ = self.out.send(Incoming::Failed(error));
+                log::warn!("code={} part=chat", error.code.as_str());
+                self.sink.failed(error);
                 return;
             }
             // The source shows the loss until the next join.
             if was_joined {
-                let _ = self.out.send(Incoming::Lost(error.clone()));
+                self.sink.lost(error.clone());
             }
             log::warn!(
                 "code={} part=chat attempt={}",
@@ -146,7 +148,7 @@ impl ChatSocket {
             "JOIN" if message.nick() == nick => {
                 self.joined.store(true, Ordering::SeqCst);
                 backoff.reset();
-                let _ = self.out.send(Incoming::Connected);
+                self.sink.connected();
             }
             "RECONNECT" => return Err(CoreError::new(CoreErrorCode::ConnectionLost)),
             "NOTICE" if message.params.first().is_some_and(|target| target == "*") => {
@@ -158,7 +160,7 @@ impl ChatSocket {
                 }
             }
             "PRIVMSG" | "USERNOTICE" | "CLEARCHAT" | "CLEARMSG" => {
-                let _ = self.out.send(Incoming::Irc(message));
+                self.out.push(Incoming::Irc(message)).await;
             }
             _ => {}
         }

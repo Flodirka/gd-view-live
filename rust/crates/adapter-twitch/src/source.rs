@@ -18,6 +18,7 @@ use crate::event_socket::EventSocket;
 use crate::helix::{self, Endpoints, Helix, Validated};
 use crate::irc::IrcMessage;
 use crate::{chat, eventsub, ADAPTER_ID};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use gdv_core::adapter::{
     AccountRole, Engine, PostingAccount, SendFlags, Source, SourceHandle, SourceInput, SourceMode,
     SourceSink,
@@ -30,10 +31,12 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 /// Most items the mapping takes as one batch.
 const BATCH_LIMIT: usize = 100;
+/// Frames waiting behind the batch being mapped.
+const QUEUE_LIMIT: usize = 100;
 /// Longest wait of one batch for its Helix lookup. Past it the batch goes
 /// out without the users it did not get; a later message asks again.
 const LOOKUP_LIMIT: Duration = Duration::from_secs(1);
@@ -43,12 +46,23 @@ pub enum Incoming {
     Irc(IrcMessage),
     /// The `payload` of an EventSub notification.
     EventSub(Value),
-    /// The chat joined the channel.
-    Connected,
-    /// The chat lost the channel and reconnects.
-    Lost(CoreError),
-    /// A failure the source cannot recover from.
-    Failed(CoreError),
+}
+
+#[derive(Clone)]
+pub struct CaptureQueue {
+    tx: mpsc::Sender<Incoming>,
+    full: Arc<Notify>,
+}
+
+impl CaptureQueue {
+    /// Cancel optional enrichment when the queue fills, so the mapper can
+    /// make room for the waiting socket without dropping or reordering frames.
+    pub async fn push(&self, frame: Incoming) {
+        if let Err(mpsc::error::TrySendError::Full(frame)) = self.tx.try_send(frame) {
+            self.full.notify_one();
+            let _ = self.tx.send(frame).await;
+        }
+    }
 }
 
 /// The account check (`gdv:twitch-account` of 0.2.7, `desktop/main.js`
@@ -154,7 +168,7 @@ struct Main {
     account: Validated,
 }
 
-/// What a send needs; shared by the send tasks.
+/// What a send needs; shared by the pending sends of this launch.
 struct Sender {
     kit: Kit,
     endpoints: Endpoints,
@@ -172,25 +186,29 @@ impl Run {
         tokio::pin!(stopped);
         // Dropping `stop_tx` ends the connections and their retries.
         let (stop_tx, stop_rx) = watch::channel(());
-        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let (tx, in_rx) = mpsc::channel(QUEUE_LIMIT);
+        let full = Arc::new(Notify::new());
         let setup = tokio::select! {
-            setup = self.setup(channel, in_tx, stop_rx) => setup,
+            biased;
             _ = &mut stopped => return,
+            setup = self.setup(channel, CaptureQueue { tx, full: full.clone() }, stop_rx) => setup,
             // Sends while the source starts are refused.
             _ = wait_closed(&mut send_rx) => return,
         };
         let Some((mapping, sender)) = setup else {
             return;
         };
-        let mapping = tokio::spawn(mapping.run(in_rx, self.sink));
-        let sender = Arc::new(sender);
+        let mapping = tokio::spawn(mapping.run(in_rx, self.sink, full));
+        let mut pending = FuturesUnordered::new();
         loop {
             tokio::select! {
+                biased;
                 _ = &mut stopped => break,
+                _ = pending.next(), if !pending.is_empty() => {},
                 request = send_rx.recv() => match request {
                     Some((text, flags, reply)) => {
-                        let sender = Arc::clone(&sender);
-                        tokio::spawn(async move {
+                        let sender = &sender;
+                        pending.push(async move {
                             let _ = reply.send(sender.send(&text, flags).await);
                         });
                     }
@@ -198,6 +216,7 @@ impl Run {
                 },
             }
         }
+        drop(pending);
         drop(stop_tx);
         mapping.abort();
     }
@@ -207,7 +226,7 @@ impl Run {
     async fn setup(
         &self,
         channel: String,
-        in_tx: mpsc::UnboundedSender<Incoming>,
+        captures: CaptureQueue,
         stop: watch::Receiver<()>,
     ) -> Option<(Mapping, Sender)> {
         let stored = self
@@ -269,7 +288,8 @@ impl Run {
                 login: main.account.login.clone(),
                 token: main.helix.token.clone(),
             }),
-            out: in_tx.clone(),
+            out: captures.clone(),
+            sink: self.sink.clone(),
             joined: Arc::clone(&joined),
         };
         tokio::spawn(chat_socket.run(stop.clone()));
@@ -281,7 +301,8 @@ impl Run {
                 broadcaster_type,
                 account: main.account.clone(),
                 active: Arc::clone(&active),
-                out: in_tx,
+                out: captures,
+                sink: self.sink.clone(),
             };
             tokio::spawn(events.run(stop));
         }
@@ -336,7 +357,12 @@ fn now_ms() -> f64 {
 
 impl Mapping {
     /// Map what the connections send until they end.
-    async fn run(mut self, mut in_rx: mpsc::UnboundedReceiver<Incoming>, sink: SourceSink) {
+    async fn run(
+        mut self,
+        mut in_rx: mpsc::Receiver<Incoming>,
+        sink: SourceSink,
+        full: Arc<Notify>,
+    ) {
         while let Some(first) = in_rx.recv().await {
             let mut batch = vec![first];
             while batch.len() < BATCH_LIMIT {
@@ -345,12 +371,12 @@ impl Mapping {
                     Err(_) => break,
                 }
             }
-            self.take_batch(batch, &sink).await;
+            self.take_batch(batch, &sink, &full).await;
         }
     }
 
     /// One bounded lookup for the whole batch, then every item in order.
-    async fn take_batch(&mut self, batch: Vec<Incoming>, sink: &SourceSink) {
+    async fn take_batch(&mut self, batch: Vec<Incoming>, sink: &SourceSink, full: &Notify) {
         let mut logins = Vec::new();
         let mut ids = Vec::new();
         for incoming in &batch {
@@ -361,10 +387,13 @@ impl Mapping {
                     ids.extend(more_ids);
                 }
                 Incoming::EventSub(payload) => logins.extend(eventsub::lookups(payload)),
-                _ => {}
             }
         }
-        let _ = tokio::time::timeout(LOOKUP_LIMIT, self.look_up(logins, ids)).await;
+        tokio::select! {
+            biased;
+            _ = full.notified() => {},
+            _ = tokio::time::timeout(LOOKUP_LIMIT, self.look_up(logins, ids)) => {},
+        }
         for incoming in batch {
             self.take(incoming, sink);
         }
@@ -372,12 +401,6 @@ impl Mapping {
 
     fn take(&mut self, incoming: Incoming, sink: &SourceSink) {
         let out = match incoming {
-            Incoming::Connected => return sink.connected(),
-            Incoming::Lost(error) => return sink.lost(error),
-            Incoming::Failed(error) => {
-                log::warn!("code={} part=chat", error.code.as_str());
-                return sink.failed(error);
-            }
             Incoming::Irc(message) => {
                 let settings = ChatSettings::read(&self.kit.settings);
                 let active = self.active.lock().map(|a| a.clone()).unwrap_or_default();
@@ -486,10 +509,7 @@ impl Sender {
                 *bot = Some(read);
             }
             if let Some(Some(account)) = bot.as_ref() {
-                let result = account
-                    .helix
-                    .send_chat(channel_id, &account.account.user_id, text)
-                    .await;
+                let result = self.post(AccountRole::Bot, account, channel_id, text).await;
                 if result
                     .as_ref()
                     .is_err_and(|e| e.code == CoreErrorCode::SessionExpired)
@@ -513,8 +533,25 @@ impl Sender {
                 json!({ "missing_scope": "user:write:chat" }),
             ));
         }
-        main.helix
-            .send_chat(channel_id, &main.account.user_id, text)
+        self.post(AccountRole::Main, main, channel_id, text).await
+    }
+
+    async fn post(
+        &self,
+        role: AccountRole,
+        account: &Main,
+        channel_id: &str,
+        text: &str,
+    ) -> Result<(), CoreError> {
+        // The vault changes before the hub processes the restart request.
+        // Refuse the old token even in that interval.
+        let current = self.kit.credentials.api_token(ADAPTER_ID, role)?;
+        if current.is_none_or(|token| token.access_token != account.helix.token) {
+            return Err(CoreError::new(CoreErrorCode::NotRunning));
+        }
+        account
+            .helix
+            .send_chat(channel_id, &account.account.user_id, text)
             .await
     }
 }
