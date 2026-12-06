@@ -7,14 +7,16 @@ import { Icons, IconName } from "icons.slint";
 // Every icon of the window: a Lucide path from `icons.slint`, stroked with the
 // Lucide stroke scaled to the icon size. Slint fits the viewbox into the size
 // minus the stroke; a viewbox inset by half the stroke keeps the SVG geometry,
-// so the 24-unit grid spans the whole size, as in a browser.
+// so the 24-unit grid spans the whole size, as in a browser. `shift-y` moves the
+// drawing by a fraction of a pixel; an item position snaps to whole pixels.
 export component Icon inherits Path {
     in property <IconName> name;
     in property <brush> color;
     in property <length> size: Tokens.icon-ui;
+    in property <length> shift-y;
     commands: Icons.path(root.name);
     viewbox-x: Tokens.icon-stroke / 2;
-    viewbox-y: Tokens.icon-stroke / 2;
+    viewbox-y: Tokens.icon-stroke / 2 - root.shift-y / root.size * Icons.grid;
     viewbox-width: Icons.grid - Tokens.icon-stroke;
     viewbox-height: Icons.grid - Tokens.icon-stroke;
     width: root.size;
@@ -193,6 +195,14 @@ export component CaptionButton {
     callback clicked;
 
     property <color> clear: Tokens.surface-base.transparentize(100%);
+    // The `minus` line lies on the icon's middle row. A line of an odd number of
+    // whole physical pixels is sharp with its center on a pixel center, an even one
+    // with its center on a pixel edge; the shift puts it there.
+    property <float> line-px: max(1, floor(Tokens.icon-ui * Tokens.icon-stroke / Icons.grid / 1phx));
+    property <float> center-px: root.height / 2 / 1phx;
+    property <float> odd: mod(root.line-px, 2);
+    property <float> sharp-px: floor(root.center-px + 0.5 - root.odd) + 0.5 * root.odd;
+    property <length> line-shift: root.icon == IconName.minus ? (root.sharp-px - root.center-px) * 1phx : 0px;
 
     width: Tokens.caption-button-width;
 
@@ -205,6 +215,7 @@ export component CaptionButton {
         color: root.close && touch.has-hover ? Tokens.on-caption-close : Tokens.text-body;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        shift-y: root.line-shift;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
