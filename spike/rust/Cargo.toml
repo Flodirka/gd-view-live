@@ -12,6 +12,8 @@ wry = "0.58"
 ureq = "3"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "webp"] }
 arboard = { version = "3", default-features = false }
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 opt-level = 3
