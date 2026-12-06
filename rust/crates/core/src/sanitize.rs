@@ -16,7 +16,8 @@
 //! values.
 
 use crate::htmltag::{get_attrs, parse_attr, remove_ranges, scan, TagSink};
-use crate::js::JS_SPACE;
+use crate::js::{js_to_string, truthy, JS_SPACE};
+use serde_json::{json, Map, Value};
 
 /// SVG attributes every SVG tag in the white list may carry.
 const SVG_GLOBAL_ATTRS: &[&str] = &[
@@ -1161,9 +1162,304 @@ pub fn filter_xss(html: &str) -> String {
     .run()
 }
 
+fn is_js_space(ch: char) -> bool {
+    JS_SPACE.contains(&ch)
+}
+
+/// Strips `name`, then JS `\s*`, then `:` from the start of `raw`, case
+/// ignored.
+fn strip_declaration<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+    let head = raw.get(..name.len())?;
+    if !head.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    raw[name.len()..]
+        .trim_start_matches(is_js_space)
+        .strip_prefix(':')
+}
+
+/// `^\d{min,max}$` on `text`, with the bounds in digits.
+fn is_digits(text: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `0|1|0?\.\d+`: a CSS alpha in a relay color.
+fn is_relay_alpha(text: &str) -> bool {
+    if text == "0" || text == "1" {
+        return true;
+    }
+    let fraction = text.strip_prefix('0').unwrap_or(text);
+    fraction
+        .strip_prefix('.')
+        .is_some_and(|digits| is_digits(digits, 1, usize::MAX))
+}
+
+/// The arguments of `name(…)` or `namea(…)`, split at commas and trimmed;
+/// three without an alpha, four with one. `None` when `raw` has another form.
+fn relay_color_args<'a>(raw: &'a str, name: &str) -> Option<Vec<&'a str>> {
+    let head = raw.get(..name.len())?;
+    if !head.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let rest = &raw[name.len()..];
+    let rest = match rest.get(..1) {
+        Some(a) if a.eq_ignore_ascii_case("a") => &rest[1..],
+        _ => rest,
+    };
+    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    let args: Vec<&str> = inner
+        .split(',')
+        .map(|arg| arg.trim_matches(is_js_space))
+        .collect();
+    match args.len() {
+        3 => Some(args),
+        4 if is_relay_alpha(args[3]) => Some(args),
+        _ => None,
+    }
+}
+
+/// `sanitizeRelayCssColor` (`objects.js:352`): a plain CSS color, or `""`.
+pub fn sanitize_relay_css_color(value: &str) -> String {
+    let mut raw = value.trim_matches(is_js_space);
+    if raw.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) =
+        strip_declaration(raw, "color").or_else(|| strip_declaration(raw, "background-color"))
+    {
+        let rest = rest.trim_end_matches(is_js_space);
+        raw = rest
+            .strip_suffix(';')
+            .unwrap_or(rest)
+            .trim_matches(is_js_space);
+    }
+    let lower = raw.to_ascii_lowercase();
+    let calls_function = ["url", "expression"].iter().any(|name| {
+        lower.match_indices(name).any(|(at, _)| {
+            lower[at + name.len()..]
+                .trim_start_matches(is_js_space)
+                .starts_with('(')
+        })
+    });
+    if raw.is_empty() || raw.contains(['<', '>', '"', '\'', '{', '}', ';']) || calls_function {
+        return String::new();
+    }
+    let hex = raw.strip_prefix('#').is_some_and(|digits| {
+        (3..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    let rgb = relay_color_args(raw, "rgb")
+        .is_some_and(|args| args[..3].iter().all(|arg| is_digits(arg, 1, 3)));
+    let hsl = relay_color_args(raw, "hsl").is_some_and(|args| {
+        let hue = args[0].strip_prefix('-').unwrap_or(args[0]);
+        let hue = hue.strip_suffix("deg").unwrap_or(hue);
+        let percent = |arg: &str| arg.strip_suffix('%').is_some_and(|n| is_digits(n, 1, 3));
+        is_digits(hue, 1, usize::MAX) && percent(args[1]) && percent(args[2])
+    });
+    let word = raw.bytes().all(|b| b.is_ascii_alphabetic());
+    if hex || rgb || hsl || word {
+        raw.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// `sanitizeRelayCssDeclaration` (`objects.js:367`).
+fn sanitize_relay_css_declaration(value: &str, property: &str) -> String {
+    let color = sanitize_relay_css_color(value);
+    if color.is_empty() {
+        color
+    } else {
+        format!("{property}:{color};")
+    }
+}
+
+/// `fallbackEscapeHtml` (`objects.js:55`).
+fn fallback_escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#039;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// `sanitizeRelayBadge` (`objects.js:372`): a checked badge, or `""`.
+fn sanitize_relay_badge(badge: &Value) -> Value {
+    let color = |key: &str| {
+        badge
+            .get(key)
+            .filter(|value| truthy(value))
+            .map(|value| sanitize_relay_css_color(&js_to_string(value)))
+            .filter(|color| !color.is_empty())
+    };
+    match badge {
+        Value::String(text) => {
+            let raw = text.trim_matches(is_js_space);
+            if raw.is_empty() {
+                json!("")
+            } else if raw.contains(['<', '>']) {
+                json!(filter_xss(raw))
+            } else {
+                json!(sanitize_url(raw, true))
+            }
+        }
+        Value::Object(fields) => {
+            let kind = fields
+                .get("type")
+                .filter(|t| truthy(t))
+                .map(js_to_string)
+                .unwrap_or_default()
+                .to_lowercase();
+            let src = fields.get("src").filter(|s| truthy(s));
+            if kind == "img" || src.is_some() {
+                let safe = src
+                    .map(|s| sanitize_url(&js_to_string(s), true))
+                    .unwrap_or_default();
+                if safe.is_empty() {
+                    return json!("");
+                }
+                let mut out = Map::new();
+                out.insert("type".into(), json!("img"));
+                out.insert("src".into(), json!(safe));
+                if let Some(bg) = color("bgcolor") {
+                    out.insert("bgcolor".into(), json!(bg));
+                }
+                return Value::Object(out);
+            }
+            if let Some(html) = fields.get("html").filter(|h| kind == "svg" && truthy(h)) {
+                let safe = filter_xss(&js_to_string(html));
+                return if safe.is_empty() {
+                    json!("")
+                } else {
+                    json!({ "type": "svg", "html": safe })
+                };
+            }
+            if let Some(text) = fields
+                .get("text")
+                .filter(|t| (kind == "text" || kind == "badge") && truthy(t))
+            {
+                let raw = match fields.get("rawText") {
+                    Some(Value::String(raw)) => raw.clone(),
+                    _ => js_to_string(text),
+                };
+                let mut out = Map::new();
+                out.insert("type".into(), json!("text"));
+                out.insert("text".into(), json!(fallback_escape_html(&raw)));
+                out.insert("rawText".into(), json!(raw));
+                if let Some(bg) = color("bgcolor") {
+                    out.insert("bgcolor".into(), json!(bg));
+                }
+                if let Some(fg) = color("color") {
+                    out.insert("color".into(), json!(fg));
+                }
+                return Value::Object(out);
+            }
+            json!("")
+        }
+        _ => json!(""),
+    }
+}
+
+/// `sanitizeRelayBadges` (`objects.js:418`): an empty list becomes `""`.
+fn sanitize_relay_badges(value: &Value) -> Value {
+    match value {
+        Value::String(text) => json!(filter_xss(text)),
+        Value::Array(badges) => {
+            let safe: Vec<Value> = badges
+                .iter()
+                .map(sanitize_relay_badge)
+                .filter(|badge| badge != &json!(""))
+                .collect();
+            if safe.is_empty() {
+                json!("")
+            } else {
+                Value::Array(safe)
+            }
+        }
+        other => match sanitize_relay_badge(other) {
+            badge if badge == json!("") => badge,
+            badge => json!([badge]),
+        },
+    }
+}
+
+/// The badge and color part of `sanitizeRelayPayloadFields`
+/// (`objects.js:433`); the hub checks the URL fields itself.
+pub fn sanitize_relay_styles(payload: &mut Value) {
+    for field in [
+        "nameColor",
+        "textColor",
+        "backgroundColor",
+        "highlightColor",
+    ] {
+        if let Some(value) = payload.get(field).filter(|v| truthy(v)).map(js_to_string) {
+            payload[field] = json!(sanitize_relay_css_color(&value));
+        }
+    }
+    for (field, property) in [
+        ("backgroundNameColor", "background-color"),
+        ("textNameColor", "color"),
+    ] {
+        if let Some(value) = payload.get(field).filter(|v| truthy(v)).map(js_to_string) {
+            payload[field] = json!(sanitize_relay_css_declaration(&value, property));
+        }
+    }
+    if let Some(badges) = payload.get("chatbadges").filter(|v| truthy(v)).cloned() {
+        payload["chatbadges"] = sanitize_relay_badges(&badges);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_styles_match_the_0_2_7_sanitizer() {
+        let mut payload = json!({
+            "chatbadges": [],
+            "nameColor": "#1E90FF",
+            "textColor": "color: red;",
+            "backgroundColor": "url(x)",
+            "highlightColor": "rgba(1, 2, 3, .5)",
+            "textNameColor": "hsl(-20deg, 50%, 40%)",
+            "backgroundNameColor": "red;x",
+        });
+        sanitize_relay_styles(&mut payload);
+        assert_eq!(payload["chatbadges"], json!(""));
+        assert_eq!(payload["nameColor"], json!("#1E90FF"));
+        assert_eq!(payload["textColor"], json!("red"));
+        assert_eq!(payload["backgroundColor"], json!(""));
+        assert_eq!(payload["highlightColor"], json!("rgba(1, 2, 3, .5)"));
+        assert_eq!(
+            payload["textNameColor"],
+            json!("color:hsl(-20deg, 50%, 40%);")
+        );
+        assert_eq!(payload["backgroundNameColor"], json!(""));
+
+        let mut badges = json!({ "chatbadges": [
+            { "type": "img", "src": "https://img.example.test/b.png", "bgcolor": "#fff", "extra": 1 },
+            { "type": "img", "src": "javascript:alert(1)" },
+            { "type": "text", "text": "<VIP>", "color": "expression (x)" },
+            { "type": "svg", "html": "<svg><script>x</script></svg>" },
+            "  ",
+            7,
+        ]});
+        sanitize_relay_styles(&mut badges);
+        assert_eq!(
+            badges["chatbadges"],
+            json!([
+                { "type": "img", "src": "https://img.example.test/b.png", "bgcolor": "#fff" },
+                { "type": "text", "text": "&lt;VIP&gt;", "rawText": "<VIP>" },
+                { "type": "svg", "html": filter_xss("<svg><script>x</script></svg>") },
+            ])
+        );
+    }
 
     #[test]
     fn filter_xss_allows_basic_tags() {

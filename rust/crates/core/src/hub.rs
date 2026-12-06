@@ -15,7 +15,7 @@ use crate::js::{truthy, JS_SPACE};
 use crate::registry::Registry;
 use crate::relay::RelayHandle;
 use crate::runner::{sender_and_text, SourceRunner, SourceStore};
-use crate::sanitize::{decode_html_entities, filter_xss, sanitize_url};
+use crate::sanitize::{decode_html_entities, filter_xss, sanitize_relay_styles, sanitize_url};
 use crate::settings::{numbered, setting_flag, setting_text, SettingsStore, CORE_KEYS};
 use crate::split;
 use serde::{Deserialize, Serialize};
@@ -632,8 +632,12 @@ impl HubRuntime {
         }
 
         // Step 6: Add hub fields
-        payload["host"] = json!(false);
-        payload["bot"] = json!(false);
+        // A platform's own host or bot flag stays, as in 0.2.7.
+        for field in ["host", "bot"] {
+            if payload.get(field).is_none() {
+                payload[field] = json!(false);
+            }
+        }
         payload["containsBadWords"] = json!(false);
 
         Some(self.publish(payload, &source_adapter_id, source_tid))
@@ -770,6 +774,8 @@ impl HubRuntime {
                 payload[field] = json!(sanitize_url(url, true));
             }
         }
+
+        sanitize_relay_styles(payload);
     }
 
     /// A window frame: `response` is a reply or bot post, anything else a request.
