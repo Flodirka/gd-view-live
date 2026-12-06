@@ -57,6 +57,10 @@ that subset; `expect_none` without a `frame` fails on any frame that no earlier
 step consumed, including unrelated hub broadcasts. `expect_next` checks the
 oldest unconsumed frame and fails if it differs from the expected subset.
 
+A fixture with `"target": "electron"` or `"target": "rust"` runs only on that
+target. The three legacy viewer fixtures run on Electron. The Rust stream
+fixtures use `relay-stream.schema.json` and the test adapter's stream reports.
+
 ## Rust-only fixtures
 
 `fixtures-rust/` holds fixtures for rules that the Electron harness cannot show,
@@ -99,7 +103,8 @@ cargo build --manifest-path rust/crates/fixture-host/Cargo.toml
 | `B1:relay-reply-copy` | B1 Frames, Own-reply copy (`fixtures-rust/` only) |
 | `B1:relay-bot` | B1 Frames, Bot |
 | `B1:featured-message`, `B1:featured-clear` | B1 Frames, Featured message |
-| `B1:relay-viewers-update`, `B1:relay-viewers-snapshot` | B1 Frames, Viewer counts |
+| `B1:relay-viewers-update`, `B1:relay-viewers-snapshot` | B1 Frames, legacy Electron viewer counts |
+| `B1:stream-snapshot` | B1 Frames, Rust stream subscriptions and snapshots |
 | `B1:callback-unknown-fallback` | B1 Frames, Callback result (unknown id) |
 | `B2:capture-message`, `B2:capture-html`, `B2:capture-badges`, `B2:capture-textonly`, `B2:capture-donation`, `B2:capture-membership`, `B2:capture-events`, `B2:capture-shorts` | B2 Events, message fields |
 | `B2:id-allocation`, `B2:id-preserved` | B2 request dispatch, message branch (`id`) |

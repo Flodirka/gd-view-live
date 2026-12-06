@@ -7,6 +7,7 @@
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, RelayStatus};
 use crate::js::{js_parse_int, js_to_string, lookup, truthy, JS_SPACE};
+use crate::stream::{StreamConsumer, StreamSnapshot};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -14,7 +15,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use tokio_tungstenite::tungstenite::http::Request;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -124,6 +125,7 @@ struct JoinInfo {
 struct Client {
     join: JoinInfo,
     tx: mpsc::UnboundedSender<Message>,
+    stream: Option<StreamConsumer>,
 }
 
 enum Input {
@@ -138,6 +140,13 @@ enum Input {
     },
     /// Hub publishing a frame directly (sender_id = 0 for hub).
     HubPublish {
+        text: String,
+    },
+    ConfigureStream {
+        room: String,
+        demand: watch::Sender<usize>,
+    },
+    StreamSnapshot {
         text: String,
     },
     Disconnected {
@@ -161,6 +170,15 @@ pub struct RelayHandle {
 }
 
 impl RelayHandle {
+    pub(crate) fn configure_stream(&self, room: String, demand: watch::Sender<usize>) {
+        let _ = self.input.send(Input::ConfigureStream { room, demand });
+    }
+
+    pub(crate) fn publish_stream(&self, event: &CoreEvent) {
+        if let Ok(text) = serde_json::to_string(event) {
+            let _ = self.input.send(Input::StreamSnapshot { text });
+        }
+    }
     pub async fn status(&self) -> RelayStatus {
         let (reply, receiver) = oneshot::channel();
         if self.input.send(Input::Status { reply }).is_err() {
@@ -259,17 +277,36 @@ pub async fn start(
         let mut clients: HashMap<u64, Client> = HashMap::new();
         let mut pending_callbacks: HashMap<String, oneshot::Sender<String>> = HashMap::new();
         let mut hub_handler: Option<HubHandler> = None;
+        let mut stream = None;
+        let mut stream_frame = serde_json::to_string(&CoreEvent::StreamSnapshot {
+            snapshot: StreamSnapshot::default(),
+        })
+        .expect("stream snapshot serializes");
         let mut receiver = receiver;
         while let Some(input) = receiver.recv().await {
             match input {
                 Input::Connected { id, join, tx } => {
-                    clients.insert(id, Client { join, tx });
+                    clients.insert(
+                        id,
+                        Client {
+                            join,
+                            tx,
+                            stream: None,
+                        },
+                    );
                     let _ = events.send(CoreEvent::RelayStatus {
                         status: status_from(&config, clients.len()),
                     });
                 }
                 Input::RegisterHubHandler { handler } => {
                     hub_handler = Some(handler);
+                }
+                Input::ConfigureStream { room, demand } => stream = Some((room, demand)),
+                Input::StreamSnapshot { text } => {
+                    stream_frame = text;
+                    for client in clients.values().filter(|client| client.stream.is_some()) {
+                        let _ = client.tx.send(Message::Text(stream_frame.clone().into()));
+                    }
                 }
                 Input::Disconnected { id } => {
                     clients.remove(&id);
@@ -299,8 +336,33 @@ pub async fn start(
                     }
                     // A client frame for the hub (a reply, a bot post, a hub
                     // request) goes to the hub instead of other clients.
-                    if let Some(handler) = &hub_handler {
-                        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                        if let Some(subscribe) = value.get("stream_subscribe") {
+                            if let (Some((room, demand)), Some(client)) =
+                                (&stream, clients.get_mut(&id))
+                            {
+                                if client.join.room.as_ref() == Some(room) {
+                                    match subscribe.as_bool() {
+                                        Some(true) if client.stream.is_none() => {
+                                            if client
+                                                .tx
+                                                .send(Message::Text(stream_frame.clone().into()))
+                                                .is_ok()
+                                            {
+                                                client.stream = Some(StreamConsumer::new(demand));
+                                            }
+                                        }
+                                        Some(false) => client.stream = None,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if crate::stream::reserved_frame(&value) {
+                            continue;
+                        }
+                        if let Some(handler) = &hub_handler {
                             if handler.lock().await(&value) {
                                 continue;
                             }

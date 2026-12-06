@@ -16,6 +16,9 @@ use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::CoreEvent;
 use crate::registry::{declared_for_mode, Registry};
 use crate::settings::write_atomic;
+use crate::stream::{
+    StreamCapabilities, StreamEdit, StreamFields, StreamOperation, StreamSnapshot, StreamSource,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -255,6 +258,27 @@ struct Entry {
     info: SourceInfo,
     saved: bool,
     seen: SeenAcrossEngines,
+    stream: StreamRun,
+}
+
+#[derive(Default)]
+struct StreamRun {
+    fields: StreamFields,
+    poll: Option<(u64, tokio::task::JoinHandle<()>)>,
+}
+
+impl StreamRun {
+    fn stop_poll(&mut self) {
+        if let Some((_, task)) = self.poll.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for StreamRun {
+    fn drop(&mut self) {
+        self.stop_poll();
+    }
 }
 
 /// What a sink signal gives the hub.
@@ -264,6 +288,7 @@ pub enum Delivery {
     Payload(Value),
     /// A delete request (`SourceSignal::Delete`).
     Delete(Value),
+    StreamChanged,
 }
 
 /// Starts, stops, restarts and switches sources. Owned by the hub task.
@@ -342,6 +367,7 @@ impl SourceRunner {
                     info,
                     saved: true,
                     seen: SeenAcrossEngines::default(),
+                    stream: StreamRun::default(),
                     launch: 0,
                     switched_from: 0,
                 },
@@ -419,6 +445,7 @@ impl SourceRunner {
                 info,
                 saved: false,
                 seen: SeenAcrossEngines::default(),
+                stream: StreamRun::default(),
                 launch,
                 switched_from: 0,
             },
@@ -439,6 +466,7 @@ impl SourceRunner {
         }
         entry.launch = 0;
         entry.switched_from = 0;
+        entry.stream = StreamRun::default();
         let (adapter_id, mode, input) = (
             entry.info.adapter_id.clone(),
             entry.info.mode,
@@ -507,6 +535,7 @@ impl SourceRunner {
         }
         entry.launch = 0;
         entry.switched_from = 0;
+        entry.stream = StreamRun::default();
         if entry.saved {
             entry.info.state = SourceState::Stopped;
             let info = entry.info.clone();
@@ -541,6 +570,7 @@ impl SourceRunner {
                 info,
                 saved: true,
                 seen: SeenAcrossEngines::default(),
+                stream: StreamRun::default(),
                 launch: 0,
                 switched_from: 0,
             },
@@ -639,6 +669,95 @@ impl SourceRunner {
         ids
     }
 
+    fn stream_capabilities(registry: &Registry, entry: &Entry) -> StreamCapabilities {
+        let declared = entry.info.engine.and_then(|engine| {
+            registry.capabilities_on(&entry.info.adapter_id, entry.info.mode, engine)
+        });
+        let mut stream = declared
+            .and_then(|declared| declared.stream)
+            .unwrap_or_default();
+        if entry.info.state == SourceState::Connected {
+            let authorized = entry
+                .source
+                .as_ref()
+                .map_or_else(Vec::new, |source| source.stream_edit_fields());
+            stream.edit.retain(|field| authorized.contains(field));
+        } else {
+            stream.edit.clear();
+        }
+        stream
+    }
+
+    pub(crate) fn stream_snapshot(&self, revision: u64) -> StreamSnapshot {
+        let sources = self
+            .sources
+            .values()
+            .filter(|entry| entry.source.is_some())
+            .map(|entry| StreamSource {
+                source_id: entry.info.id,
+                adapter_id: entry.info.adapter_id.clone(),
+                stream: Self::stream_capabilities(&self.registry, entry),
+                fields: entry.stream.fields.clone(),
+            })
+            .collect();
+        StreamSnapshot::from_sources(revision, sources)
+    }
+
+    pub(crate) fn edit_stream(
+        &self,
+        id: SourceId,
+        edit: StreamEdit,
+    ) -> Result<StreamOperation<()>, CoreError> {
+        let entry = self.sources.get(&id).ok_or_else(|| source_missing(id))?;
+        let source = entry.source.as_ref().ok_or_else(|| source_missing(id))?;
+        if !edit.allowed(&Self::stream_capabilities(&self.registry, entry).edit) {
+            return Err(CoreError::new(CoreErrorCode::StreamEditRefused));
+        }
+        Ok(source.edit_stream(edit))
+    }
+
+    pub(crate) fn sync_stream_polls(&mut self, subscribed: bool) {
+        for entry in self.sources.values_mut() {
+            if !subscribed || entry.info.state != SourceState::Connected {
+                entry.stream.stop_poll();
+                continue;
+            }
+            if entry.stream.poll.is_some()
+                || Self::stream_capabilities(&self.registry, entry)
+                    .read
+                    .is_empty()
+            {
+                continue;
+            }
+            let Some(source) = entry.source.as_ref() else {
+                continue;
+            };
+            let Some(interval) = source
+                .stream_poll_interval()
+                .filter(|period| !period.is_zero())
+            else {
+                continue;
+            };
+            let source = Arc::clone(source);
+            let poll = self.launches.fetch_add(1, Ordering::Relaxed) + 1;
+            let sink = SourceSink::new(
+                entry.info.id,
+                source.engine(),
+                entry.launch,
+                self.ingest_tx.clone(),
+            );
+            let task = tokio::spawn(async move {
+                loop {
+                    if let Ok(fields) = source.refresh_stream().await {
+                        sink.stream_polled(fields, poll);
+                    }
+                    tokio::time::sleep(interval).await;
+                }
+            });
+            entry.stream.poll = Some((poll, task));
+        }
+    }
+
     /// Stop every running source, for the core's shutdown.
     pub fn stop_all(&mut self) {
         for entry in self.sources.values_mut() {
@@ -647,6 +766,7 @@ impl SourceRunner {
             }
             entry.launch = 0;
             entry.switched_from = 0;
+            entry.stream = StreamRun::default();
         }
     }
 
@@ -692,7 +812,7 @@ impl SourceRunner {
                 entry.info.state = SourceState::Connected;
                 let info = entry.info.clone();
                 self.emit_state(&info);
-                None
+                Some(Delivery::StreamChanged)
             }
             SourceSignal::Lost(error) => {
                 let entry = self.sources.get_mut(&source_id)?;
@@ -700,9 +820,37 @@ impl SourceRunner {
                     return None;
                 }
                 entry.info.state = SourceState::Reconnecting { code: error.code };
+                entry.stream = StreamRun::default();
                 let info = entry.info.clone();
                 self.emit_state(&info);
-                None
+                Some(Delivery::StreamChanged)
+            }
+            SourceSignal::Stream { mut fields, poll } => {
+                let entry = self.sources.get_mut(&source_id)?;
+                if launch == 0
+                    || entry.info.state != SourceState::Connected
+                    || poll.is_some_and(|id| {
+                        entry.stream.poll.as_ref().map(|(poll, _)| *poll) != Some(id)
+                    })
+                {
+                    return None;
+                }
+                let read = Self::stream_capabilities(&self.registry, entry).read;
+                fields.retain_declared(&read);
+                if fields.live != entry.stream.fields.live {
+                    let event = match fields.live {
+                        Some(true) => Some(CoreEvent::StreamOnline { source_id }),
+                        Some(false) if entry.stream.fields.live == Some(true) => {
+                            Some(CoreEvent::StreamOffline { source_id })
+                        }
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        let _ = self.core_events.send(event);
+                    }
+                }
+                entry.stream.fields = fields;
+                Some(Delivery::StreamChanged)
             }
             SourceSignal::Connection {
                 connection,
@@ -717,7 +865,7 @@ impl SourceRunner {
             }
             SourceSignal::Failed(error) => {
                 self.fail_over(source_id, engine, error);
-                None
+                Some(Delivery::StreamChanged)
             }
         }
     }
@@ -738,6 +886,7 @@ impl SourceRunner {
         source.stop();
         entry.switched_from = entry.launch;
         entry.launch = 0;
+        entry.stream = StreamRun::default();
         let (adapter_id, mode, input) = (
             entry.info.adapter_id.clone(),
             entry.info.mode,

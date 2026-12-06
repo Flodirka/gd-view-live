@@ -28,6 +28,7 @@ pub fn validate_schemas(schema_dir: &Path) -> Result<SchemaReport, String> {
         .filter(|path| path.extension().map(|ext| ext == "json").unwrap_or(false))
         .collect();
     files.sort();
+    let mut schemas = Vec::new();
     for path in files {
         let name = path
             .file_name()
@@ -47,7 +48,18 @@ pub fn validate_schemas(schema_dir: &Path) -> Result<SchemaReport, String> {
                 .push(format!("{name}: $schema is not draft 2020-12 ({dialect})"));
             continue;
         }
-        let compiled = match jsonschema::validator_for(&schema) {
+        schemas.push((name, schema));
+    }
+    let mut options = jsonschema::options();
+    for (name, schema) in &schemas {
+        if let Some(id) = schema["$id"].as_str() {
+            let resource = jsonschema::Resource::from_contents(schema.clone())
+                .map_err(|error| format!("register {name}: {error}"))?;
+            options = options.with_resource(id, resource);
+        }
+    }
+    for (name, schema) in schemas {
+        let compiled = match options.build(&schema) {
             Ok(compiled) => compiled,
             Err(e) => {
                 report.errors.push(format!("{name}: compile failed: {e}"));

@@ -174,6 +174,7 @@ impl Adapter for Twitch {
                 website: false,
                 api: true,
             },
+            stream: None,
         }
     }
 

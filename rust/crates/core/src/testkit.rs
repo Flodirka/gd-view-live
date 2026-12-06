@@ -18,10 +18,15 @@ use crate::adapter::{
 use crate::credentials::{WebsiteSession, WebsiteSigninFlow};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::transport::page::{PageEvent, PageFuture, PageHost, PageId, PageSpec};
+use crate::{
+    SourceId, StreamCapabilities, StreamEdit, StreamEditField, StreamField, StreamFields,
+    StreamOperation,
+};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -41,6 +46,7 @@ pub struct TestAdapter {
     refused: Arc<Mutex<HashSet<Engine>>>,
     /// The Website session the site-protocol engine starts with.
     session: Arc<Mutex<Option<WebsiteSession>>>,
+    stream: Option<StreamProbe>,
 }
 
 impl Default for TestAdapter {
@@ -52,11 +58,41 @@ impl Default for TestAdapter {
             sends: Arc::new(Mutex::new(Vec::new())),
             refused: Arc::default(),
             session: Arc::new(Mutex::new(Some(WebsiteSession::default()))),
+            stream: None,
         }
     }
 }
 
 impl TestAdapter {
+    #[cfg(any(test, feature = "test-control"))]
+    pub(crate) fn with_stream(stream: StreamProbe) -> Self {
+        Self {
+            stream: Some(stream),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(any(test, feature = "test-control"))]
+    pub(crate) fn report_stream(
+        &self,
+        id: SourceId,
+        fields: StreamFields,
+    ) -> Result<(), CoreError> {
+        let sinks = self.sinks.lock().expect("sink lock poisoned");
+        let sink = sinks
+            .iter()
+            .rev()
+            .find(|sink| sink.source_id() == id)
+            .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
+        sink.stream_state(fields);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stream_sink(&self, start: usize) -> SourceSink {
+        self.sinks.lock().unwrap()[start].clone()
+    }
+
     /// Push a capture through the newest sink, as a platform would.
     pub fn capture(&self, payload: Value) -> Result<(), CoreError> {
         let sinks = self.sinks.lock().expect("sink lock poisoned");
@@ -176,7 +212,7 @@ fn start_test_source(
     sinks: &Arc<Mutex<Vec<SourceSink>>>,
     sends: &SendLog,
     sink: SourceSink,
-) -> Result<Box<dyn Source>, CoreError> {
+) -> SourceHandle {
     let id = sink.source_id();
     sink.connected();
     let (send_tx, mut send_rx) =
@@ -191,13 +227,7 @@ fn start_test_source(
         }
     });
     sinks.lock().expect("sink lock poisoned").push(sink);
-    Ok(Box::new(SourceHandle::new(
-        id,
-        "test".into(),
-        mode,
-        engine,
-        send_tx,
-    )))
+    SourceHandle::new(id, "test".into(), mode, engine, send_tx)
 }
 
 /// The test adapter's site-protocol module. It registers through
@@ -219,13 +249,13 @@ impl SiteProtocolModule for TestSiteProtocol {
         _session: WebsiteSession,
         sink: SourceSink,
     ) -> Result<Box<dyn Source>, CoreError> {
-        start_test_source(
+        Ok(Box::new(start_test_source(
             SourceMode::Website,
             Engine::SiteProtocol,
             &self.sinks,
             &self.sends,
             sink,
-        )
+        )))
     }
 }
 
@@ -282,6 +312,20 @@ impl Adapter for TestAdapter {
                 website: mode == SourceMode::Website,
                 api: mode == SourceMode::Api,
             },
+            stream: self
+                .stream
+                .as_ref()
+                .filter(|_| mode == SourceMode::Api)
+                .map(|_| StreamCapabilities {
+                    read: vec![
+                        StreamField::Live,
+                        StreamField::Title,
+                        StreamField::Category,
+                        StreamField::Viewers,
+                        StreamField::StartedAt,
+                    ],
+                    edit: vec![StreamEditField::Title],
+                }),
         }
     }
 
@@ -379,7 +423,96 @@ impl Adapter for TestAdapter {
                 .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
             return module.start(input, session, sink);
         }
-        start_test_source(mode, engine, &self.sinks, &self.sends, sink)
+        let source = start_test_source(mode, engine, &self.sinks, &self.sends, sink.clone());
+        if let Some(probe) = self.stream.as_ref().filter(|_| mode == SourceMode::Api) {
+            return Ok(Box::new(TestStreamSource {
+                source,
+                sink,
+                probe: probe.clone(),
+                polls: input == SourceInput::Username("polling".into()),
+            }));
+        }
+        Ok(Box::new(source))
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct StreamProbe {
+    pub authorized: Arc<AtomicBool>,
+    pub allow_write: Arc<AtomicBool>,
+    pub polls: Arc<AtomicUsize>,
+    pub writes: Arc<AtomicUsize>,
+}
+
+struct TestStreamSource {
+    source: SourceHandle,
+    sink: SourceSink,
+    probe: StreamProbe,
+    polls: bool,
+}
+
+impl Source for TestStreamSource {
+    fn id(&self) -> SourceId {
+        self.source.id()
+    }
+    fn adapter_id(&self) -> &str {
+        self.source.adapter_id()
+    }
+    fn mode(&self) -> SourceMode {
+        self.source.mode()
+    }
+    fn engine(&self) -> Engine {
+        self.source.engine()
+    }
+    fn send(&self, text: &str, flags: SendFlags) -> StreamOperation<()> {
+        self.source.send(text, flags)
+    }
+    fn stop(&self) {
+        self.source.stop();
+    }
+
+    fn stream_edit_fields(&self) -> Vec<StreamEditField> {
+        if self.probe.authorized.load(Ordering::Relaxed) {
+            vec![StreamEditField::Title]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn stream_poll_interval(&self) -> Option<Duration> {
+        self.polls.then_some(Duration::from_millis(40))
+    }
+
+    fn refresh_stream(&self) -> StreamOperation<StreamFields> {
+        let probe = self.probe.clone();
+        Box::pin(async move {
+            probe.polls.fetch_add(1, Ordering::Relaxed);
+            Ok(StreamFields {
+                live: Some(true),
+                viewers: Some(7),
+                ..StreamFields::default()
+            })
+        })
+    }
+
+    fn edit_stream(&self, edit: StreamEdit) -> StreamOperation<()> {
+        let probe = self.probe.clone();
+        let sink = self.sink.clone();
+        Box::pin(async move {
+            if !probe.authorized.load(Ordering::Relaxed)
+                || !probe.allow_write.load(Ordering::Relaxed)
+            {
+                return Err(CoreError::new(CoreErrorCode::StreamEditRefused));
+            }
+            probe.writes.fetch_add(1, Ordering::Relaxed);
+            sink.stream_state(StreamFields {
+                title: edit.title.map(|title| title.trim().to_owned()),
+                live: Some(true),
+                viewers: Some(7),
+                ..StreamFields::default()
+            });
+            Ok(())
+        })
     }
 }
 

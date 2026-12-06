@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gd-view-live/contract/schema/relay-stream.schema.json",
+  "title": "Rust relay stream subscription and snapshot",
+  "description": "A client in the stream room subscribes after joining. True sends the current snapshot before updates. False or disconnect ends the subscription.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stream_subscribe"],
+      "properties": {"stream_subscribe": {"type": "boolean"}}
+    },
+    {"$ref": "https://gd-view-live/contract/schema/core-handle.schema.json#/$defs/stream_snapshot_event"}
+  ],
+  "examples": [
+    {"stream_subscribe": true},
+    {"stream_subscribe": false},
+    {"event": "stream_snapshot", "snapshot": {"revision": 0, "sources": [], "viewers_total": 0, "partial": false}},
+    {"event": "stream_snapshot", "snapshot": {"revision": 2, "viewers_total": 0, "partial": false, "sources": [
+      {"source_id": 71, "adapter_id": "test", "stream": {"read": ["live", "title", "viewers"], "edit": ["title"]},
+       "fields": {"live": true, "title": "Example", "category": null, "viewers": 0, "started_at": null}}
+    ]}}
+  ]
+}

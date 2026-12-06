@@ -1,0 +1,20 @@
+{
+  "name": "stream-attach",
+  "covers": ["B1:stream-snapshot"],
+  "listeners": [
+    {"id": "stream", "join": "$room", "in": 4, "out": 3},
+    {"id": "chat", "join": "$room", "in": 4, "out": 3},
+    {"id": "other_room", "join": "$room2", "in": 4, "out": 3}
+  ],
+  "steps": [
+    {"send": {"listener": "other_room", "frame": {"stream_subscribe": true}}},
+    {"send": {"listener": "stream", "frame": {"stream_subscribe": true}}},
+    {"expect": {"listener": "stream", "frame": {"event": "stream_snapshot", "snapshot": {"viewers_total": 0, "partial": true}}}},
+    {"expect_none": {"listener": "chat", "frame": {"event": "stream_snapshot"}, "wait_ms": 100}},
+    {"expect_none": {"listener": "other_room", "frame": {"event": "stream_snapshot"}, "wait_ms": 100}},
+    {"send": {"listener": "stream", "frame": {"stream_subscribe": false}}},
+    {"send": {"listener": "stream", "frame": {"stream_subscribe": true}}},
+    {"expect": {"listener": "stream", "frame": {"event": "stream_snapshot", "snapshot": {"viewers_total": 0, "partial": true}}}}
+  ],
+  "timeout_ms": 2500
+}

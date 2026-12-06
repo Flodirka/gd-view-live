@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gd-view-live/contract/schema/relay-viewers.schema.json",
   "title": "Relay viewer count frames",
-  "description": "Viewer count events the hub publishes. The window reads both shapes: desktop/app.js:786 (aggregated viewer_updates) and desktop/app.js:787 (single viewer_update). The engine builds the aggregate at app/background.js:8351-8380 (publish at 8373-8380) and passes aggregate snapshots through app/background.js:8513-8517 and single events through app/background.js:8518-8520.",
+  "description": "Legacy Electron viewer count events. The Rust relay uses relay-stream.schema.json. The Electron window reads viewer_updates and viewer_update in desktop/app.js:786-787. The engine publishes or relays them in app/background.js:8351-8380 and 8513-8520.",
   "oneOf": [
     {
       "type": "object",

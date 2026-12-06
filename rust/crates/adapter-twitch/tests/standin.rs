@@ -130,6 +130,9 @@ impl Running {
                 SourceSignal::Connected
                 | SourceSignal::Lost(_)
                 | SourceSignal::Connection { .. } => {}
+                SourceSignal::Stream { .. } => {
+                    panic!("unexpected stream report from the chat binding")
+                }
                 SourceSignal::Failed(error) => panic!("source failed: {}", error.code.as_str()),
             }
         }

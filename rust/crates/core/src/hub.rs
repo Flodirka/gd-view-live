@@ -131,6 +131,19 @@ pub enum HubEvent {
 }
 
 impl HubHandle {
+    pub(crate) async fn stream_snapshot(&self) -> Result<crate::StreamSnapshot, CoreError> {
+        self.ask(|reply| HubCommand::StreamSnapshot { reply }).await
+    }
+
+    pub(crate) async fn stream_edit(
+        &self,
+        id: SourceId,
+        edit: crate::StreamEdit,
+    ) -> Result<(), CoreError> {
+        self.ask(|reply| HubCommand::StreamEdit { id, edit, reply })
+            .await
+    }
+
     /// Start one source of a registered adapter. The hub assigns its id.
     pub async fn start_source(
         &self,
@@ -347,6 +360,14 @@ enum HubCommand {
         id: SourceId,
         reply: oneshot::Sender<Result<SourceState, CoreError>>,
     },
+    StreamSnapshot {
+        reply: oneshot::Sender<Result<crate::StreamSnapshot, CoreError>>,
+    },
+    StreamEdit {
+        id: SourceId,
+        edit: crate::StreamEdit,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
     Send {
         id: SourceId,
         text: String,
@@ -542,9 +563,22 @@ struct HubRuntime {
     core_events: broadcast::Sender<CoreEvent>,
     /// Starts, stops and switches every source.
     runner: SourceRunner,
+    stream: crate::StreamSnapshot,
 }
 
 impl HubRuntime {
+    fn update_stream(&mut self, subscribed: bool) {
+        self.runner.sync_stream_polls(subscribed);
+        let mut snapshot = self.runner.stream_snapshot(self.stream.revision);
+        if snapshot != self.stream {
+            snapshot.revision += 1;
+            self.stream = snapshot.clone();
+            let event = CoreEvent::StreamSnapshot { snapshot };
+            self.relay.publish_stream(&event);
+            let _ = self.core_events.send(event);
+        }
+    }
+
     fn stop_source(&mut self, id: SourceId) {
         self.runner.stop(id);
         self.own_replies.forget(id.0);
@@ -558,6 +592,10 @@ impl HubRuntime {
 
     /// Process an incoming capture message through all hub steps.
     async fn process_capture(&mut self, mut payload: Value) -> Option<HubMessage> {
+        if crate::stream::reserved_frame(&payload) {
+            return None;
+        }
+
         // Step 1: a capture id is kept; a missing one takes the next counter
         // value (`app/background.js:6835-6838`).
         if payload.get("id").is_none() {
@@ -628,16 +666,6 @@ impl HubRuntime {
 
         // Step 5: Sanitize payload for relay (HTML-mode messages only)
         self.sanitize_payload(&mut payload);
-
-        // Step 5b: Transform viewer_update to viewer_updates with proper meta
-        if payload.get("event").and_then(Value::as_str) == Some("viewer_update") {
-            payload["event"] = json!("viewer_updates");
-            if let Some(meta_val) = payload.get("meta") {
-                if let Some(num) = meta_val.as_u64() {
-                    payload["meta"] = json!({ payload_type.clone(): num });
-                }
-            }
-        }
 
         // Step 6: Add hub fields
         // A platform's own host or bot flag stays, as in 0.2.7.
@@ -1129,6 +1157,7 @@ pub struct HubConfig {
     pub first_source_id: u64,
     /// The saved sources of the profile.
     pub sources: SourceStore,
+    pub stream_demand: tokio::sync::watch::Sender<usize>,
 }
 
 /// Start the hub and return its handle.
@@ -1141,6 +1170,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         stream_id,
         first_source_id,
         sources,
+        stream_demand,
     } = config;
     let (events, _) = broadcast::channel(256);
     let (ingest_tx, mut ingest_rx) = mpsc::unbounded_channel();
@@ -1171,7 +1201,10 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         events,
         runner,
         core_events,
+        stream: crate::StreamSnapshot::default(),
     };
+    let mut stream_demand_events = stream_demand.subscribe();
+    relay.configure_stream(runtime.stream_id.clone(), stream_demand);
 
     // Window frames for the hub: replies, bot posts and hub requests.
     let _ = relay.register_hub_handler(Arc::new(tokio::sync::Mutex::new(
@@ -1197,8 +1230,12 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             runtime.process_capture(payload).await;
                         }
                         Some(crate::runner::Delivery::Delete(data)) => runtime.forward_delete(data),
+                        Some(crate::runner::Delivery::StreamChanged) => runtime.update_stream(*stream_demand_events.borrow() > 0),
                         None => {}
                     }
+                }
+                Ok(()) = stream_demand_events.changed() => {
+                    runtime.runner.sync_stream_polls(*stream_demand_events.borrow_and_update() > 0);
                 }
                 Some(frame) = relay_frame_rx.recv() => {
                     let answer = runtime.handle_frame(&frame).await;
@@ -1211,28 +1248,37 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 Some(command) = command_rx.recv() => {
                     match command {
                         HubCommand::StartSource { adapter_id, mode, input, reply } => {
-                            let _ = reply.send(runtime.runner.start(&adapter_id, mode, input));
+                            let result = runtime.runner.start(&adapter_id, mode, input);
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            let _ = reply.send(result);
                         }
                         HubCommand::StopSource { id, reply } => {
                             runtime.stop_source(id);
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(Ok(()));
                         }
                         HubCommand::RestartSignedIn { adapter_id, mode, reply } => {
                             runtime.runner.restart_signed_in(&adapter_id, mode);
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(Ok(()));
                         }
                         HubCommand::RestartSource { id, reply } => {
-                            let _ = reply.send(runtime.runner.restart(id));
+                            let result = runtime.runner.restart(id);
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            let _ = reply.send(result);
                         }
                         HubCommand::AddSource { adapter_id, mode, input, reply } => {
                             let _ = reply.send(runtime.runner.add(&adapter_id, mode, input));
                         }
                         HubCommand::EditSource { id, mode, input, reply } => {
-                            let _ = reply.send(runtime.runner.edit(id, mode, input));
+                            let result = runtime.runner.edit(id, mode, input);
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            let _ = reply.send(result);
                         }
                         HubCommand::RemoveSource { id, reply } => {
                             let result = runtime.runner.remove(id);
                             runtime.own_replies.forget(id.0);
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }
                         HubCommand::ListSources { reply } => {
@@ -1240,6 +1286,15 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                         }
                         HubCommand::SourceState { id, reply } => {
                             let _ = reply.send(runtime.runner.state(id));
+                        }
+                        HubCommand::StreamSnapshot { reply } => {
+                            let _ = reply.send(Ok(runtime.stream.clone()));
+                        }
+                        HubCommand::StreamEdit { id, edit, reply } => {
+                            match runtime.runner.edit_stream(id, edit) {
+                                Ok(edit) => { tokio::spawn(async move { let _ = reply.send(edit.await); }); }
+                                Err(error) => { let _ = reply.send(Err(error)); }
+                            }
                         }
                         HubCommand::Send {
                             id,
@@ -1314,6 +1369,7 @@ mod tests {
                     split: self.split.clone(),
                 }),
                 signin: Default::default(),
+                stream: None,
             }
         }
         fn start(
@@ -1536,6 +1592,7 @@ mod tests {
             stream_id: "test-room".into(),
             first_source_id: 71,
             sources: SourceStore::open(&dir),
+            stream_demand: tokio::sync::watch::channel(0).0,
         })
         .await;
         let events = hub.subscribe();

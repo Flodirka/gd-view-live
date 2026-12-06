@@ -12,8 +12,9 @@ use crate::adapter::{AccountRole, SourceId, SourceInfo, SourceInput, SourceMode,
 use crate::error::{CoreError, CoreErrorCode};
 use crate::hub::SendResult;
 use crate::logging::LogEntry;
+use crate::stream::{StreamConsumer, StreamEdit, StreamSnapshot};
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 /// Status values carry data only. They hold no interface text.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -86,6 +87,15 @@ pub enum CoreEvent {
     },
     /// The set of running sources changed. A screen reloads `source_list`.
     SourcesChanged,
+    StreamSnapshot {
+        snapshot: StreamSnapshot,
+    },
+    StreamOnline {
+        source_id: SourceId,
+    },
+    StreamOffline {
+        source_id: SourceId,
+    },
     /// The hub published a message on the dock channel (out 4). The payload
     /// is the dock payload; `source_id` is `None` for a message the hub made
     /// itself (host or bot echo).
@@ -147,6 +157,14 @@ pub enum CoreCommand {
     SourceState {
         id: SourceId,
         reply: oneshot::Sender<Result<SourceState, CoreError>>,
+    },
+    StreamSnapshot {
+        reply: oneshot::Sender<Result<StreamSnapshot, CoreError>>,
+    },
+    StreamEdit {
+        id: SourceId,
+        edit: StreamEdit,
+        reply: oneshot::Sender<Result<(), CoreError>>,
     },
     /// Start one source of a registered adapter on the mode's preferred
     /// engine.
@@ -281,6 +299,8 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "source_start",
     "source_state",
     "source_stop",
+    "stream_edit",
+    "stream_snapshot",
 ];
 
 /// Every event name in the catalog, in the form a screen matches on. Sorted,
@@ -298,6 +318,9 @@ pub const EVENT_CATALOG: &[&str] = &[
     "source_connection",
     "source_state",
     "sources_changed",
+    "stream_offline",
+    "stream_online",
+    "stream_snapshot",
     "test_control_ready",
 ];
 
@@ -306,6 +329,19 @@ pub const EVENT_CATALOG: &[&str] = &[
 pub struct CoreHandle {
     commands: mpsc::UnboundedSender<CoreCommand>,
     events: broadcast::Sender<CoreEvent>,
+    pub(crate) stream_demand: watch::Sender<usize>,
+}
+
+/// A stream consumer and its event cursor. Dropping this releases polling demand.
+pub struct StreamSubscription {
+    events: broadcast::Receiver<CoreEvent>,
+    _consumer: StreamConsumer,
+}
+
+impl StreamSubscription {
+    pub async fn recv(&mut self) -> Result<CoreEvent, broadcast::error::RecvError> {
+        self.events.recv().await
+    }
 }
 
 impl CoreHandle {
@@ -314,12 +350,39 @@ impl CoreHandle {
         events: broadcast::Sender<CoreEvent>,
     ) -> (Self, mpsc::UnboundedReceiver<CoreCommand>) {
         let (commands, receiver) = mpsc::unbounded_channel();
-        (Self { commands, events }, receiver)
+        let (stream_demand, _) = watch::channel(0);
+        (
+            Self {
+                commands,
+                events,
+                stream_demand,
+            },
+            receiver,
+        )
     }
 
     /// Subscribe to the event broadcast before issuing commands.
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
         self.events.subscribe()
+    }
+
+    /// Subscribe before reading `stream_snapshot`. Read again after `Lagged`
+    /// and discard queued snapshots at or below the revision last read.
+    pub fn subscribe_stream(&self) -> StreamSubscription {
+        StreamSubscription {
+            events: self.subscribe(),
+            _consumer: StreamConsumer::new(&self.stream_demand),
+        }
+    }
+
+    pub async fn stream_snapshot(&self) -> Result<StreamSnapshot, CoreError> {
+        self.request(|reply| CoreCommand::StreamSnapshot { reply })
+            .await
+    }
+
+    pub async fn stream_edit(&self, id: SourceId, edit: StreamEdit) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::StreamEdit { id, edit, reply })
+            .await
     }
 
     /// Emit an event. No receivers is not an error.
@@ -576,6 +639,8 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::SourceState { .. } => "source_state",
         CoreCommand::SourceStart { .. } => "source_start",
         CoreCommand::SourceStop { .. } => "source_stop",
+        CoreCommand::StreamEdit { .. } => "stream_edit",
+        CoreCommand::StreamSnapshot { .. } => "stream_snapshot",
         CoreCommand::SourceRestart { .. } => "source_restart",
         CoreCommand::SourceAdd { .. } => "source_add",
         CoreCommand::SourceEdit { .. } => "source_edit",
@@ -606,6 +671,9 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::SourceState { .. } => "source_state",
         CoreEvent::SourceConnection { .. } => "source_connection",
         CoreEvent::SourcesChanged => "sources_changed",
+        CoreEvent::StreamSnapshot { .. } => "stream_snapshot",
+        CoreEvent::StreamOnline { .. } => "stream_online",
+        CoreEvent::StreamOffline { .. } => "stream_offline",
         CoreEvent::Message { .. } => "message",
         CoreEvent::SigninChanged { .. } => "signin_changed",
         CoreEvent::SigninLink { .. } => "signin_link",
@@ -653,6 +721,17 @@ mod tests {
             },
             "source_stop" => CoreCommand::SourceStop {
                 id: SourceId(1),
+                reply: oneshot::channel().0,
+            },
+            "stream_edit" => CoreCommand::StreamEdit {
+                id: SourceId(1),
+                edit: StreamEdit {
+                    title: Some("Title".into()),
+                    category: None,
+                },
+                reply: oneshot::channel().0,
+            },
+            "stream_snapshot" => CoreCommand::StreamSnapshot {
                 reply: oneshot::channel().0,
             },
             "source_restart" => CoreCommand::SourceRestart {
@@ -778,6 +857,15 @@ mod tests {
                 available: false,
             },
             "sources_changed" => CoreEvent::SourcesChanged,
+            "stream_snapshot" => CoreEvent::StreamSnapshot {
+                snapshot: StreamSnapshot::default(),
+            },
+            "stream_online" => CoreEvent::StreamOnline {
+                source_id: SourceId(1),
+            },
+            "stream_offline" => CoreEvent::StreamOffline {
+                source_id: SourceId(1),
+            },
             "message" => CoreEvent::Message {
                 source_id: Some(1),
                 payload: serde_json::json!({ "chatmessage": "hello", "out": 4 }),
@@ -949,6 +1037,11 @@ mod tests {
                 .expect("oneOf list")
                 .iter()
                 .map(|entry| {
+                    let entry = entry["$ref"].as_str().map_or(entry, |reference| {
+                        schema
+                            .pointer(reference.trim_start_matches('#'))
+                            .expect("local reference")
+                    });
                     entry["properties"][field]["const"]
                         .as_str()
                         .expect("const name")

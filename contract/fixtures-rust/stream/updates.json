@@ -1,0 +1,29 @@
+{
+  "name": "stream-updates",
+  "covers": ["B1:stream-snapshot"],
+  "listeners": [
+    {"id": "stream", "join": "$room", "in": 4, "out": 3},
+    {"id": "chat", "join": "$room", "in": 4, "out": 4}
+  ],
+  "steps": [
+    {"platform": {"method": "stream_start", "params": {}}},
+    {"expect_response": {"frame": 72}},
+    {"send": {"listener": "stream", "frame": {"stream_subscribe": true}}},
+    {"expect_next": {"listener": "stream", "frame": {"event": "stream_snapshot", "snapshot": {"viewers_total": 0, "partial": true}}}},
+    {"platform": {"method": "stream_report", "params": {"source_id": 72, "fields": {"live": true, "viewers": 12}}}},
+    {"expect_next": {"listener": "stream", "frame": {"event": "stream_snapshot", "snapshot": {"viewers_total": 12, "partial": true}}}},
+    {"send": {"listener": "chat", "frame": {"event": "stream_snapshot", "snapshot": {"viewers_total": 999}}}},
+    {"send": {"listener": "chat", "frame": {"event": "viewer_updates", "meta": {"test": 999}}}},
+    {"send": {"listener": "chat", "frame": {"action": "requestViewerCount", "value": {"ttl": 2000}}}},
+    {"inject_capture": {"event": "viewer_update", "meta": 9, "type": "test"}},
+    {"expect_none": {"listener": "stream", "wait_ms": 100}},
+    {"expect_none": {"listener": "chat", "frame": {"event": "stream_snapshot"}, "wait_ms": 100}},
+    {"send": {"listener": "stream", "frame": {"stream_subscribe": false}}},
+    {"platform": {"method": "stream_report", "params": {"source_id": 72, "fields": {"live": false, "viewers": 12}}}},
+    {"expect_none": {"listener": "stream", "wait_ms": 100}},
+    {"send": {"listener": "stream", "frame": {"stream_subscribe": true}}},
+    {"expect_next": {"listener": "stream", "frame": {"event": "stream_snapshot", "snapshot": {"viewers_total": 0, "partial": true}}}},
+    {"platform": {"method": "stream_stop", "params": {"source_id": 72}}}
+  ],
+  "timeout_ms": 3000
+}

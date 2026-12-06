@@ -6,7 +6,7 @@
 //! test host that links adapters adds methods of its own through
 //! [`ControlExtension`].
 
-use crate::adapter::{Adapter, SourceInput, SourceMode};
+use crate::adapter::{Adapter, SourceId, SourceInput, SourceMode};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, CoreHandle};
 use crate::hub::HubHandle;
@@ -160,6 +160,28 @@ async fn dispatch(method: &str, params: &Value, ctx: &Context) -> Result<Value, 
             "needs_hub": false,
         })),
         "send_log" => Ok(Value::Array(ctx.adapter.take_sends().await)),
+        "stream_start" => {
+            let id = ctx
+                .handle
+                .source_start(
+                    ctx.adapter.id(),
+                    SourceMode::Api,
+                    SourceInput::Username("stream-fixture".into()),
+                )
+                .await?;
+            Ok(json!(id))
+        }
+        "stream_report" => {
+            let id = fixture_source_id(params)?;
+            let fields = serde_json::from_value(params["fields"].clone())
+                .map_err(|_| CoreError::new(CoreErrorCode::ProtocolError))?;
+            ctx.adapter.report_stream(id, fields)?;
+            Ok(Value::Null)
+        }
+        "stream_stop" => {
+            ctx.handle.source_stop(fixture_source_id(params)?).await?;
+            Ok(Value::Null)
+        }
         other => {
             let call = ctx
                 .extension
@@ -174,6 +196,13 @@ async fn dispatch(method: &str, params: &Value, ctx: &Context) -> Result<Value, 
             }
         }
     }
+}
+
+fn fixture_source_id(params: &Value) -> Result<SourceId, CoreError> {
+    params["source_id"]
+        .as_u64()
+        .map(SourceId)
+        .ok_or_else(|| CoreError::new(CoreErrorCode::ProtocolError))
 }
 
 #[cfg(test)]

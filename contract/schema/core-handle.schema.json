@@ -134,6 +134,36 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["command"],
+          "properties": {"command": {"const": "stream_snapshot"}},
+          "description": "Current stream state. Answer: stream_snapshot. Read on attach and after Lagged."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": {"const": "stream_edit"},
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "edit"],
+              "properties": {
+                "id": {"$ref": "#/$defs/source_id"},
+                "edit": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "minProperties": 1,
+                  "properties": {"title": {"type": "string"}, "category": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "description": "Edit authorized stream fields. Answer: unit, or source_missing, stream_edit_refused or an adapter error. Confirmed fields arrive through stream_snapshot."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": [
             "command",
             "args"
@@ -602,6 +632,25 @@
     },
     "event": {
       "oneOf": [
+        {"$ref": "#/$defs/stream_snapshot_event"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["event", "source_id"],
+          "properties": {
+            "event": {"const": "stream_online"},
+            "source_id": {"$ref": "#/$defs/source_id"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["event", "source_id"],
+          "properties": {
+            "event": {"const": "stream_offline"},
+            "source_id": {"$ref": "#/$defs/source_id"}
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,
@@ -885,6 +934,7 @@
         "adapter_missing",
         "source_missing",
         "send_not_declared",
+        "stream_edit_refused",
         "engine_not_declared",
         "connect_failed",
         "connection_lost",
@@ -1098,6 +1148,56 @@
         }
       }
     },
+    "stream_snapshot_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "snapshot"],
+      "properties": {
+        "event": {"const": "stream_snapshot"},
+        "snapshot": {"$ref": "#/$defs/stream_snapshot"}
+      }
+    },
+    "stream_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "sources", "viewers_total", "partial"],
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/stream_source"}},
+        "viewers_total": {"type": "integer", "minimum": 0},
+        "partial": {"type": "boolean"}
+      }
+    },
+    "stream_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "adapter_id", "stream", "fields"],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/source_id"},
+        "adapter_id": {"type": "string"},
+        "stream": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["read", "edit"],
+          "properties": {
+            "read": {"type": "array", "uniqueItems": true, "items": {"enum": ["live", "title", "category", "viewers", "started_at"]}},
+            "edit": {"type": "array", "uniqueItems": true, "items": {"enum": ["title", "category"]}}
+          }
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["live", "title", "category", "viewers", "started_at"],
+          "properties": {
+            "live": {"type": ["boolean", "null"]},
+            "title": {"type": ["string", "null"]},
+            "category": {"type": ["string", "null"]},
+            "viewers": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},
+            "started_at": {"type": ["string", "null"], "format": "date-time"}
+          }
+        }
+      }
+    },
     "capability": {
       "description": "A capability path (docs/CONTRACT.md, Names).",
       "enum": [
@@ -1108,7 +1208,8 @@
         "capture.events",
         "capture.user_id",
         "signin.website",
-        "signin.api"
+        "signin.api",
+        "stream"
       ]
     },
     "role": {

@@ -28,7 +28,8 @@
       }
     },
     {
-      "title": "Viewer count request",
+      "title": "Legacy Electron viewer count request",
+      "description": "Electron only. The Rust relay uses stream_subscribe in relay-stream.schema.json.",
       "type": "object",
       "required": ["action", "value"],
       "additionalProperties": true,
