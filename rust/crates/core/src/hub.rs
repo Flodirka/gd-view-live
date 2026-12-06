@@ -161,6 +161,15 @@ impl HubHandle {
             .await
     }
 
+    /// Restart the running sources of an adapter and mode after its sign-in
+    /// changed.
+    pub fn restart_signed_in(&self, adapter_id: &str, mode: SourceMode) -> Result<(), CoreError> {
+        self.command(HubCommand::RestartSignedIn {
+            adapter_id: adapter_id.to_string(),
+            mode,
+        })
+    }
+
     /// Save a new source without starting it.
     pub async fn add_source(
         &self,
@@ -276,6 +285,7 @@ impl HubHandle {
             .send(Ingest {
                 source_id,
                 engine: crate::adapter::Engine::Api,
+                launch: 0,
                 signal: crate::adapter::SourceSignal::Payload(payload),
             })
             .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))
@@ -297,6 +307,10 @@ enum HubCommand {
     },
     StopSource {
         id: SourceId,
+    },
+    RestartSignedIn {
+        adapter_id: String,
+        mode: SourceMode,
     },
     RestartSource {
         id: SourceId,
@@ -1186,6 +1200,9 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             let _ = reply.send(runtime.runner.start(&adapter_id, mode, input));
                         }
                         HubCommand::StopSource { id } => runtime.stop_source(id),
+                        HubCommand::RestartSignedIn { adapter_id, mode } => {
+                            runtime.runner.restart_signed_in(&adapter_id, mode);
+                        }
                         HubCommand::RestartSource { id, reply } => {
                             let _ = reply.send(runtime.runner.restart(id));
                         }

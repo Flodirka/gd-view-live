@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
@@ -245,6 +246,12 @@ impl SeenAcrossEngines {
 /// One known source: running, failed or saved and stopped.
 struct Entry {
     source: Option<Arc<dyn Source>>,
+    /// The start of the running source; 0 when none runs. Signals of any
+    /// other start are dropped.
+    launch: u64,
+    /// The start of the engine the source switched away from: its late
+    /// messages still count, and the duplicate check drops their copies.
+    switched_from: u64,
     info: SourceInfo,
     saved: bool,
     seen: SeenAcrossEngines,
@@ -266,6 +273,8 @@ pub struct SourceRunner {
     core_events: broadcast::Sender<CoreEvent>,
     store: SourceStore,
     next_id: u64,
+    /// The last start number given to a sink.
+    launches: AtomicU64,
     sources: HashMap<SourceId, Entry>,
 }
 
@@ -321,6 +330,7 @@ impl SourceRunner {
             core_events,
             store,
             next_id,
+            launches: AtomicU64::new(0),
             sources: HashMap::new(),
         };
         for saved in runner.store.list().to_vec() {
@@ -332,6 +342,8 @@ impl SourceRunner {
                     info,
                     saved: true,
                     seen: SeenAcrossEngines::default(),
+                    launch: 0,
+                    switched_from: 0,
                 },
             );
         }
@@ -398,7 +410,7 @@ impl SourceRunner {
     ) -> Result<SourceId, CoreError> {
         let adapter = self.adapter_for(adapter_id, mode)?;
         let id = SourceId(self.next_id);
-        let (source, info) = self.launch(id, adapter.as_ref(), mode, input, 0, None)?;
+        let (source, info, launch) = self.launch(id, adapter.as_ref(), mode, input, 0, None)?;
         self.next_id += 1;
         self.sources.insert(
             id,
@@ -407,6 +419,8 @@ impl SourceRunner {
                 info,
                 saved: false,
                 seen: SeenAcrossEngines::default(),
+                launch,
+                switched_from: 0,
             },
         );
         self.emit_list();
@@ -423,6 +437,8 @@ impl SourceRunner {
         if let Some(source) = entry.source.take() {
             source.stop();
         }
+        entry.launch = 0;
+        entry.switched_from = 0;
         let (adapter_id, mode, input) = (
             entry.info.adapter_id.clone(),
             entry.info.mode,
@@ -449,15 +465,34 @@ impl SourceRunner {
             .ok_or_else(|| source_missing(id))?;
         entry.seen = SeenAcrossEngines::default();
         match result {
-            Ok((source, info)) => {
+            Ok((source, info, launch)) => {
                 entry.source = Some(source);
                 entry.info = info;
+                entry.launch = launch;
                 Ok(())
             }
             Err(error) => {
                 entry.info.state = SourceState::Error { code: error.code };
                 Err(error)
             }
+        }
+    }
+
+    /// Restart every running source of an adapter and mode, after its
+    /// sign-in changed: a new start reads the vault again and drops what the
+    /// old one held (tokens, accounts). A failed restart reports itself.
+    pub fn restart_signed_in(&mut self, adapter_id: &str, mode: SourceMode) {
+        let ids: Vec<SourceId> = self
+            .running_ids()
+            .into_iter()
+            .filter(|id| {
+                self.sources.get(id).is_some_and(|entry| {
+                    entry.info.adapter_id == adapter_id && entry.info.mode == mode
+                })
+            })
+            .collect();
+        for id in ids {
+            let _ = self.restart(id);
         }
     }
 
@@ -470,6 +505,8 @@ impl SourceRunner {
         if let Some(source) = entry.source.take() {
             source.stop();
         }
+        entry.launch = 0;
+        entry.switched_from = 0;
         if entry.saved {
             entry.info.state = SourceState::Stopped;
             let info = entry.info.clone();
@@ -504,6 +541,8 @@ impl SourceRunner {
                 info,
                 saved: true,
                 seen: SeenAcrossEngines::default(),
+                launch: 0,
+                switched_from: 0,
             },
         );
         self.emit_list();
@@ -606,6 +645,8 @@ impl SourceRunner {
             if let Some(source) = entry.source.take() {
                 source.stop();
             }
+            entry.launch = 0;
+            entry.switched_from = 0;
         }
     }
 
@@ -616,8 +657,22 @@ impl SourceRunner {
         let Ingest {
             source_id,
             engine,
+            launch,
             signal,
         } = ingest;
+        // A start the runner stopped publishes nothing more, also when its
+        // source left the list. The engine a source switched away from
+        // still delivers its late messages. Launch 0 is a signal with no
+        // start (a test injection).
+        let entry = self.sources.get(&source_id);
+        let current = entry.is_some_and(|entry| {
+            entry.launch == launch
+                || (entry.switched_from == launch
+                    && matches!(signal, SourceSignal::Payload(_) | SourceSignal::Delete(_)))
+        });
+        if launch != 0 && !current {
+            return None;
+        }
         match signal {
             SourceSignal::Payload(payload) => match self.sources.get_mut(&source_id) {
                 Some(entry) => entry
@@ -635,6 +690,16 @@ impl SourceRunner {
                     return None;
                 }
                 entry.info.state = SourceState::Connected;
+                let info = entry.info.clone();
+                self.emit_state(&info);
+                None
+            }
+            SourceSignal::Lost(error) => {
+                let entry = self.sources.get_mut(&source_id)?;
+                if entry.source.is_none() || entry.info.engine != Some(engine) {
+                    return None;
+                }
+                entry.info.state = SourceState::Reconnecting { code: error.code };
                 let info = entry.info.clone();
                 self.emit_state(&info);
                 None
@@ -660,6 +725,8 @@ impl SourceRunner {
             return;
         };
         source.stop();
+        entry.switched_from = entry.launch;
+        entry.launch = 0;
         let (adapter_id, mode, input) = (
             entry.info.adapter_id.clone(),
             entry.info.mode,
@@ -686,9 +753,10 @@ impl SourceRunner {
         };
         entry.seen.switched();
         match result {
-            Ok((source, info)) => {
+            Ok((source, info, launch)) => {
                 entry.source = Some(source);
                 entry.info = info;
+                entry.launch = launch;
             }
             Err(error) => {
                 entry.info.state = SourceState::Error { code: error.code };
@@ -708,7 +776,7 @@ impl SourceRunner {
         input: SourceInput,
         first: usize,
         mut cause: Option<(Engine, CoreError)>,
-    ) -> Result<(Arc<dyn Source>, SourceInfo), CoreError> {
+    ) -> Result<(Arc<dyn Source>, SourceInfo, u64), CoreError> {
         let mut info = SourceInfo {
             id,
             adapter_id: adapter.id().to_string(),
@@ -741,9 +809,10 @@ impl SourceRunner {
             };
             info.engine = Some(engine);
             self.emit_state(&info);
-            let sink = SourceSink::new(id, engine, self.ingest_tx.clone());
+            let launch = self.launches.fetch_add(1, Ordering::Relaxed) + 1;
+            let sink = SourceSink::new(id, engine, launch, self.ingest_tx.clone());
             match adapter.start(mode, engine, input.clone(), sink) {
-                Ok(source) => return Ok((Arc::from(source), info)),
+                Ok(source) => return Ok((Arc::from(source), info, launch)),
                 Err(error) => cause = Some((engine, error)),
             }
         }
@@ -1118,6 +1187,53 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stopped or restarted start publishes nothing more; the new start
+    /// does.
+    #[tokio::test]
+    async fn a_stopped_start_publishes_nothing() {
+        let mut bench = bench("runner-stale");
+        let id = bench
+            .runner
+            .start("test", SourceMode::Api, SourceInput::Username("a".into()))
+            .unwrap();
+        bench.runner.restart(id).unwrap();
+        bench.adapter.capture_from_start(0, chat("old")).unwrap();
+        bench.adapter.capture_from_start(1, chat("new")).unwrap();
+        assert_eq!(bench.drain(), vec!["new"]);
+        bench.runner.stop(id);
+        bench
+            .adapter
+            .capture_from_start(1, chat("after stop"))
+            .unwrap();
+        assert!(bench.drain().is_empty());
+    }
+
+    /// A lost connection shows as reconnecting with its code; the next
+    /// `connected` ends it.
+    #[tokio::test]
+    async fn a_lost_connection_reconnects_and_recovers() {
+        let mut bench = bench("runner-lost");
+        let id = bench
+            .runner
+            .start("test", SourceMode::Api, SourceInput::Username("a".into()))
+            .unwrap();
+        bench.drain();
+        bench.states();
+        bench
+            .adapter
+            .lose(Engine::Api, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        bench.drain();
+        let lost = SourceState::Reconnecting {
+            code: CoreErrorCode::ConnectionLost,
+        };
+        assert_eq!(bench.runner.state(id).unwrap(), lost);
+        bench.adapter.reconnect(Engine::Api).unwrap();
+        bench.drain();
+        assert_eq!(bench.runner.state(id).unwrap(), SourceState::Connected);
+        assert_eq!(bench.states(), vec![lost, SourceState::Connected]);
     }
 
     /// A repeated message on one engine is not the copy of a switch.

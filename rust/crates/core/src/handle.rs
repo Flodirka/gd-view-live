@@ -818,6 +818,9 @@ mod tests {
                 code: CoreErrorCode::ConnectionLost,
                 lost: vec![crate::adapter::Capability::CaptureUserId],
             },
+            SourceState::Reconnecting {
+                code: CoreErrorCode::ConnectionLost,
+            },
             SourceState::Error {
                 code: CoreErrorCode::AdapterMissing,
             },
@@ -832,6 +835,7 @@ mod tests {
             match state {
                 SourceState::Connecting
                 | SourceState::Connected
+                | SourceState::Reconnecting { .. }
                 | SourceState::Switched { .. }
                 | SourceState::Error { .. }
                 | SourceState::Stopped => {}

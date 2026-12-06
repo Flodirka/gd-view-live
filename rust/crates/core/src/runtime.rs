@@ -529,6 +529,7 @@ async fn run(
                     role,
                 );
                 let events = events.clone();
+                let signed_hub = hub.clone();
                 tokio::spawn(async move {
                     let result = tokio::select! {
                         result = work => result,
@@ -536,6 +537,10 @@ async fn run(
                     };
                     match &result {
                         Ok(()) => {
+                            // Running sources take the new credential.
+                            if let Some(hub) = &signed_hub {
+                                let _ = hub.restart_signed_in(&adapter_id, mode);
+                            }
                             let _ = events.send(CoreEvent::SigninChanged {
                                 adapter_id,
                                 mode,
@@ -588,6 +593,10 @@ async fn run(
             } => {
                 let result = kit.credentials.sign_out(&adapter_id, mode, role);
                 if let Ok(true) = result {
+                    // Running sources drop the removed credential.
+                    if let Some(hub) = &hub {
+                        let _ = hub.restart_signed_in(&adapter_id, mode);
+                    }
                     let _ = events.send(CoreEvent::SigninChanged {
                         adapter_id,
                         mode,
@@ -754,6 +763,58 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("no {state:?} for source {}", id.0));
+    }
+
+    /// A sign-out restarts the running sources of that adapter and mode, so
+    /// none keeps the removed credential; other modes keep running.
+    #[tokio::test]
+    async fn a_signout_restarts_the_sources_of_its_adapter_and_mode() {
+        let dir = settings::temp_profile("runtime-signout-restart");
+        let _ = std::fs::remove_dir_all(&dir);
+        let token = crate::credentials::ApiToken {
+            access_token: "token-a".into(),
+            ..Default::default()
+        };
+        crate::credentials::Credentials::open(&dir)
+            .set_api_token("test", AccountRole::Main, &token)
+            .unwrap();
+        let config = CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        };
+        let adapter = Arc::new(TestAdapter::default());
+        let handle = start_with_adapters(config, vec![adapter.clone()]).unwrap();
+        let mut events = handle.subscribe();
+        let api = handle
+            .source_start("test", SourceMode::Api, SourceInput::Username("a".into()))
+            .await
+            .unwrap();
+        wait_for_state(&mut events, api, &SourceState::Connected).await;
+        let website = handle
+            .source_start(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("b".into()),
+            )
+            .await
+            .unwrap();
+        wait_for_state(&mut events, website, &SourceState::Connected).await;
+        // Starts so far: the API source and the Website source.
+        assert!(adapter.capture_from_start(2, json!({})).is_err());
+
+        handle
+            .signout("test", SourceMode::Api, AccountRole::Main)
+            .await
+            .unwrap();
+        wait_for_state(&mut events, api, &SourceState::Connected).await;
+        // One new start, for the API source only.
+        assert!(adapter.capture_from_start(2, json!({})).is_ok());
+        assert!(adapter.capture_from_start(3, json!({})).is_err());
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Saved sources survive a core restart, start on the preferred engine,

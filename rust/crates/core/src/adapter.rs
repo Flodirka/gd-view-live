@@ -12,9 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// Type alias for the send channel to reduce type complexity.
 type SendChannel =
@@ -308,6 +307,11 @@ pub enum SourceState {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lost: Vec<Capability>,
     },
+    /// The engine lost its connection and reconnects; `code` says why. The
+    /// next `connected` ends it.
+    Reconnecting {
+        code: CoreErrorCode,
+    },
     /// The source stopped because no engine of the mode is available.
     Error {
         code: CoreErrorCode,
@@ -340,16 +344,21 @@ pub enum SourceSignal {
     Delete(Value),
     /// The engine reached the chat.
     Connected,
+    /// The engine lost its connection and reconnects by itself.
+    Lost(CoreError),
     /// The engine cannot go on. The source runner moves the source to the
     /// next engine of its mode or stops it with this code.
     Failed(CoreError),
 }
 
-/// One signal with the source and the engine that sent it.
+/// One signal with the source, the engine and the launch that sent it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ingest {
     pub source_id: SourceId,
     pub engine: Engine,
+    /// The start of the source that made the sink. The runner drops a signal
+    /// of a start it stopped, so an old instance never publishes.
+    pub launch: u64,
     pub signal: SourceSignal,
 }
 
@@ -359,6 +368,7 @@ pub struct Ingest {
 pub struct SourceSink {
     source_id: SourceId,
     engine: Engine,
+    launch: u64,
     ingest_tx: mpsc::UnboundedSender<Ingest>,
 }
 
@@ -366,11 +376,13 @@ impl SourceSink {
     pub fn new(
         source_id: SourceId,
         engine: Engine,
+        launch: u64,
         ingest_tx: mpsc::UnboundedSender<Ingest>,
     ) -> Self {
         Self {
             source_id,
             engine,
+            launch,
             ingest_tx,
         }
     }
@@ -392,6 +404,12 @@ impl SourceSink {
         self.signal(SourceSignal::Connected);
     }
 
+    /// Report that the engine lost its connection and reconnects; a later
+    /// `connected` reports the recovery.
+    pub fn lost(&self, error: CoreError) {
+        self.signal(SourceSignal::Lost(error));
+    }
+
     /// Report that the engine cannot go on, with a reason code.
     pub fn failed(&self, error: CoreError) {
         self.signal(SourceSignal::Failed(error));
@@ -409,6 +427,7 @@ impl SourceSink {
         let _ = self.ingest_tx.send(Ingest {
             source_id: self.source_id,
             engine: self.engine,
+            launch: self.launch,
             signal,
         });
     }
@@ -426,6 +445,7 @@ pub trait Source: Send + Sync {
         text: &str,
         flags: SendFlags,
     ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>>;
+    /// End the source: its connections, retries and sends.
     fn stop(&self);
     /// The account this source posts with, once its sign-in names it. The hub
     /// uses it to tell the copy of an own reply from a viewer who typed the
@@ -483,7 +503,8 @@ impl PostingAccount {
 /// A concrete source handle that wraps a running capture.
 #[derive(Debug, Clone)]
 pub struct SourceHandle {
-    running: Arc<AtomicBool>,
+    /// True once the core stopped the source.
+    stopped: Arc<watch::Sender<bool>>,
     source_id: SourceId,
     adapter_id: String,
     mode: SourceMode,
@@ -502,7 +523,7 @@ impl SourceHandle {
         send_tx: SendChannel,
     ) -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(true)),
+            stopped: Arc::new(watch::Sender::new(false)),
             source_id,
             adapter_id,
             mode,
@@ -530,6 +551,15 @@ impl SourceHandle {
 
     pub fn mode(&self) -> SourceMode {
         self.mode
+    }
+
+    /// Ends when the core stops the source. The source's tasks wait on it
+    /// beside their work and end with it.
+    pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut stopped = self.stopped.subscribe();
+        async move {
+            let _ = stopped.wait_for(|stopped| *stopped).await;
+        }
     }
 }
 
@@ -569,7 +599,7 @@ impl Source for SourceHandle {
     }
 
     fn stop(&self) {
-        self.running.store(false, Ordering::SeqCst);
+        self.stopped.send_replace(true);
     }
 
     fn posting_account(&self) -> Option<PostingAccount> {
@@ -734,7 +764,7 @@ mod tests {
     async fn site_protocol_engine_starts_through_the_module() {
         let adapter = TestAdapter::default();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let sink = SourceSink::new(SourceId(71), Engine::SiteProtocol, tx);
+        let sink = SourceSink::new(SourceId(71), Engine::SiteProtocol, 1, tx);
         let source = adapter
             .start(
                 SourceMode::Website,
@@ -752,7 +782,7 @@ mod tests {
     async fn an_engine_the_mode_does_not_offer_is_refused_with_a_code() {
         let adapter = TestAdapter::default();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let sink = SourceSink::new(SourceId(71), Engine::Page, tx);
+        let sink = SourceSink::new(SourceId(71), Engine::Page, 1, tx);
         let error = adapter
             .start(
                 SourceMode::Api,
@@ -764,6 +794,25 @@ mod tests {
             .expect("an engine the mode does not offer is refused");
         assert_eq!(error.code, CoreErrorCode::EngineNotDeclared);
         assert_eq!(error.data["engine"], serde_json::json!("page"));
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_wait_of_every_clone() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let handle =
+            SourceHandle::new(SourceId(1), "test".into(), SourceMode::Api, Engine::Api, tx);
+        let waiting = tokio::spawn(handle.clone().stopped());
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        handle.stop();
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("stop ends the wait")
+            .unwrap();
+        // A wait that starts after the stop ends at once.
+        tokio::time::timeout(std::time::Duration::from_secs(1), handle.stopped())
+            .await
+            .expect("an earlier stop counts");
     }
 
     #[test]

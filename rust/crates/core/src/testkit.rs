@@ -84,6 +84,27 @@ impl TestAdapter {
         self.with_sink(engine, |sink| sink.push(payload))
     }
 
+    /// Push a capture through the sink of one start, oldest first: a
+    /// stopped start that still delivers.
+    pub fn capture_from_start(&self, start: usize, payload: Value) -> Result<(), CoreError> {
+        let sinks = self.sinks.lock().expect("sink lock poisoned");
+        let sink = sinks
+            .get(start)
+            .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
+        sink.push(payload);
+        Ok(())
+    }
+
+    /// Make the engine report a lost connection that it reconnects by itself.
+    pub fn lose(&self, engine: Engine, code: CoreErrorCode) -> Result<(), CoreError> {
+        self.with_sink(engine, |sink| sink.lost(CoreError::new(code)))
+    }
+
+    /// Make the newest sink of the engine report that it reached the chat.
+    pub fn reconnect(&self, engine: Engine) -> Result<(), CoreError> {
+        self.with_sink(engine, |sink| sink.connected())
+    }
+
     /// Make the running engine report a failure with a code, as a lost
     /// connection does.
     pub fn fail(&self, engine: Engine, code: CoreErrorCode) -> Result<(), CoreError> {

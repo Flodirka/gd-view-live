@@ -223,6 +223,36 @@ impl Credentials {
         write(&self.vault, &api_namespace(adapter_id, role), token)
     }
 
+    /// Name the account of a stored API token, only while the stored token
+    /// is still `access_token`: a check that ends after a sign-out or a new
+    /// sign-in writes nothing. True when written.
+    pub fn name_api_account(
+        &self,
+        adapter_id: &str,
+        role: AccountRole,
+        access_token: &str,
+        account: &AccountName,
+    ) -> Result<bool, CoreError> {
+        let mut current = false;
+        let result = self
+            .vault
+            .update(&api_namespace(adapter_id, role), |stored| {
+                let mut token: ApiToken = stored
+                    .and_then(|stored| serde_json::from_value(stored).ok())
+                    .filter(|token: &ApiToken| token.access_token == access_token)
+                    .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+                current = true;
+                token.account = Some(account.clone());
+                serde_json::to_value(&token)
+                    .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
+            });
+        match result {
+            Ok(()) => Ok(true),
+            Err(_) if !current => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn website_session(&self, adapter_id: &str) -> Result<Option<WebsiteSession>, CoreError> {
         read(&self.vault, &namespace(adapter_id, SourceMode::Website))
     }
@@ -443,6 +473,47 @@ mod tests {
             }),
             ..ApiToken::default()
         }
+    }
+
+    /// The account name lands only on the token that was checked: never on a
+    /// token signed out meanwhile, nor on one a new sign-in replaced.
+    #[test]
+    fn an_account_name_lands_only_on_the_checked_token() {
+        let dir = crate::settings::temp_profile("credentials-name-account");
+        let _ = std::fs::remove_dir_all(&dir);
+        let credentials = Credentials::open(&dir);
+        let name = AccountName {
+            id: "id-a".into(),
+            name: "a".into(),
+        };
+        let main = AccountRole::Main;
+        let token = ApiToken {
+            access_token: "token-a".into(),
+            ..ApiToken::default()
+        };
+        credentials.set_api_token("test", main, &token).unwrap();
+        assert!(credentials
+            .name_api_account("test", main, "token-a", &name)
+            .unwrap());
+        let stored = credentials.api_token("test", main).unwrap().unwrap();
+        assert_eq!(stored.account, Some(name.clone()));
+
+        credentials.sign_out("test", SourceMode::Api, main).unwrap();
+        assert!(!credentials
+            .name_api_account("test", main, "token-a", &name)
+            .unwrap());
+        assert_eq!(credentials.api_token("test", main).unwrap(), None);
+
+        let other = ApiToken {
+            access_token: "token-b".into(),
+            ..ApiToken::default()
+        };
+        credentials.set_api_token("test", main, &other).unwrap();
+        assert!(!credentials
+            .name_api_account("test", main, "token-a", &name)
+            .unwrap());
+        assert_eq!(credentials.api_token("test", main).unwrap(), Some(other));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two roles of one adapter are stored and read apart; signing out the
