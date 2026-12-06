@@ -623,6 +623,8 @@ mod tests {
             "out property <string> font-sans: \"Inter\";",
             "out property <string> font-family-mono-label: \"JetBrains Mono\";",
             "out property <length> font-size-body: 15px;",
+            "out property <int> font-weight-tab-label: 550;",
+            "out property <int> font-weight-label-strong: 600;",
             "out property <length> line-height-body: 24px;",
             "out property <length> letter-spacing-eyebrow: 1.68px;",
             "out property <duration> duration-fast: 120ms;",
@@ -728,6 +730,12 @@ mod tests {
         }
         if value_starts(code, text, "font-family").contains(&'"') {
             return Err(format!("{name}: raw font family; use Tokens"));
+        }
+        if value_starts(code, text, "font-weight")
+            .iter()
+            .any(char::is_ascii_digit)
+        {
+            return Err(format!("{name}: raw font weight; use Tokens"));
         }
         if has_hex_color(code) {
             return Err(format!("{name}: raw hex color; use Tokens"));
@@ -1205,6 +1213,16 @@ mod tests {
             "screen.slint",
             "export component S inherits Text { font-family: \"Segoe Fluent Icons\"; }",
             "raw font family",
+        );
+    }
+
+    #[test]
+    fn guard_rejects_a_raw_font_weight() {
+        probe_rejects(
+            "weight",
+            "screen.slint",
+            "export component S inherits Text { font-weight: 550; }",
+            "raw font weight",
         );
     }
 

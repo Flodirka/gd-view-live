@@ -120,7 +120,8 @@ export component Tab {
         Text {
             text: root.text;
             color: root.selected ? Tokens.text-body : Tokens.text-muted;
-            font-weight: 550;
+            font-size: Tokens.font-size-tab-label;
+            font-weight: Tokens.font-weight-tab-label;
             vertical-alignment: center;
         }
     }
@@ -167,7 +168,8 @@ export component EmptyState {
         Text {
             text: root.title;
             color: Tokens.text-body;
-            font-weight: 600;
+            font-size: Tokens.font-size-label-strong;
+            font-weight: Tokens.font-weight-label-strong;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
