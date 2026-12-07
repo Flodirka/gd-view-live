@@ -80,6 +80,22 @@ fn workspace_root() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("../.."))
 }
 
+/// Cargo's build folder for the workspace, as the user's Cargo config sets it.
+fn target_dir(root: &Path) -> Result<PathBuf, String> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| fail("cargo metadata", e))?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| fail("cargo metadata", e))?;
+    metadata["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| "cargo metadata gave no target_directory".into())
+}
+
 /// Locate the test-control binary. An explicit `--core` or `GDV_CORE_EXE`
 /// wins; otherwise the runner always builds the current source with the
 /// `test-control` feature, so a plain debug build cannot be reused.
@@ -97,11 +113,11 @@ pub fn locate_core(explicit: Option<&Path>) -> Result<PathBuf, String> {
         }
     }
     let root = workspace_root();
-    let binary = if cfg!(windows) {
-        root.join("target/debug/gdv-core.exe")
+    let binary = target_dir(&root)?.join(if cfg!(windows) {
+        "debug/gdv-core.exe"
     } else {
-        root.join("target/debug/gdv-core")
-    };
+        "debug/gdv-core"
+    });
     println_now("building gdv-core with test-control feature...");
     let status = Command::new("cargo")
         .args(["build", "-p", "gdv-core", "--features", "test-control"])
