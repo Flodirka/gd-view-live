@@ -1,12 +1,18 @@
 #!/usr/bin/env node
-// PreToolUse hook for Claude Code and Codex: keep one Cargo build cache,
-// rust/target in the main checkout. Denies shell commands that send Cargo
-// output to any other folder. Prints a deny decision as JSON; otherwise silent.
+// PreToolUse hook for Claude Code and Codex: every Cargo build on this PC uses
+// one build cache, the `build.target-dir` of the user's ~/.cargo/config.toml, and
+// that cache stays under a size cap. Denies shell commands that send Cargo output
+// to another folder; empties the cache before a build when it is over the cap
+// and no other build is running.
+// Prints a deny decision as JSON; otherwise silent.
 'use strict';
 
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+const CAP_BYTES = 5 * 1024 ** 3;
 
 const VALUE = String.raw`("[^"]*"|'[^']*'|[^\s;&|)]+)`;
 const SETTERS = [
@@ -15,20 +21,51 @@ const SETTERS = [
 ];
 const BUILD = /\bcargo(?:\.exe)?\b[^\n;&|]*?\s(build|b|test|t|run|r|check|c|bench|clippy|doc|d|rustc|fix)(?=\s|$)/;
 
-function git(cwd, args) {
-  try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return null;
-  }
-}
-
 function normalize(p, cwd) {
   if (process.platform === 'win32') p = p.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:');
   if (p === '~' || p.startsWith('~/')) p = path.join(os.homedir(), p.slice(1));
   let full = path.resolve(cwd, p).replace(/[\\/]+$/, '');
   if (process.platform === 'win32') full = full.toLowerCase();
   return full;
+}
+
+function sharedDir() {
+  const home = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
+  let text;
+  try { text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch { return null; }
+  const m = text.match(/^\s*target-dir\s*=\s*["']([^"']+)["']/m);
+  return m ? m[1] : null;
+}
+
+function sizeOf(dir) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    let entries;
+    try { entries = fs.readdirSync(stack.pop(), { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      const full = path.join(e.parentPath || e.path, e.name);
+      if (e.isDirectory()) stack.push(full);
+      else if (e.isFile()) { try { total += fs.statSync(full).size; } catch { /* gone */ } }
+      if (total > CAP_BYTES) return total;
+    }
+  }
+  return total;
+}
+
+// Another task's build may hold files in the cache; deleting it then leaves a
+// half-deleted cache and breaks that build.
+function buildRunning() {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8' });
+      return /^"(cargo|rustc)\.exe"/im.test(out);
+    }
+    execFileSync('pgrep', ['-x', 'cargo|rustc'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function deny(reason) {
@@ -53,28 +90,27 @@ process.stdin.on('end', () => {
   if (!BUILD.test(command)) return;
 
   const cwd = input.cwd || process.cwd();
-  const commonDir = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (!commonDir) return;
-  const shared = normalize(path.join(path.dirname(commonDir), 'rust', 'target'), cwd);
-  const rule = `One Cargo build cache: ${path.join(path.dirname(commonDir), 'rust', 'target')}. `
-    + 'A private target dir rebuilds every dependency and costs 7-11 GB each time (AGENTS.md). '
-    + 'To build another commit, use a worktree and set CARGO_TARGET_DIR to that path.';
+  const dir = sharedDir();
+  if (!dir) {
+    deny('Blocked: no shared Rust build cache. Set [build] target-dir in ~/.cargo/config.toml (AGENTS.md).');
+  }
+  const shared = normalize(dir, cwd);
+  const rule = `One Rust build cache for the PC: ${dir} (~/.cargo/config.toml), at most 5 GB (AGENTS.md). `
+    + 'Do not set --target-dir or CARGO_TARGET_DIR to another folder.';
 
-  let sharedSet = false;
   for (const re of SETTERS) {
     for (const m of command.matchAll(re)) {
       const value = m[1].replace(/^["']|["']$/g, '');
       if (/[$%]/.test(value) || normalize(value, cwd) !== shared) {
         deny(`Blocked: Cargo target dir "${value}". ${rule}`);
       }
-      sharedSet = true;
     }
   }
+  if (process.env.CARGO_TARGET_DIR && normalize(process.env.CARGO_TARGET_DIR, cwd) !== shared) {
+    deny(`Blocked: CARGO_TARGET_DIR is "${process.env.CARGO_TARGET_DIR}". ${rule}`);
+  }
 
-  const gitDir = git(cwd, ['rev-parse', '--path-format=absolute', '--git-dir']);
-  const inWorktree = gitDir && normalize(gitDir, cwd) !== normalize(commonDir, cwd);
-  const envShared = process.env.CARGO_TARGET_DIR && normalize(process.env.CARGO_TARGET_DIR, cwd) === shared;
-  if (inWorktree && BUILD.test(command) && !sharedSet && !envShared) {
-    deny(`Blocked: a Cargo build in a worktree creates a second build cache. ${rule}`);
+  if (sizeOf(shared) > CAP_BYTES && !buildRunning()) {
+    fs.rmSync(shared, { recursive: true, force: true });
   }
 });

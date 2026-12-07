@@ -1,11 +1,11 @@
 param(
-    [string]$Exe = (Join-Path $PSScriptRoot '../rust/target/release/examples/twitch-load.exe'),
+    [string]$Exe = (Join-Path (cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $PSScriptRoot '../rust/Cargo.toml') | ConvertFrom-Json).target_directory 'release/examples/twitch-load.exe'),
     [int]$Seconds = 600
 )
 
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
-$Output = Join-Path $PSScriptRoot ('../rust/target/twitch-load-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$Output = Join-Path ([IO.Path]::GetTempPath()) ('gdv-twitch-load-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $Output | Out-Null
 $Profile = Join-Path $Output 'profile'
 $Stdout = Join-Path $Output 'stdout.log'

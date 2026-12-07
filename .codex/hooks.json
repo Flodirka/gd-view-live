@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "node -e \"require(require('child_process').execSync('git rev-parse --show-toplevel',{encoding:'utf8'}).trim()+'/tools/agent-hooks/cargo-target-guard.js')\"",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       }

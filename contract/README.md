@@ -12,6 +12,10 @@ cargo build --workspace
 cd ..
 ```
 
+The commands below use Cargo's default build folders (`rust/target`,
+`rust/crates/fixture-host/target`). If `build.target-dir` is set in your Cargo
+config, the executables are in that folder instead.
+
 Validate all schemas and their root `examples` entries:
 
 ```sh
