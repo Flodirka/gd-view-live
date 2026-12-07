@@ -39,6 +39,8 @@ export component Button {
     in property <bool> icon-only;
     in property <length> radius-left: Tokens.radius-md;
     in property <length> radius-right: Tokens.radius-md;
+    // False when the button stands in a group that draws the border for it.
+    in property <bool> outlined: true;
     callback clicked;
 
     property <bool> hover: touch.has-hover && root.enabled;
@@ -64,7 +66,7 @@ export component Button {
         border-top-right-radius: root.radius-right;
         border-bottom-right-radius: root.radius-right;
         border-width: Tokens.line-hairline;
-        border-color: root.kind == ButtonKind.normal ? Tokens.line-control : root.clear;
+        border-color: root.kind == ButtonKind.normal && root.outlined ? Tokens.line-control : root.clear;
         background: root.kind == ButtonKind.primary
             ? (root.hover ? Tokens.accent.mix(Tokens.surface-base, 0.9) : Tokens.accent)
             : root.pressed-state ? Tokens.surface-hover

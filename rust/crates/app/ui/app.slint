@@ -116,28 +116,39 @@ export component AppWindow inherits Window {
                     alignment: center;
                     VerticalLayout {
                         alignment: center;
-                        HorizontalLayout {
-                            Button {
-                                text: Strings.start-session;
-                                icon: IconName.play;
-                                kind: ButtonKind.primary;
-                                enabled: root.session-ready;
-                                radius-right: 0;
-                                clicked => { root.session-clicked(); }
+                        // One border round both parts of the split button, drawn over
+                        // them, so the disabled part's opacity does not fade it
+                        // (owner decision 2026-12-07; 0.2.7 framed only the options part).
+                        Rectangle {
+                            HorizontalLayout {
+                                Button {
+                                    text: Strings.start-session;
+                                    icon: IconName.play;
+                                    kind: ButtonKind.primary;
+                                    enabled: root.session-ready;
+                                    radius-right: 0;
+                                    clicked => { root.session-clicked(); }
+                                }
+                                Rectangle {
+                                    width: Tokens.session-more-width;
+                                    height: Tokens.control-height;
+                                    clip: true;
+                                    Button {
+                                        x: -Tokens.line-hairline;
+                                        width: parent.width + Tokens.line-hairline;
+                                        icon: IconName.ellipsis;
+                                        icon-only: true;
+                                        outlined: false;
+                                        radius-left: 0;
+                                        text: Strings.session-options;
+                                        clicked => { root.session-options-clicked(); }
+                                    }
+                                }
                             }
                             Rectangle {
-                                width: Tokens.session-more-width;
-                                height: Tokens.control-height;
-                                clip: true;
-                                Button {
-                                    x: -Tokens.line-hairline;
-                                    width: parent.width + Tokens.line-hairline;
-                                    icon: IconName.ellipsis;
-                                    icon-only: true;
-                                    radius-left: 0;
-                                    text: Strings.session-options;
-                                    clicked => { root.session-options-clicked(); }
-                                }
+                                border-width: Tokens.line-hairline;
+                                border-color: Tokens.line-control;
+                                border-radius: Tokens.radius-md;
                             }
                         }
                     }
