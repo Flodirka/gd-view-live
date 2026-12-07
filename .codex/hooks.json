@@ -10,6 +10,16 @@
             "timeout": 120
           }
         ]
+      },
+      {
+        "matcher": "^(Bash|shell|shell_command|exec_command|local_shell|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"require(require('child_process').execSync('git rev-parse --show-toplevel',{encoding:'utf8'}).trim()+'/tools/agent-hooks/path-guard.js')\"",
+            "timeout": 30
+          }
+        ]
       }
     ]
   }

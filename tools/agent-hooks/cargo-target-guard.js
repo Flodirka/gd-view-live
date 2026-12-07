@@ -9,8 +9,8 @@
 
 const { execFileSync } = require('child_process');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { normalize, deny, onInput, shellCommand, sharedCargoDir } = require('./common');
 
 const CAP_BYTES = 5 * 1024 ** 3;
 
@@ -20,22 +20,6 @@ const SETTERS = [
   new RegExp(String.raw`CARGO_TARGET_DIR['"]?\s*[=,]\s*` + VALUE, 'g'),
 ];
 const BUILD = /\bcargo(?:\.exe)?\b[^\n;&|]*?\s(build|b|test|t|run|r|check|c|bench|clippy|doc|d|rustc|fix)(?=\s|$)/;
-
-function normalize(p, cwd) {
-  if (process.platform === 'win32') p = p.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:');
-  if (p === '~' || p.startsWith('~/')) p = path.join(os.homedir(), p.slice(1));
-  let full = path.resolve(cwd, p).replace(/[\\/]+$/, '');
-  if (process.platform === 'win32') full = full.toLowerCase();
-  return full;
-}
-
-function sharedDir() {
-  const home = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
-  let text;
-  try { text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch { return null; }
-  const m = text.match(/^\s*target-dir\s*=\s*["']([^"']+)["']/m);
-  return m ? m[1] : null;
-}
 
 function sizeOf(dir) {
   let total = 0;
@@ -68,29 +52,12 @@ function buildRunning() {
   }
 }
 
-function deny(reason) {
-  process.stdout.write(JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: reason,
-    },
-  }));
-  process.exit(0);
-}
-
-let raw = '';
-process.stdin.on('data', (chunk) => { raw += chunk; });
-process.stdin.on('end', () => {
-  let input;
-  try { input = JSON.parse(raw); } catch { return; }
-  const ti = input.tool_input || {};
-  const cmd = ti.command || ti.cmd || '';
-  const command = Array.isArray(cmd) ? cmd.join(' ') : String(cmd);
+onInput((input) => {
+  const command = shellCommand(input);
   if (!BUILD.test(command)) return;
 
   const cwd = input.cwd || process.cwd();
-  const dir = sharedDir();
+  const dir = sharedCargoDir();
   if (!dir) {
     deny('Blocked: no shared Rust build cache. Set [build] target-dir in ~/.cargo/config.toml (AGENTS.md).');
   }
@@ -111,6 +78,9 @@ process.stdin.on('end', () => {
   }
 
   if (sizeOf(shared) > CAP_BYTES && !buildRunning()) {
-    fs.rmSync(shared, { recursive: true, force: true });
+    // Keep the folder itself: it is a writable sandbox root for Codex.
+    for (const name of fs.readdirSync(shared)) {
+      fs.rmSync(path.join(shared, name), { recursive: true, force: true });
+    }
   }
 });

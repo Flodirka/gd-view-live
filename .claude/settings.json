@@ -10,6 +10,16 @@
             "timeout": 120
           }
         ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/tools/agent-hooks/path-guard.js\"",
+            "timeout": 30
+          }
+        ]
       }
     ]
   }

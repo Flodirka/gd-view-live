@@ -7,3 +7,4 @@ desktop/tiktok-signing/
 Thumbs.db
 .claude/*
 !.claude/settings.json
+/build/
