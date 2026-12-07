@@ -59,37 +59,49 @@ pub fn generate(source: &str) -> Result<String, String> {
 
 // Slint takes a dash pattern only as literals, and turns a length into path
 // units only by dividing by a literal. So the dashed outline of `.empty` is
-// generated here, with the `dash-length` size token as its pattern.
+// generated here, with the `dash-length` and `dash-gap` size tokens as its pattern.
 fn dashed_path(root: &Value) -> Result<String, String> {
-    let dash = array_at(root, "/size/tokens")?
-        .iter()
-        .find(|token| token.get("name").and_then(Value::as_str) == Some("dash-length"))
-        .and_then(|token| token.get("value"))
-        .and_then(Value::as_str)
-        .and_then(css_px)
-        .ok_or_else(|| "design/tokens.json: size token dash-length is missing".to_string())?;
-    let dash = fmt_px(dash);
-    Ok(DASHED_OUTLINE.replace("{dash}", &dash))
+    let size = |name: &str| {
+        array_at(root, "/size/tokens")?
+            .iter()
+            .find(|token| token.get("name").and_then(Value::as_str) == Some(name))
+            .and_then(|token| token.get("value"))
+            .and_then(Value::as_str)
+            .and_then(css_px)
+            .ok_or_else(|| format!("design/tokens.json: size token {name} is missing"))
+    };
+    Ok(DASHED_OUTLINE
+        .replace("{dash}", &fmt_px(size("dash-length")?))
+        .replace("{gap}", &fmt_px(size("dash-gap")?)))
 }
 
-// A rounded rectangle stroked on the inside half-pixel line, like a CSS border.
+// A rounded rectangle with a dashed line, as a browser draws a dashed CSS border:
+// the line takes whole physical pixels, at least one, and lies inside the edge.
+// The renderer multiplies the dash pattern by the scale factor, so it is exact at
+// 100 % (owner decision 2026-12-07). Slint fits the viewbox into the size minus the
+// stroke, shifted by half the stroke, so the path runs along the stroke's center
+// line from 0 to the size minus the stroke.
 const DASHED_OUTLINE: &str = r#"
 export component DashedOutline inherits Path {
     in property <length> radius;
-    property <float> w: self.width / 1px;
-    property <float> h: self.height / 1px;
-    property <float> r: self.radius / 1px - 0.5;
+    in property <length> line-width;
+    // The drawn line width; content inside the outline starts after it.
+    out property <length> line: max(1phx, floor(self.line-width / 1phx) * 1phx);
+    property <float> w: (self.width - self.line) / 1px;
+    property <float> h: (self.height - self.line) / 1px;
+    property <float> r: (self.radius - self.line / 2) / 1px;
+    stroke-width: self.line;
     viewbox-width: self.w;
     viewbox-height: self.h;
-    stroke-dash-array: [{dash}, {dash}];
-    commands: "M " + (0.5 + self.r) + " 0.5 H " + (self.w - 0.5 - self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5) + " " + (0.5 + self.r)
-        + " V " + (self.h - 0.5 - self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5 - self.r) + " " + (self.h - 0.5)
-        + " H " + (0.5 + self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 0.5 " + (self.h - 0.5 - self.r)
-        + " V " + (0.5 + self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (0.5 + self.r) + " 0.5 Z";
+    stroke-dash-array: [{dash}, {gap}];
+    commands: "M " + self.r + " 0 H " + (self.w - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + self.w + " " + self.r
+        + " V " + (self.h - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - self.r) + " " + self.h
+        + " H " + self.r
+        + " A " + self.r + " " + self.r + " 0 0 1 0 " + (self.h - self.r)
+        + " V " + self.r
+        + " A " + self.r + " " + self.r + " 0 0 1 " + self.r + " 0 Z";
 }
 "#;
 

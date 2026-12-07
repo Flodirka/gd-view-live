@@ -151,19 +151,20 @@ export component EmptyState {
     in property <string> title;
     in property <string> text;
 
-    DashedOutline {
+    outline := DashedOutline {
         width: root.width;
         height: root.height;
         radius: Tokens.radius-md;
         stroke: Tokens.line-soft;
-        stroke-width: Tokens.line-hairline;
+        line-width: Tokens.line-hairline;
     }
 
+    // As CSS: the padding starts inside the drawn border.
     VerticalLayout {
-        padding-top: Tokens.empty-padding-y;
-        padding-bottom: Tokens.empty-padding-y;
-        padding-left: Tokens.space-4;
-        padding-right: Tokens.space-4;
+        padding-top: Tokens.empty-padding-y + outline.line;
+        padding-bottom: Tokens.empty-padding-y + outline.line;
+        padding-left: Tokens.space-4 + outline.line;
+        padding-right: Tokens.space-4 + outline.line;
         spacing: Tokens.space-2;
         HorizontalLayout {
             alignment: center;
@@ -173,17 +174,26 @@ export component EmptyState {
                 size: Tokens.icon-empty-block;
             }
         }
+        // A line stands in its CSS line box: the glyphs centered in the style's line
+        // height, as half the leading goes above and half below. A wrapped text keeps
+        // the font's own spacing between its lines.
         Text {
             text: root.title;
             color: Tokens.text-body;
-            font-size: Tokens.font-size-label-strong;
+            font-size: round(Tokens.font-size-label-strong / 1phx) * 1phx;
             font-weight: Tokens.font-weight-label-strong;
+            min-height: Tokens.line-height-label-strong;
+            vertical-alignment: center;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
         Text {
             text: root.text;
             color: Tokens.text-muted;
+            font-size: Tokens.font-size-window-text;
+            font-weight: Tokens.font-weight-window-text;
+            min-height: Tokens.line-height-window-text;
+            vertical-alignment: center;
             horizontal-alignment: center;
             wrap: word-wrap;
         }

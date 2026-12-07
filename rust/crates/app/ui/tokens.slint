@@ -150,6 +150,7 @@ export global Tokens {
     out property <float> icon-stroke: 2;
     out property <length> empty-padding-y: 30px;
     out property <length> dash-length: 3px;
+    out property <length> dash-gap: 2px;
     out property <length> caption-button-width: 46px;
     out property <length> resize-edge: 5px;
 
@@ -225,6 +226,11 @@ export global Tokens {
     out property <length> line-height-label-strong: 19.5px;
     out property <int> font-weight-label-strong: 600;
     out property <bool> font-italic-label-strong: false;
+    out property <string> font-family-window-text: "Inter";
+    out property <length> font-size-window-text: 13px;
+    out property <length> line-height-window-text: 19.5px;
+    out property <int> font-weight-window-text: 400;
+    out property <bool> font-italic-window-text: false;
     out property <string> font-family-hand-headline: "Patrick Hand";
     out property <length> font-size-hand-headline: 46px;
     out property <length> line-height-hand-headline: 58.88px;
@@ -257,18 +263,22 @@ export global Tokens {
 
 export component DashedOutline inherits Path {
     in property <length> radius;
-    property <float> w: self.width / 1px;
-    property <float> h: self.height / 1px;
-    property <float> r: self.radius / 1px - 0.5;
+    in property <length> line-width;
+    // The drawn line width; content inside the outline starts after it.
+    out property <length> line: max(1phx, floor(self.line-width / 1phx) * 1phx);
+    property <float> w: (self.width - self.line) / 1px;
+    property <float> h: (self.height - self.line) / 1px;
+    property <float> r: (self.radius - self.line / 2) / 1px;
+    stroke-width: self.line;
     viewbox-width: self.w;
     viewbox-height: self.h;
-    stroke-dash-array: [3px, 3px];
-    commands: "M " + (0.5 + self.r) + " 0.5 H " + (self.w - 0.5 - self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5) + " " + (0.5 + self.r)
-        + " V " + (self.h - 0.5 - self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5 - self.r) + " " + (self.h - 0.5)
-        + " H " + (0.5 + self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 0.5 " + (self.h - 0.5 - self.r)
-        + " V " + (0.5 + self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (0.5 + self.r) + " 0.5 Z";
+    stroke-dash-array: [3px, 2px];
+    commands: "M " + self.r + " 0 H " + (self.w - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + self.w + " " + self.r
+        + " V " + (self.h - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - self.r) + " " + self.h
+        + " H " + self.r
+        + " A " + self.r + " " + self.r + " 0 0 1 0 " + (self.h - self.r)
+        + " V " + self.r
+        + " A " + self.r + " " + self.r + " 0 0 1 " + self.r + " 0 Z";
 }
