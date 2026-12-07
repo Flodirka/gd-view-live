@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/tools/agent-hooks/cargo-target-guard.js\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

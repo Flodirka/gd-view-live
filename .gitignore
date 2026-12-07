@@ -5,4 +5,5 @@ desktop/tiktok-signing/
 *.log
 .DS_Store
 Thumbs.db
-.claude/
+.claude/*
+!.claude/settings.json

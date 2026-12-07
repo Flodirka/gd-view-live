@@ -1,0 +1,4 @@
+# One build cache for every Cargo project in this repository (AGENTS.md).
+# Relative to the repository root.
+[build]
+target-dir = "rust/target"
