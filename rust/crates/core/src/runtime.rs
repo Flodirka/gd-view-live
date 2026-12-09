@@ -340,7 +340,9 @@ async fn run(
     // is given, so a caller that brings its own adapters keeps the registry.
     #[cfg(feature = "test-control")]
     let test_control = config.test_control_port.map(|port| {
-        let adapter = Arc::new(crate::testkit::TestAdapter::default());
+        let adapter = Arc::new(crate::testkit::TestAdapter::with_stream(
+            crate::testkit::StreamProbe::default(),
+        ));
         registry.register(adapter.clone());
         (port, adapter)
     });
@@ -358,6 +360,7 @@ async fn run(
                 stream_id: stream_id.clone(),
                 first_source_id: FIRST_SOURCE_ID,
                 sources: crate::runner::SourceStore::open(&profile),
+                stream_demand: handle.stream_demand.clone(),
             })
             .await,
         ),
@@ -483,6 +486,21 @@ async fn run(
                     Some(hub) => reply.send(hub.source_state(id).await),
                     None => reply.send(Err(no_hub())),
                 };
+            }
+            CoreCommand::StreamSnapshot { reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.stream_snapshot().await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            CoreCommand::StreamEdit { id, edit, reply } => {
+                if let Some(hub) = hub.clone() {
+                    tokio::spawn(async move {
+                        let _ = reply.send(hub.stream_edit(id, edit).await);
+                    });
+                } else {
+                    let _ = reply.send(Err(no_hub()));
+                }
             }
             CoreCommand::Send {
                 source_id,
@@ -700,6 +718,9 @@ async fn run(
 }
 
 #[cfg(test)]
+mod stream_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapter::{Engine, SourceInput, SourceMode, SourceState};
@@ -777,7 +798,7 @@ mod tests {
     }
 
     /// Wait until a `source_state` event reports `state` for `id`.
-    async fn wait_for_state(
+    pub(super) async fn wait_for_state(
         events: &mut broadcast::Receiver<CoreEvent>,
         id: crate::adapter::SourceId,
         state: &SourceState,

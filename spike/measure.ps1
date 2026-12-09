@@ -1,6 +1,7 @@
 # Measures any program the same way: start it, wait, then sum its whole process tree.
 # Working set = RAM in use now. Private = memory no other program shares (commit).
 # CPU = average over the last 10 seconds, in percent of one core.
+# Window = time from process start until Windows reports its main window; empty for a program with no window.
 # Usage: .\measure.ps1 -Exe <path> [-ArgList a,b] [-Seconds 30] [-Runs 3] [-ProfileVar NAME] [-EnvVars @{K='V'}]
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
@@ -33,6 +34,7 @@ function Get-CpuTicks($tree) {
 }
 
 function Get-Median([double[]]$values) {
+    if ($null -eq $values -or $values.Count -eq 0) { return $null }
     $sorted = $values | Sort-Object
     return $sorted[[math]::Floor($sorted.Count / 2)]
 }
@@ -49,8 +51,16 @@ for ($run = 1; $run -le $Runs; $run++) {
 
     if ($ArgList.Count -gt 0) { $proc = Start-Process -FilePath $Exe -ArgumentList $ArgList -PassThru }
     else { $proc = Start-Process -FilePath $Exe -PassThru }
+    $start = [Diagnostics.Stopwatch]::StartNew()
+    $windowMs = $null
+    while ($start.Elapsed.TotalSeconds -lt ($Seconds - 10)) {
+        $proc.Refresh()
+        if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $windowMs = [math]::Round(((Get-Date) - $proc.StartTime).TotalMilliseconds, 1); break }
+        Start-Sleep -Milliseconds 5
+    }
 
-    Start-Sleep -Seconds ($Seconds - 10)
+    $rest = ($Seconds - 10) - $start.Elapsed.TotalSeconds
+    if ($rest -gt 0) { Start-Sleep -Milliseconds ([int]($rest * 1000)) }
     $t1 = Get-CpuTicks (Get-Tree $proc.Id)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds 10
@@ -60,7 +70,8 @@ for ($run = 1; $run -le $Runs; $run++) {
 
     $results += [pscustomobject]@{
         run          = $run
-        processes    = $tree.Count
+        processes    = @($tree).Count
+        windowMs     = $windowMs
         names        = (($tree | Group-Object Name | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
         workingSetMiB = [math]::Round((($tree | Measure-Object WorkingSetSize -Sum).Sum) / 1MB, 1)
         privateMiB   = [math]::Round((($tree | Measure-Object PrivatePageCount -Sum).Sum) / 1MB, 1)
@@ -85,4 +96,5 @@ for ($run = 1; $run -le $Runs; $run++) {
     medianPrivateMiB    = Get-Median ($results | ForEach-Object privateMiB)
     medianCpuPercent    = Get-Median ($results | ForEach-Object cpuPercent)
     medianProcesses     = Get-Median ($results | ForEach-Object processes)
+    medianWindowMs      = Get-Median ($results | Where-Object { $null -ne $_.windowMs } | ForEach-Object windowMs)
 } | ConvertTo-Json -Depth 4

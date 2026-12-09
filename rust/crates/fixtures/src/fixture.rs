@@ -17,6 +17,7 @@ pub const ROOM2_PLACEHOLDER: &str = "$room2";
 #[derive(Debug)]
 pub struct Fixture {
     pub name: String,
+    pub target: Option<String>,
     pub covers: Vec<String>,
     pub settings: BTreeMap<String, Value>,
     pub listeners: Vec<ListenerSpec>,
@@ -127,6 +128,13 @@ pub fn parse(path: &std::path::Path) -> Result<Fixture, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let target = match obj.get("target") {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some(target @ ("electron" | "rust")) => Some(target.to_string()),
+            _ => return Err(format!("{name}: expected an electron or rust target")),
+        },
+    };
     let settings: BTreeMap<String, Value> = obj
         .get("settings")
         .and_then(Value::as_object)
@@ -190,6 +198,7 @@ pub fn parse(path: &std::path::Path) -> Result<Fixture, String> {
         .unwrap_or(2000);
     Ok(Fixture {
         name,
+        target,
         covers,
         settings,
         listeners,

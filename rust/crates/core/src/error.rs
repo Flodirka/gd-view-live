@@ -28,6 +28,8 @@ string_enum! {
         /// The source's adapter declares no `send` for the source's mode and
         /// engine.
         SendNotDeclared = "send_not_declared",
+        /// A stream edit is empty, unsupported or unauthorized for this source.
+        StreamEditRefused = "stream_edit_refused",
         /// The adapter does not offer the engine for the mode it was asked for
         /// (`docs/PLATFORMS.md`, Website transport, Engines).
         EngineNotDeclared = "engine_not_declared",

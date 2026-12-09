@@ -11,6 +11,7 @@
     }
   ],
   "name": "viewer-update",
+  "target": "electron",
   "steps": [
     {
       "inject_capture": {

@@ -133,6 +133,7 @@ pub fn declared_for_mode(capabilities: &Capabilities, capability: Capability) ->
         Capability::CaptureUserId => !capabilities.capture.user_id.is_empty(),
         Capability::SigninWebsite => capabilities.signin.website,
         Capability::SigninApi => capabilities.signin.api,
+        Capability::Stream => capabilities.stream.is_some(),
     }
 }
 
@@ -210,6 +211,7 @@ mod tests {
                             website: true,
                             api: false,
                         },
+                        stream: None,
                     },
                 );
                 m.insert(
@@ -224,6 +226,7 @@ mod tests {
                             website: false,
                             api: true,
                         },
+                        stream: None,
                     },
                 );
                 m
@@ -247,6 +250,7 @@ mod tests {
                             website: true,
                             api: false,
                         },
+                        stream: None,
                     },
                 );
                 m.insert(
@@ -261,6 +265,7 @@ mod tests {
                             website: false,
                             api: true,
                         },
+                        stream: None,
                     },
                 );
                 m
@@ -346,6 +351,7 @@ mod tests {
                 Capability::CaptureUserId => declared.capture.user_id = vec![SourceMode::Api],
                 Capability::SigninWebsite => declared.signin.website = true,
                 Capability::SigninApi => declared.signin.api = true,
+                Capability::Stream => declared.stream = Some(crate::StreamCapabilities::default()),
             }
             declared
         };

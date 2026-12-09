@@ -8,11 +8,15 @@
 //! never compares a platform name.
 
 use crate::error::{CoreError, CoreErrorCode};
+use crate::stream::{
+    StreamCapabilities, StreamEdit, StreamEditField, StreamFields, StreamOperation,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Type alias for the send channel to reduce type complexity.
@@ -133,6 +137,7 @@ string_enum! {
         CaptureUserId = "capture.user_id",
         SigninWebsite = "signin.website",
         SigninApi = "signin.api",
+        Stream = "stream",
     }
 }
 
@@ -143,6 +148,8 @@ pub struct Capabilities {
     /// `send` is `None` when the adapter cannot post in this mode and engine.
     pub send: Option<SendCapabilities>,
     pub signin: SigninCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamCapabilities>,
 }
 
 impl Capabilities {
@@ -346,6 +353,11 @@ pub enum SourceSignal {
     Connected,
     /// The engine lost its connection and reconnects by itself.
     Lost(CoreError),
+    /// Full stream state from a push, refresh or confirmed edit.
+    Stream {
+        fields: StreamFields,
+        poll: Option<u64>,
+    },
     /// An auxiliary connection changed availability independently of chat.
     Connection {
         connection: &'static str,
@@ -410,6 +422,17 @@ impl SourceSink {
         self.signal(SourceSignal::Connected);
     }
 
+    pub fn stream_state(&self, fields: StreamFields) {
+        self.signal(SourceSignal::Stream { fields, poll: None });
+    }
+
+    pub(crate) fn stream_polled(&self, fields: StreamFields, poll: u64) {
+        self.signal(SourceSignal::Stream {
+            fields,
+            poll: Some(poll),
+        });
+    }
+
     /// Report that the engine lost its connection and reconnects; a later
     /// `connected` reports the recovery.
     pub fn lost(&self, error: CoreError) {
@@ -466,6 +489,27 @@ pub trait Source: Send + Sync {
     /// same words.
     fn posting_account(&self) -> Option<PostingAccount> {
         None
+    }
+
+    /// Current write permissions. The core intersects these with the engine declaration.
+    fn stream_edit_fields(&self) -> Vec<StreamEditField> {
+        Vec::new()
+    }
+
+    /// Minimum interval between completed refreshes. `None` means push only.
+    fn stream_poll_interval(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Read current stream state. The adapter owns rate limits and retry constraints.
+    fn refresh_stream(&self) -> StreamOperation<StreamFields> {
+        Box::pin(async { Err(CoreError::new(CoreErrorCode::NotImplemented)) })
+    }
+
+    /// Recheck write permissions before the request. Report confirmed state through
+    /// `SourceSink::stream_state` before resolving success.
+    fn edit_stream(&self, _edit: StreamEdit) -> StreamOperation<()> {
+        Box::pin(async { Err(CoreError::new(CoreErrorCode::StreamEditRefused)) })
     }
 }
 

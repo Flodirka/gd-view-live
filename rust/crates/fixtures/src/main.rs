@@ -190,12 +190,18 @@ fn run_suite(args: &Args, recording: bool) -> i32 {
     let mut fixtures = Vec::new();
     for path in &files {
         match fixture::parse(path) {
-            Ok(fx) => fixtures.push(fx),
+            Ok(fx) if fx.target.is_none() || fx.target == args.target => fixtures.push(fx),
+            Ok(_) => {}
             Err(error) => {
                 eprintln!("{error}");
                 return 1;
             }
         }
+    }
+
+    if fixtures.is_empty() {
+        eprintln!("no applicable fixtures for the selected target");
+        return 1;
     }
 
     match args.target.as_deref() {

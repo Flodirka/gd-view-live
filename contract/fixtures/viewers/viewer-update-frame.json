@@ -16,6 +16,7 @@
     }
   ],
   "name": "viewer-update-frame",
+  "target": "electron",
   "steps": [
     {
       "send": {
