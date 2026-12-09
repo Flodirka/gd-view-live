@@ -14,7 +14,7 @@ use gdv_core::kit::PayloadTexts;
 use gdv_core::runtime::start_with_kit;
 use gdv_core::{
     CoreConfig, CoreErrorCode, CoreHandle, Ingest, Kit, SourceId, SourceSignal, SourceSink,
-    SourceState,
+    SourceState, StreamEdit, StreamEditField, StreamFields,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -963,5 +963,491 @@ async fn slow_helix_keeps_chat_in_order_and_on_time() {
     assert!(
         send_took < Duration::from_millis(600),
         "send took {send_took:?}"
+    );
+}
+
+// T183: the stream state.
+
+/// A live broadcast as Get Streams lists it.
+fn live_stream(started_at: &str, viewers: u64) -> Value {
+    json!({
+        "id": "s-1", "user_id": "1001", "user_login": "test_channel", "type": "live",
+        "title": "Listed title", "game_name": "Listed game",
+        "viewer_count": viewers, "started_at": started_at
+    })
+}
+
+/// An EventSub notification of `kind` for the test channel.
+fn stream_notification(id: &str, kind: &str, event: Value) -> String {
+    json!({
+        "metadata": { "message_id": id, "message_type": "notification", "subscription_type": kind },
+        "payload": { "subscription": { "type": kind, "version": "1" }, "event": event }
+    })
+    .to_string()
+}
+
+impl Core {
+    /// The next snapshot that `pass` accepts.
+    async fn snapshot_where(
+        subscription: &mut gdv_core::StreamSubscription,
+        pass: impl Fn(&gdv_core::StreamSnapshot) -> bool,
+    ) -> gdv_core::StreamSnapshot {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let Ok(CoreEvent::StreamSnapshot { snapshot }) = subscription.recv().await {
+                    if pass(&snapshot) {
+                        return snapshot;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("no such snapshot")
+    }
+
+    /// Wait for the online or offline event of `id`.
+    async fn wait_broadcast(&mut self, id: SourceId, online: bool) {
+        let events = &mut self.events;
+        tokio::time::timeout(WAIT, async {
+            loop {
+                match events.recv().await {
+                    Ok(CoreEvent::StreamOnline { source_id }) if online && source_id == id => {
+                        return
+                    }
+                    Ok(CoreEvent::StreamOffline { source_id }) if !online && source_id == id => {
+                        return
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no stream online={online}"));
+    }
+
+    /// The online (`true`) and offline (`false`) events of `id` within `wait`.
+    async fn broadcasts_within(&mut self, id: SourceId, wait: Duration) -> Vec<bool> {
+        let mut seen = Vec::new();
+        let until = tokio::time::Instant::now() + wait;
+        while let Ok(event) = tokio::time::timeout_at(until, self.events.recv()).await {
+            match event {
+                Ok(CoreEvent::StreamOnline { source_id }) if source_id == id => seen.push(true),
+                Ok(CoreEvent::StreamOffline { source_id }) if source_id == id => seen.push(false),
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    /// Run one poll now: the last consumer leaves, which stops the poll job,
+    /// and a new consumer starts a job that reads at once.
+    async fn poll_now(
+        &self,
+        standin: &Standin,
+        subscription: gdv_core::StreamSubscription,
+    ) -> gdv_core::StreamSubscription {
+        drop(subscription);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let reads = helix_reads(standin, "/helix/streams");
+        let subscription = self.handle.subscribe_stream();
+        tokio::time::timeout(WAIT, async {
+            while helix_reads(standin, "/helix/streams") == reads {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("no poll");
+        subscription
+    }
+}
+
+fn helix_reads(standin: &Standin, route: &str) -> usize {
+    standin
+        .requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.starts_with(route))
+        .count()
+}
+
+/// The channel owner's source: no read before a stream consumer subscribes;
+/// then live state, title, category, viewers and start time; an EventSub end
+/// clears the count while Get Streams still lists the broadcast; an edit
+/// returns the state Twitch confirms; an EventSub start goes live again.
+#[tokio::test]
+async fn the_owner_source_reads_and_edits_the_stream_state() {
+    logs();
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        stream: live_stream("2026-12-09T18:00:00Z", 0),
+        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game" }),
+        categories: json!([
+            { "id": "2", "name": "Just Chatting Extra" },
+            { "id": "3", "name": "Just Chatting" }
+        ]),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-stream-owner", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    standin.wait_for_subscription("stream.offline").await;
+
+    // No consumer, no stream read.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(helix_reads(&standin, "/helix/streams"), 0);
+    assert_eq!(helix_reads(&standin, "/helix/channels"), 0);
+
+    let mut subscription = core.handle.subscribe_stream();
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources.iter().any(|s| s.fields.live.is_some())
+    })
+    .await;
+    let source = &snapshot.sources[0];
+    assert_eq!(source.source_id, id);
+    assert_eq!(source.adapter_id, "twitch");
+    assert_eq!(
+        source.fields,
+        StreamFields {
+            live: Some(true),
+            title: Some("Channel title".into()),
+            category: Some("Old game".into()),
+            viewers: Some(0),
+            started_at: Some("2026-12-09T18:00:00Z".into()),
+        }
+    );
+    assert_eq!(
+        source.stream.edit,
+        vec![StreamEditField::Title, StreamEditField::Category]
+    );
+    assert_eq!((snapshot.viewers_total, snapshot.partial), (0, false));
+    core.wait_broadcast(id, true).await;
+    // One read per interval (30 s), not more.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(helix_reads(&standin, "/helix/streams"), 1);
+
+    // The end, while Get Streams still lists the broadcast.
+    standin
+        .events_say
+        .send(stream_notification(
+            "n-off",
+            "stream.offline",
+            json!({ "broadcaster_user_id": "1001", "broadcaster_user_login": "test_channel" }),
+        ))
+        .unwrap();
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.live == Some(false)
+    })
+    .await;
+    assert_eq!(snapshot.sources[0].fields.viewers, None);
+    assert_eq!(snapshot.sources[0].fields.started_at, None);
+    assert_eq!(
+        snapshot.sources[0].fields.title.as_deref(),
+        Some("Channel title")
+    );
+    core.wait_broadcast(id, false).await;
+
+    // The edit: blank-trimmed title, the exact category name over the first
+    // search result. The confirmed read still counts the listed broadcast
+    // as ended.
+    core.handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: Some("  New title ".into()),
+                category: Some("just chatting".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let patch = standin
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PATCH")
+        .expect("a channel edit");
+    assert_eq!(patch.path, "/helix/channels?broadcaster_id=1001");
+    assert_eq!(patch.body, json!({ "title": "New title", "game_id": "3" }));
+    assert_eq!(
+        patch.headers["authorization"],
+        format!("Bearer {MAIN_TOKEN}")
+    );
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.title.as_deref() == Some("New title")
+    })
+    .await;
+    assert_eq!(
+        snapshot.sources[0].fields.category.as_deref(),
+        Some("Just Chatting")
+    );
+    assert_eq!(snapshot.sources[0].fields.live, Some(false));
+
+    // A category Twitch does not know is refused with its name.
+    standin.edit_answers(|answers| answers.categories = json!([]));
+    let error = core
+        .handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: None,
+                category: Some("No such game".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::StreamEditRefused);
+    assert_eq!(error.data, json!({ "category_not_found": "No such game" }));
+
+    // A new broadcast that Get Streams does not list yet: live from the
+    // event, the count unknown until a read lists it.
+    standin.edit_answers(|answers| answers.stream = Value::Null);
+    standin
+        .events_say
+        .send(stream_notification(
+            "n-on",
+            "stream.online",
+            json!({ "broadcaster_user_id": "1001", "type": "live", "started_at": "2026-12-09T20:00:00Z" }),
+        ))
+        .unwrap();
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.live == Some(true)
+    })
+    .await;
+    assert_eq!(
+        snapshot.sources[0].fields.started_at.as_deref(),
+        Some("2026-12-09T20:00:00Z")
+    );
+    assert_eq!(snapshot.sources[0].fields.viewers, None);
+    assert!(snapshot.partial);
+    core.wait_broadcast(id, true).await;
+
+    // A poll while Get Streams still lists nothing keeps the pushed start.
+    let subscription = core.poll_now(&standin, subscription).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fields = core.handle.stream_snapshot().await.unwrap().sources[0]
+        .fields
+        .clone();
+    assert_eq!(fields.live, Some(true));
+    assert_eq!(fields.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
+    assert_eq!(fields.viewers, None);
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the poll changed the broadcast state"
+    );
+
+    // Get Streams lists the broadcast: the count appears, no second start.
+    standin.edit_answers(|answers| answers.stream = live_stream("2026-12-09T20:00:00Z", 7));
+    let mut subscription = core.poll_now(&standin, subscription).await;
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.viewers == Some(7)
+    })
+    .await;
+    assert_eq!(snapshot.sources[0].fields.live, Some(true));
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the listing changed the broadcast state"
+    );
+    assert_no_token_in_logs();
+}
+
+/// A quick restart: Get Streams still lists the ended broadcast when the
+/// new start arrives. The ended broadcast never ends the new hold, so the
+/// source stays live with the new start time until Get Streams lists the new
+/// broadcast, and the core fires no second end or start.
+#[tokio::test]
+async fn a_quick_restart_keeps_the_new_broadcast_live() {
+    logs();
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        stream: live_stream("2026-12-09T18:00:00Z", 5),
+        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game" }),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-stream-restart", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    standin.wait_for_subscription("stream.offline").await;
+    let mut subscription = core.handle.subscribe_stream();
+    Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.viewers == Some(5)
+    })
+    .await;
+    core.wait_broadcast(id, true).await;
+
+    // The end, while Get Streams lists broadcast A.
+    standin
+        .events_say
+        .send(stream_notification(
+            "n-off",
+            "stream.offline",
+            json!({ "broadcaster_user_id": "1001", "broadcaster_user_login": "test_channel" }),
+        ))
+        .unwrap();
+    core.wait_broadcast(id, false).await;
+
+    // The start of broadcast B, while Get Streams still lists A.
+    standin
+        .events_say
+        .send(stream_notification(
+            "n-on",
+            "stream.online",
+            json!({ "broadcaster_user_id": "1001", "type": "live", "started_at": "2026-12-09T20:00:00Z" }),
+        ))
+        .unwrap();
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.live == Some(true)
+    })
+    .await;
+    assert_eq!(
+        snapshot.sources[0].fields.started_at.as_deref(),
+        Some("2026-12-09T20:00:00Z")
+    );
+    assert_eq!(snapshot.sources[0].fields.viewers, None);
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        vec![true],
+        "one start for broadcast B"
+    );
+
+    // Get Streams drops A and does not list B yet.
+    standin.edit_answers(|answers| answers.stream = Value::Null);
+    let subscription = core.poll_now(&standin, subscription).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fields = core.handle.stream_snapshot().await.unwrap().sources[0]
+        .fields
+        .clone();
+    assert_eq!(fields.live, Some(true));
+    assert_eq!(fields.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
+    assert_eq!(fields.viewers, None);
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the gap poll changed the broadcast state"
+    );
+
+    // Get Streams lists B: the count appears, no second start.
+    standin.edit_answers(|answers| answers.stream = live_stream("2026-12-09T20:00:00Z", 7));
+    let mut subscription = core.poll_now(&standin, subscription).await;
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.viewers == Some(7)
+    })
+    .await;
+    assert_eq!(snapshot.sources[0].fields.live, Some(true));
+    assert_eq!(
+        snapshot.sources[0].fields.started_at.as_deref(),
+        Some("2026-12-09T20:00:00Z")
+    );
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the listing changed the broadcast state"
+    );
+    assert_no_token_in_logs();
+}
+
+/// A poll whose channel read started before an edit and answers after it
+/// with the old title never replaces the title Twitch confirmed.
+#[tokio::test]
+async fn a_poll_read_from_before_an_edit_keeps_the_confirmed_title() {
+    logs();
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game" }),
+        channel_delay: Duration::from_millis(800),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-stream-edit-race", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    let _subscription = core.handle.subscribe_stream();
+    // The poll's channel read holds "Channel title"; the edit's own read
+    // answers at once.
+    tokio::time::timeout(WAIT, async {
+        while helix_reads(&standin, "/helix/channels") == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no poll");
+    standin.edit_answers(|answers| answers.channel_delay = Duration::ZERO);
+    core.handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: Some("New title".into()),
+                category: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The held read answers with the old title.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let fields = core.handle.stream_snapshot().await.unwrap().sources[0]
+        .fields
+        .clone();
+    assert_eq!(fields.title.as_deref(), Some("New title"));
+    assert_eq!(fields.category.as_deref(), Some("Old game"));
+}
+
+/// The channel owner without the edit scope reads the state but edits
+/// nothing: the fields are read-only and an edit sends no request.
+#[tokio::test]
+async fn a_source_without_the_edit_scope_is_read_only() {
+    logs();
+    let mut tokens = main_account();
+    let scopes = tokens.get_mut(MAIN_TOKEN).unwrap()["scopes"]
+        .as_array_mut()
+        .unwrap();
+    scopes.retain(|scope| scope != "channel:manage:broadcast");
+    let standin = Standin::start(Answers {
+        tokens,
+        users: case_users("affiliate"),
+        stream: live_stream("2026-12-09T18:00:00Z", 5),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-stream-read-only", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    let mut subscription = core.handle.subscribe_stream();
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources.iter().any(|s| s.fields.viewers == Some(5))
+    })
+    .await;
+    assert!(snapshot.sources[0].stream.edit.is_empty());
+    assert_eq!(snapshot.viewers_total, 5);
+    let error = core
+        .handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: Some("New title".into()),
+                category: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::StreamEditRefused);
+    assert!(standin.requests().iter().all(|r| r.method != "PATCH"));
+}
+
+/// A guest source reads no stream state: its fields stay unavailable, the
+/// total is partial and no HTTP request goes out.
+#[tokio::test]
+async fn a_guest_source_reads_no_stream_state() {
+    logs();
+    let standin = Standin::start(Answers::default()).await;
+    let mut core = Core::start("twitch-stream-guest", &standin, None);
+    let _id = core.start_source().await;
+    let _subscription = core.handle.subscribe_stream();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let snapshot = core.handle.stream_snapshot().await.unwrap();
+    assert_eq!(snapshot.sources[0].fields, StreamFields::default());
+    assert!(snapshot.sources[0].stream.edit.is_empty());
+    assert!(snapshot.partial);
+    assert!(
+        standin.requests().is_empty(),
+        "a guest makes no HTTP request"
     );
 }

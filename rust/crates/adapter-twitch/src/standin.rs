@@ -50,6 +50,17 @@ pub struct Answers {
     pub validate_delay: Duration,
     /// Time each Helix users read takes.
     pub users_delay: Duration,
+    /// Time each Get Channel Information read takes. The answer holds the
+    /// channel as it was when the read arrived.
+    pub channel_delay: Duration,
+    /// The Get Streams entry; `Null` while the channel is offline.
+    pub stream: Value,
+    /// The Get Channel Information entry. A channel edit changes it.
+    pub channel: Value,
+    /// The Search Categories list.
+    pub categories: Value,
+    /// Status of a channel edit; a success applies the edit.
+    pub modify_status: u16,
 }
 
 impl Default for Answers {
@@ -61,6 +72,11 @@ impl Default for Answers {
             subscribe_status: 202,
             validate_delay: Duration::ZERO,
             users_delay: Duration::ZERO,
+            channel_delay: Duration::ZERO,
+            stream: Value::Null,
+            channel: json!({ "title": "", "game_id": "", "game_name": "" }),
+            categories: json!([]),
+            modify_status: 204,
         }
     }
 }
@@ -76,8 +92,11 @@ impl Standin {
             let answers = Arc::clone(&answers);
             tokio::spawn(async move {
                 while let Ok((socket, _)) = http.accept().await {
-                    let answers = answers.lock().unwrap().clone();
-                    tokio::spawn(serve_http(socket, answers, Arc::clone(&requests)));
+                    tokio::spawn(serve_http(
+                        socket,
+                        Arc::clone(&answers),
+                        Arc::clone(&requests),
+                    ));
                 }
             });
         }
@@ -122,6 +141,11 @@ impl Standin {
     /// Answer the next requests with other data.
     pub fn set_answers(&self, answers: Answers) {
         *self.answers.lock().unwrap() = answers;
+    }
+
+    /// Change the next answers in place.
+    pub fn edit_answers(&self, edit: impl FnOnce(&mut Answers)) {
+        edit(&mut self.answers.lock().unwrap());
     }
 
     /// Forget the requests seen so far.
@@ -170,7 +194,11 @@ impl Standin {
     }
 }
 
-async fn serve_http(mut socket: TcpStream, answers: Answers, log: Arc<Mutex<Vec<Request>>>) {
+async fn serve_http(
+    mut socket: TcpStream,
+    shared: Arc<Mutex<Answers>>,
+    log: Arc<Mutex<Vec<Request>>>,
+) {
     let mut data = Vec::new();
     let mut buffer = [0u8; 4096];
     let head_end = loop {
@@ -214,19 +242,30 @@ async fn serve_http(mut socket: TcpStream, answers: Answers, log: Arc<Mutex<Vec<
         headers,
         body,
     };
+    let answers = shared.lock().unwrap().clone();
     let delay = if request.path.starts_with("/validate") {
         answers.validate_delay
     } else if request.path.starts_with("/helix/users") {
         answers.users_delay
+    } else if request.method == "GET" && request.path.starts_with("/helix/channels") {
+        answers.channel_delay
     } else {
         Duration::ZERO
     };
     let (status, answer) = answer(&request, &answers);
+    if request.method == "PATCH" && (200..300).contains(&status) {
+        apply_edit(&mut shared.lock().unwrap(), &request.body);
+    }
     log.lock().unwrap().push(request);
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
-    let text = answer.to_string();
+    // A 204 answer has no body.
+    let text = if answer.is_null() {
+        String::new()
+    } else {
+        answer.to_string()
+    };
     let response = format!(
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
         text.len()
@@ -288,11 +327,35 @@ fn answer(request: &Request, answers: &Answers) -> (u16, Value) {
         ("GET", "/helix/chat/badges") => (200, json!({ "data": answers.badges["channel"] })),
         ("GET", "/helix/moderation/moderators") => (200, json!({ "data": [] })),
         ("POST", "/helix/eventsub/subscriptions") => (answers.subscribe_status, json!({})),
+        ("GET", "/helix/streams") => (
+            200,
+            json!({ "data": if answers.stream.is_null() { vec![] } else { vec![answers.stream.clone()] } }),
+        ),
+        ("GET", "/helix/channels") => (200, json!({ "data": [answers.channel] })),
+        ("GET", "/helix/search/categories") => (200, json!({ "data": answers.categories })),
+        ("PATCH", "/helix/channels") => (answers.modify_status, Value::Null),
         ("POST", "/helix/chat/messages") => (
             200,
             json!({ "data": [{ "message_id": "m-1", "is_sent": true }] }),
         ),
         _ => (404, json!({})),
+    }
+}
+
+/// A channel edit as Twitch applies it: the title, and the category the
+/// game id names in the search list.
+fn apply_edit(answers: &mut Answers, body: &Value) {
+    if let Some(title) = body["title"].as_str() {
+        answers.channel["title"] = json!(title);
+    }
+    if let Some(id) = body["game_id"].as_str() {
+        let name = answers.categories.as_array().and_then(|list| {
+            list.iter()
+                .find(|category| category["id"] == json!(id))
+                .map(|category| category["name"].clone())
+        });
+        answers.channel["game_id"] = json!(id);
+        answers.channel["game_name"] = name.unwrap_or(json!(""));
     }
 }
 

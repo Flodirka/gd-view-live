@@ -182,6 +182,70 @@ impl Helix {
         .unwrap_or(false)
     }
 
+    /// The first `data` entry of a read, `None` when the list is empty.
+    async fn first(&self, path: &str) -> Result<Option<Value>, CoreError> {
+        let data = self.get(path).await?;
+        Ok(data["data"]
+            .as_array()
+            .and_then(|list| list.first())
+            .cloned())
+    }
+
+    /// Get Streams: the channel's broadcast, `None` while it is offline.
+    pub async fn live_stream(&self, channel_id: &str) -> Result<Option<Value>, CoreError> {
+        self.first(&format!("/streams?user_id={channel_id}")).await
+    }
+
+    /// Get Channel Information: title and category, live or not.
+    pub async fn channel(&self, channel_id: &str) -> Result<Option<Value>, CoreError> {
+        self.first(&format!("/channels?broadcaster_id={channel_id}"))
+            .await
+    }
+
+    /// The category id for a name (`resolveGameId`, `twitch.js` 5471): a
+    /// number is an id already; else the exact name, case ignored, else the
+    /// first search result. `None` when the search finds nothing.
+    pub async fn category_id(&self, name: &str) -> Result<Option<String>, CoreError> {
+        if name.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(Some(name.to_string()));
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("query", name)
+            .finish();
+        let data = self.get(&format!("/search/categories?{query}")).await?;
+        let items = data["data"].as_array().cloned().unwrap_or_default();
+        let named = |item: &&Value| {
+            item["name"]
+                .as_str()
+                .is_some_and(|found| found.to_lowercase() == name.to_lowercase())
+        };
+        Ok(items
+            .iter()
+            .find(named)
+            .or(items.first())
+            .and_then(|item| item["id"].as_str())
+            .map(str::to_string))
+    }
+
+    /// Modify Channel Information (`updateChannelInformation`, `twitch.js`
+    /// 5574). 403 answers `stream_edit_refused`: only the channel owner may
+    /// edit.
+    pub async fn modify_channel(&self, channel_id: &str, body: &Value) -> Result<(), CoreError> {
+        let request = self.authorize(HttpRequest::json(
+            "PATCH",
+            &format!(
+                "{}/channels?broadcaster_id={channel_id}",
+                self.endpoints.helix
+            ),
+            body,
+        ));
+        let response = with_timeout(SEND_TIMEOUT, http::request(request)).await?;
+        if response.status == 403 {
+            return Err(CoreError::new(CoreErrorCode::StreamEditRefused));
+        }
+        response.success().map(|_| ())
+    }
+
     /// Create one EventSub subscription on a WebSocket session. The HTTP
     /// status of the answer.
     pub async fn subscribe(

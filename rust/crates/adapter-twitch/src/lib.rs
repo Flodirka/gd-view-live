@@ -1,7 +1,8 @@
 //! The Twitch adapter, API mode (`docs/PLATFORMS.md`): chat over Twitch IRC on
-//! WebSocket, events over EventSub, sending through Helix. The platform data
-//! (addresses, scopes, limits) is declared here; the core runs it through the
-//! kit. Nothing of the adapter runs until a source starts.
+//! WebSocket, events over EventSub, sending and the stream state through
+//! Helix. The platform data (addresses, scopes, limits) is declared here; the
+//! core runs it through the kit. Nothing of the adapter runs until a source
+//! starts.
 
 pub mod chat;
 pub mod chat_socket;
@@ -14,12 +15,14 @@ pub mod irc;
 pub mod source;
 #[cfg(feature = "standin")]
 pub mod standin;
+pub mod stream;
 
 use gdv_core::adapter::{
     engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,
     Loopback, OAuthGrant, SendCapabilities, SendSplit, SigninCapabilities, SigninData, Source,
     SourceInput, SourceMode, SourceSink, Support,
 };
+use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
 use helix::Endpoints;
 
@@ -174,7 +177,16 @@ impl Adapter for Twitch {
                 website: false,
                 api: true,
             },
-            stream: None,
+            stream: Some(StreamCapabilities {
+                read: vec![
+                    StreamField::Live,
+                    StreamField::Title,
+                    StreamField::Category,
+                    StreamField::Viewers,
+                    StreamField::StartedAt,
+                ],
+                edit: vec![StreamEditField::Title, StreamEditField::Category],
+            }),
         }
     }
 
