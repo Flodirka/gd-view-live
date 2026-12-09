@@ -17,13 +17,15 @@ use crate::directory::{badge_set, Directory};
 use crate::event_socket::EventSocket;
 use crate::helix::{self, Endpoints, Helix, Validated};
 use crate::irc::IrcMessage;
+use crate::stream::{StreamState, POLL_INTERVAL};
 use crate::{chat, eventsub, ADAPTER_ID};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use gdv_core::adapter::{
-    AccountRole, Engine, PostingAccount, SendFlags, Source, SourceHandle, SourceInput, SourceMode,
-    SourceSink,
+    AccountRole, Engine, PostingAccount, SendFlags, Source, SourceHandle, SourceId, SourceInput,
+    SourceMode, SourceSink,
 };
 use gdv_core::credentials::{AccountName, ApiToken};
+use gdv_core::stream::{StreamEdit, StreamEditField, StreamFields, StreamOperation};
 use gdv_core::{CoreError, CoreErrorCode, Kit};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -143,14 +145,81 @@ pub fn start(
         Engine::Api,
         send_tx,
     );
+    let stream = Arc::new(StreamState::default());
+    let source = TwitchSource {
+        handle: handle.clone(),
+        kit: kit.clone(),
+        sink: sink.clone(),
+        stream: Arc::clone(&stream),
+    };
     let run = Run {
         kit,
         endpoints,
         sink,
-        handle: handle.clone(),
+        handle,
+        stream,
     };
     tokio::spawn(run.main(input.value().to_string(), send_rx));
-    Box::new(handle)
+    Box::new(source)
+}
+
+/// The source the core holds: the handle for chat, the stream state for
+/// the stream reads and edits.
+struct TwitchSource {
+    handle: SourceHandle,
+    kit: Kit,
+    sink: SourceSink,
+    stream: Arc<StreamState>,
+}
+
+impl Source for TwitchSource {
+    fn id(&self) -> SourceId {
+        self.handle.id()
+    }
+    fn adapter_id(&self) -> &str {
+        self.handle.adapter_id()
+    }
+    fn mode(&self) -> SourceMode {
+        self.handle.mode()
+    }
+    fn engine(&self) -> Engine {
+        Source::engine(&self.handle)
+    }
+    fn send(&self, text: &str, flags: SendFlags) -> StreamOperation<()> {
+        self.handle.send(text, flags)
+    }
+    fn stop(&self) {
+        self.handle.stop();
+    }
+    fn posting_account(&self) -> Option<PostingAccount> {
+        self.handle.posting_account()
+    }
+
+    fn stream_edit_fields(&self) -> Vec<StreamEditField> {
+        self.stream.edit_fields()
+    }
+
+    /// A guest source reads no stream state.
+    fn stream_poll_interval(&self) -> Option<Duration> {
+        self.stream.readable().then_some(POLL_INTERVAL)
+    }
+
+    fn refresh_stream(&self) -> StreamOperation<StreamFields> {
+        let stream = Arc::clone(&self.stream);
+        Box::pin(async move { stream.refresh().await })
+    }
+
+    fn edit_stream(&self, edit: StreamEdit) -> StreamOperation<()> {
+        let (stream, kit, sink) = (
+            Arc::clone(&self.stream),
+            self.kit.clone(),
+            self.sink.clone(),
+        );
+        Box::pin(async move {
+            sink.stream_state(stream.edit(&kit, edit).await?);
+            Ok(())
+        })
+    }
 }
 
 type SendRequest = (String, SendFlags, oneshot::Sender<Result<(), CoreError>>);
@@ -160,6 +229,7 @@ struct Run {
     endpoints: Endpoints,
     sink: SourceSink,
     handle: SourceHandle,
+    stream: Arc<StreamState>,
 }
 
 /// The main account as the send reads it.
@@ -277,6 +347,8 @@ impl Run {
                 directory.badges = Some((badge_set(&global), badge_set(&own)));
             }
             broadcaster_type = user.broadcaster_type;
+            self.stream
+                .set_access(main.helix.clone(), user.id.clone(), &main.account);
             channel_id = Some(user.id);
         }
         let joined = Arc::new(AtomicBool::new(false));
@@ -312,6 +384,7 @@ impl Run {
             chat: Chat::default(),
             directory,
             active,
+            stream: Arc::clone(&self.stream),
         };
         let sender = Sender {
             kit: self.kit.clone(),
@@ -346,6 +419,7 @@ struct Mapping {
     chat: Chat,
     directory: Directory,
     active: Arc<Mutex<HashSet<String>>>,
+    stream: Arc<StreamState>,
 }
 
 fn now_ms() -> f64 {
@@ -417,6 +491,7 @@ impl Mapping {
                     .collect::<Vec<_>>()
             }
             Incoming::EventSub(payload) => {
+                self.stream_pushed(&payload, sink);
                 let settings = ChatSettings::read(&self.kit.settings);
                 let none = HashSet::new();
                 let ctx = Context {
@@ -435,6 +510,27 @@ impl Mapping {
                 Out::Delete(data) => sink.delete(data),
             }
         }
+    }
+
+    /// Report the stream state after an EventSub start or end, in a task of
+    /// its own, so the Helix reads never hold the mapping.
+    fn stream_pushed(&self, payload: &Value, sink: &SourceSink) {
+        let online = match payload
+            .pointer("/subscription/type")
+            .and_then(Value::as_str)
+        {
+            Some("stream.online") => true,
+            Some("stream.offline") => false,
+            _ => return,
+        };
+        let (stream, sink, event) = (
+            Arc::clone(&self.stream),
+            sink.clone(),
+            payload["event"].clone(),
+        );
+        tokio::spawn(async move {
+            sink.stream_state(stream.pushed(online, &event).await);
+        });
     }
 
     /// Ask Helix for the users the mapping reads and does not know yet,
