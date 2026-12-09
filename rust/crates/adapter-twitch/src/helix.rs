@@ -202,7 +202,7 @@ impl Helix {
             .await
     }
 
-    /// The category id for a name (`resolveGameId`, `twitch.js` 5470): a
+    /// The category id for a name (`resolveGameId`, `twitch.js` 5471): a
     /// number is an id already; else the exact name, case ignored, else the
     /// first search result. `None` when the search finds nothing.
     pub async fn category_id(&self, name: &str) -> Result<Option<String>, CoreError> {

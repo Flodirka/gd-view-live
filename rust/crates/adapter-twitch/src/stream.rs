@@ -186,7 +186,7 @@ impl StreamState {
     }
 
     /// Edit title and category as the channel owner, then read the state
-    /// Twitch confirms (`updateChannelInformation`, `twitch.js` 5525-5600):
+    /// Twitch confirms (`updateChannelInformation`, `twitch.js` 5530-5600):
     /// blank fields are not sent, a category name becomes its id.
     pub async fn edit(&self, kit: &Kit, edit: StreamEdit) -> Result<StreamFields, CoreError> {
         let refused = || CoreError::new(CoreErrorCode::StreamEditRefused);
