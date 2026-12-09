@@ -43,6 +43,10 @@ export component AppWindow inherits Window {
     default-font-family: Tokens.font-sans;
     default-font-size: Tokens.font-size-small;
 
+    // As a browser draws a border: whole physical pixels, at least one. The dock
+    // keeps this rule's height out of its layout, so content centers as in 0.2.7.
+    property <length> dock-rule: max(1phx, floor(Tokens.line-hairline / 1phx) * 1phx);
+
     // The software renderer takes only a literal window background; a themed
     // one goes on a child that fills the window.
     Rectangle {
@@ -66,7 +70,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: Tokens.space-4;
                 padding-right: 3 * Tokens.caption-button-width + Tokens.dock-gap;
-                padding-bottom: Tokens.line-hairline;
+                padding-bottom: root.dock-rule;
                 spacing: Tokens.dock-gap;
 
                 HorizontalLayout {
@@ -112,28 +116,39 @@ export component AppWindow inherits Window {
                     alignment: center;
                     VerticalLayout {
                         alignment: center;
-                        HorizontalLayout {
-                            Button {
-                                text: Strings.start-session;
-                                icon: IconName.play;
-                                kind: ButtonKind.primary;
-                                enabled: root.session-ready;
-                                radius-right: 0;
-                                clicked => { root.session-clicked(); }
+                        // One border round both parts of the split button, drawn over
+                        // them, so the disabled part's opacity does not fade it
+                        // (owner decision 2026-12-07; 0.2.7 framed only the options part).
+                        Rectangle {
+                            HorizontalLayout {
+                                Button {
+                                    text: Strings.start-session;
+                                    icon: IconName.play;
+                                    kind: ButtonKind.primary;
+                                    enabled: root.session-ready;
+                                    radius-right: 0;
+                                    clicked => { root.session-clicked(); }
+                                }
+                                Rectangle {
+                                    width: Tokens.session-more-width;
+                                    height: Tokens.control-height;
+                                    clip: true;
+                                    Button {
+                                        x: -Tokens.line-hairline;
+                                        width: parent.width + Tokens.line-hairline;
+                                        icon: IconName.ellipsis;
+                                        icon-only: true;
+                                        outlined: false;
+                                        radius-left: 0;
+                                        text: Strings.session-options;
+                                        clicked => { root.session-options-clicked(); }
+                                    }
+                                }
                             }
                             Rectangle {
-                                width: Tokens.session-more-width;
-                                height: Tokens.control-height;
-                                clip: true;
-                                Button {
-                                    x: -Tokens.line-hairline;
-                                    width: parent.width + Tokens.line-hairline;
-                                    icon: IconName.more;
-                                    icon-only: true;
-                                    radius-left: 0;
-                                    text: Strings.session-options;
-                                    clicked => { root.session-options-clicked(); }
-                                }
+                                border-width: Tokens.line-hairline;
+                                border-color: Tokens.line-control;
+                                border-radius: Tokens.radius-md;
                             }
                         }
                     }
@@ -153,8 +168,8 @@ export component AppWindow inherits Window {
             }
 
             Rectangle {
-                y: parent.height - Tokens.line-hairline;
-                height: Tokens.line-hairline;
+                y: parent.height - root.dock-rule;
+                height: root.dock-rule;
                 background: Tokens.line-soft;
             }
 
@@ -165,15 +180,15 @@ export component AppWindow inherits Window {
                 background: Tokens.surface-raised;
                 HorizontalLayout {
                 CaptionButton {
-                    glyph: "\u{E921}";
+                    icon: IconName.minus;
                     clicked => { root.minimized = true; }
                 }
                 CaptionButton {
-                    glyph: root.maximized ? "\u{E923}" : "\u{E922}";
+                    icon: root.maximized ? IconName.copy : IconName.square;
                     clicked => { root.maximized = !root.maximized; }
                 }
                 CaptionButton {
-                    glyph: "\u{E8BB}";
+                    icon: IconName.x;
                     close: true;
                     clicked => { root.close-window(); }
                 }

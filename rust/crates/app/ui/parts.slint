@@ -2,7 +2,30 @@
 // and the caption buttons of the title bar overlay.
 
 import { Tokens, DashedOutline } from "tokens.slint";
-import { Icon, IconName } from "icons.slint";
+import { Icons, IconName } from "icons.slint";
+
+// Every icon of the window: a Lucide path from `icons.slint`, stroked with the
+// Lucide stroke scaled to the icon size. Slint fits the viewbox into the size
+// minus the stroke; a viewbox inset by half the stroke keeps the SVG geometry,
+// so the 24-unit grid spans the whole size, as in a browser. `shift-y` moves the
+// drawing by a fraction of a pixel; an item position snaps to whole pixels.
+export component Icon inherits Path {
+    in property <IconName> name;
+    in property <brush> color;
+    in property <length> size: Tokens.icon-ui;
+    in property <length> shift-y;
+    commands: Icons.path(root.name);
+    viewbox-x: Tokens.icon-stroke / 2;
+    viewbox-y: Tokens.icon-stroke / 2 - root.shift-y / root.size * Icons.grid;
+    viewbox-width: Icons.grid - Tokens.icon-stroke;
+    viewbox-height: Icons.grid - Tokens.icon-stroke;
+    width: root.size;
+    height: root.size;
+    stroke: root.color;
+    stroke-width: root.size * Tokens.icon-stroke / Icons.grid;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
 
 export enum ButtonKind { normal, primary, ghost }
 
@@ -16,10 +39,16 @@ export component Button {
     in property <bool> icon-only;
     in property <length> radius-left: Tokens.radius-md;
     in property <length> radius-right: Tokens.radius-md;
+    // False when the button stands in a group that draws the border for it.
+    in property <bool> outlined: true;
     callback clicked;
 
     property <bool> hover: touch.has-hover && root.enabled;
     property <color> clear: Tokens.surface-base.transparentize(100%);
+    // The software renderer applies `opacity` to each item, not to a layer, so the
+    // shadow under a translucent face shows through it. CSS never paints a box
+    // shadow under the box: a disabled button casts none.
+    property <bool> casts-shadow: root.kind != ButtonKind.ghost && root.enabled;
     property <brush> ink: root.pressed-state ? Tokens.text-accent
         : root.kind == ButtonKind.primary ? Tokens.text-on-accent : Tokens.text-body;
 
@@ -37,14 +66,14 @@ export component Button {
         border-top-right-radius: root.radius-right;
         border-bottom-right-radius: root.radius-right;
         border-width: Tokens.line-hairline;
-        border-color: root.kind == ButtonKind.normal ? Tokens.line-control : root.clear;
+        border-color: root.kind == ButtonKind.normal && root.outlined ? Tokens.line-control : root.clear;
         background: root.kind == ButtonKind.primary
             ? (root.hover ? Tokens.accent.mix(Tokens.surface-base, 0.9) : Tokens.accent)
             : root.pressed-state ? Tokens.surface-hover
             : root.hover ? Tokens.control-hover-bg : root.clear;
-        drop-shadow-offset-y: root.kind == ButtonKind.ghost ? 0 : Tokens.shadow-xs.offset-y;
-        drop-shadow-blur: root.kind == ButtonKind.ghost ? 0 : Tokens.shadow-xs.blur;
-        drop-shadow-color: root.kind == ButtonKind.ghost ? root.clear : Tokens.shadow-xs.color;
+        drop-shadow-offset-y: root.casts-shadow ? Tokens.shadow-xs.offset-y : 0;
+        drop-shadow-blur: root.casts-shadow ? Tokens.shadow-xs.blur : 0;
+        drop-shadow-color: root.casts-shadow ? Tokens.shadow-xs.color : root.clear;
         animate background { duration: Tokens.duration-fast; easing: ease-out; }
     }
 
@@ -99,7 +128,10 @@ export component Tab {
         Text {
             text: root.text;
             color: root.selected ? Tokens.text-body : Tokens.text-muted;
-            font-weight: 550;
+            // The software renderer truncates a font size to whole physical pixels
+            // (13px at 150 % draws at 19); rounding keeps it nearest to the browser's.
+            font-size: round(Tokens.font-size-tab-label / 1phx) * 1phx;
+            font-weight: Tokens.font-weight-tab-label;
             vertical-alignment: center;
         }
     }
@@ -121,40 +153,49 @@ export component EmptyState {
     in property <string> title;
     in property <string> text;
 
-    DashedOutline {
+    outline := DashedOutline {
         width: root.width;
         height: root.height;
         radius: Tokens.radius-md;
         stroke: Tokens.line-soft;
-        stroke-width: Tokens.line-hairline;
+        line-width: Tokens.line-hairline;
     }
 
+    // As CSS: the padding starts inside the drawn border.
     VerticalLayout {
-        padding-top: Tokens.empty-padding-y;
-        padding-bottom: Tokens.empty-padding-y;
-        padding-left: Tokens.space-4;
-        padding-right: Tokens.space-4;
+        padding-top: Tokens.empty-padding-y + outline.line;
+        padding-bottom: Tokens.empty-padding-y + outline.line;
+        padding-left: Tokens.space-4 + outline.line;
+        padding-right: Tokens.space-4 + outline.line;
         spacing: Tokens.space-2;
         HorizontalLayout {
             alignment: center;
             Icon {
                 name: root.icon;
                 color: Tokens.text-faint;
-                width: Tokens.icon-lg;
-                height: Tokens.icon-lg;
-                stroke-width: Tokens.icon-stroke-lg;
+                size: Tokens.icon-empty-block;
             }
         }
+        // A line stands in its CSS line box: the glyphs centered in the style's line
+        // height, as half the leading goes above and half below. A wrapped text keeps
+        // the font's own spacing between its lines.
         Text {
             text: root.title;
             color: Tokens.text-body;
-            font-weight: 600;
+            font-size: round(Tokens.font-size-label-strong / 1phx) * 1phx;
+            font-weight: Tokens.font-weight-label-strong;
+            min-height: Tokens.line-height-label-strong;
+            vertical-alignment: center;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
         Text {
             text: root.text;
             color: Tokens.text-muted;
+            font-size: Tokens.font-size-window-text;
+            font-weight: Tokens.font-weight-window-text;
+            min-height: Tokens.line-height-window-text;
+            vertical-alignment: center;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
@@ -163,11 +204,19 @@ export component EmptyState {
 
 // One button of the title bar overlay: minimize, maximize or restore, close.
 export component CaptionButton {
-    in property <string> glyph;
+    in property <IconName> icon;
     in property <bool> close;
     callback clicked;
 
     property <color> clear: Tokens.surface-base.transparentize(100%);
+    // The `minus` line lies on the icon's middle row. A line of an odd number of
+    // whole physical pixels is sharp with its center on a pixel center, an even one
+    // with its center on a pixel edge; the shift puts it there.
+    property <float> line-px: max(1, floor(Tokens.icon-ui * Tokens.icon-stroke / Icons.grid / 1phx));
+    property <float> center-px: root.height / 2 / 1phx;
+    property <float> odd: mod(root.line-px, 2);
+    property <float> sharp-px: floor(root.center-px + 0.5 - root.odd) + 0.5 * root.odd;
+    property <length> line-shift: root.icon == IconName.minus ? (root.sharp-px - root.center-px) * 1phx : 0;
 
     width: Tokens.caption-button-width;
 
@@ -175,13 +224,12 @@ export component CaptionButton {
         background: !touch.has-hover ? root.clear
             : root.close ? Tokens.caption-close-hover : Tokens.control-hover-bg;
     }
-    Text {
-        text: root.glyph;
-        font-family: "Segoe Fluent Icons";
-        font-size: Tokens.caption-glyph;
+    Icon {
+        name: root.icon;
         color: root.close && touch.has-hover ? Tokens.on-caption-close : Tokens.text-body;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        shift-y: root.line-shift;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }

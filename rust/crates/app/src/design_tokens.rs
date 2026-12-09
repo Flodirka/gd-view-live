@@ -59,37 +59,49 @@ pub fn generate(source: &str) -> Result<String, String> {
 
 // Slint takes a dash pattern only as literals, and turns a length into path
 // units only by dividing by a literal. So the dashed outline of `.empty` is
-// generated here, with the `dash-length` size token as its pattern.
+// generated here, with the `dash-length` and `dash-gap` size tokens as its pattern.
 fn dashed_path(root: &Value) -> Result<String, String> {
-    let dash = array_at(root, "/size/tokens")?
-        .iter()
-        .find(|token| token.get("name").and_then(Value::as_str) == Some("dash-length"))
-        .and_then(|token| token.get("value"))
-        .and_then(Value::as_str)
-        .and_then(css_px)
-        .ok_or_else(|| "design/tokens.json: size token dash-length is missing".to_string())?;
-    let dash = fmt_px(dash);
-    Ok(DASHED_OUTLINE.replace("{dash}", &dash))
+    let size = |name: &str| {
+        array_at(root, "/size/tokens")?
+            .iter()
+            .find(|token| token.get("name").and_then(Value::as_str) == Some(name))
+            .and_then(|token| token.get("value"))
+            .and_then(Value::as_str)
+            .and_then(css_px)
+            .ok_or_else(|| format!("design/tokens.json: size token {name} is missing"))
+    };
+    Ok(DASHED_OUTLINE
+        .replace("{dash}", &fmt_px(size("dash-length")?))
+        .replace("{gap}", &fmt_px(size("dash-gap")?)))
 }
 
-// A rounded rectangle stroked on the inside half-pixel line, like a CSS border.
+// A rounded rectangle with a dashed line, as a browser draws a dashed CSS border:
+// the line takes whole physical pixels, at least one, and lies inside the edge.
+// The renderer multiplies the dash pattern by the scale factor, so it is exact at
+// 100 % (owner decision 2026-12-07). Slint fits the viewbox into the size minus the
+// stroke, shifted by half the stroke, so the path runs along the stroke's center
+// line from 0 to the size minus the stroke.
 const DASHED_OUTLINE: &str = r#"
 export component DashedOutline inherits Path {
     in property <length> radius;
-    property <float> w: self.width / 1px;
-    property <float> h: self.height / 1px;
-    property <float> r: self.radius / 1px - 0.5;
+    in property <length> line-width;
+    // The drawn line width; content inside the outline starts after it.
+    out property <length> line: max(1phx, floor(self.line-width / 1phx) * 1phx);
+    property <float> w: (self.width - self.line) / 1px;
+    property <float> h: (self.height - self.line) / 1px;
+    property <float> r: (self.radius - self.line / 2) / 1px;
+    stroke-width: self.line;
     viewbox-width: self.w;
     viewbox-height: self.h;
-    stroke-dash-array: [{dash}, {dash}];
-    commands: "M " + (0.5 + self.r) + " 0.5 H " + (self.w - 0.5 - self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5) + " " + (0.5 + self.r)
-        + " V " + (self.h - 0.5 - self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - 0.5 - self.r) + " " + (self.h - 0.5)
-        + " H " + (0.5 + self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 0.5 " + (self.h - 0.5 - self.r)
-        + " V " + (0.5 + self.r)
-        + " A " + self.r + " " + self.r + " 0 0 1 " + (0.5 + self.r) + " 0.5 Z";
+    stroke-dash-array: [{dash}, {gap}];
+    commands: "M " + self.r + " 0 H " + (self.w - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + self.w + " " + self.r
+        + " V " + (self.h - self.r)
+        + " A " + self.r + " " + self.r + " 0 0 1 " + (self.w - self.r) + " " + self.h
+        + " H " + self.r
+        + " A " + self.r + " " + self.r + " 0 0 1 0 " + (self.h - self.r)
+        + " V " + self.r
+        + " A " + self.r + " " + self.r + " 0 0 1 " + self.r + " 0 Z";
 }
 "#;
 
@@ -232,10 +244,16 @@ fn css_color(text: &str) -> Result<String, String> {
     Ok(format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}"))
 }
 
+// A px string becomes a length; a plain number (a ratio on another grid, such as
+// the icon stroke) becomes a float.
 fn lengths(root: &Value, pointer: &str) -> Result<String, String> {
     let mut out = String::new();
     for token in array_at(root, pointer)? {
         let name = name_of(token, pointer)?;
+        if let Some(number) = token.get("value").and_then(Value::as_f64) {
+            out.push_str(&format!("    out property <float> {name}: {number};\n"));
+            continue;
+        }
         let value = token
             .get("value")
             .and_then(Value::as_str)
@@ -610,9 +628,15 @@ mod tests {
             "out property <length> space-4: 16px;",
             "out property <length> radius-md: 8px;",
             "out property <length> dock-height: 48px;",
+            "out property <length> icon-ui: 18px;",
+            "out property <length> icon-empty-block: 24px;",
+            "out property <length> icon-empty-pane: 28px;",
+            "out property <float> icon-stroke: 2;",
             "out property <string> font-sans: \"Inter\";",
             "out property <string> font-family-mono-label: \"JetBrains Mono\";",
             "out property <length> font-size-body: 15px;",
+            "out property <int> font-weight-tab-label: 550;",
+            "out property <int> font-weight-label-strong: 600;",
             "out property <length> line-height-body: 24px;",
             "out property <length> letter-spacing-eyebrow: 1.68px;",
             "out property <duration> duration-fast: 120ms;",
@@ -679,19 +703,20 @@ mod tests {
 
     // Strings and comments are skipped: a translation or a comment may name a
     // color without drawing it. Every other byte of every .slint file under
-    // ui/ is checked, recursively; only ui/tokens.slint is generated.
+    // ui/ is checked, recursively; only ui/tokens.slint and ui/icons.slint are
+    // generated.
     fn check_slint_tree(ui: &Path) -> Result<(), String> {
         let mut files = Vec::new();
         collect_slint_files(ui, &mut files)?;
         files.sort();
-        let generated = ui.join("tokens.slint");
+        let generated = [ui.join("tokens.slint"), ui.join("icons.slint")];
         for path in files {
-            if path == generated {
+            if generated.contains(&path) {
                 continue;
             }
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            check_slint_code(&path, &strip_strings_and_comments(&text))?;
+            check_slint_code(&path, &strip_strings_and_comments(&text), &text)?;
         }
         Ok(())
     }
@@ -710,8 +735,20 @@ mod tests {
         Ok(())
     }
 
-    fn check_slint_code(path: &Path, code: &str) -> Result<(), String> {
+    fn check_slint_code(path: &Path, code: &str, text: &str) -> Result<(), String> {
         let name = path.display();
+        if value_starts(code, text, "commands").contains(&'"') {
+            return Err(format!("{name}: inline path string; use Icon"));
+        }
+        if value_starts(code, text, "font-family").contains(&'"') {
+            return Err(format!("{name}: raw font family; use Tokens"));
+        }
+        if value_starts(code, text, "font-weight")
+            .iter()
+            .any(char::is_ascii_digit)
+        {
+            return Err(format!("{name}: raw font weight; use Tokens"));
+        }
         if has_hex_color(code) {
             return Err(format!("{name}: raw hex color; use Tokens"));
         }
@@ -739,6 +776,31 @@ mod tests {
         Ok(())
     }
 
+    // The first character of every value bound to `property`. The binding is found
+    // in the stripped code, so a comment or a string does not count; the value is
+    // read from the original text, where a string literal still has its quote.
+    fn value_starts(code: &str, text: &str, property: &str) -> Vec<char> {
+        let mut starts = Vec::new();
+        for (at, _) in code.match_indices(property) {
+            let before = code[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                continue;
+            }
+            let after = code[at + property.len()..].trim_start();
+            let Some(value) = after.strip_prefix(':') else {
+                continue;
+            };
+            if value.starts_with('=') {
+                continue;
+            }
+            let offset = code.len() - value.len();
+            if let Some(first) = text[offset..].trim_start().chars().next() {
+                starts.push(first);
+            }
+        }
+        starts
+    }
+
     fn has_hex_color(code: &str) -> bool {
         code.as_bytes()
             .windows(2)
@@ -746,7 +808,8 @@ mod tests {
     }
 
     // A bare 0 and 0.0 are the only length values allowed without a unit; 0px
-    // is still a pixel size and fails.
+    // is still a pixel size and fails. `1phx` is the unit that converts between
+    // logical and physical pixels, not a size, and passes.
     fn raw_length_unit(code: &str) -> Option<&'static str> {
         const UNITS: [&str; 7] = ["phx", "rem", "px", "pt", "mm", "cm", "in"];
         let bytes = code.as_bytes();
@@ -768,7 +831,8 @@ mod tests {
                     let after = end + unit_bytes.len();
                     let boundary = after == bytes.len()
                         || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
-                    if boundary {
+                    let conversion = unit == "phx" && &code[i..end] == "1";
+                    if boundary && !conversion {
                         return Some(unit);
                     }
                 }
@@ -1143,6 +1207,53 @@ mod tests {
             "screen.slint",
             "export component S { background: white; }",
             "raw color name white",
+        );
+    }
+
+    #[test]
+    fn guard_rejects_an_inline_path_string() {
+        probe_rejects(
+            "path",
+            "screen.slint",
+            "export component S inherits Path { commands: \"M5 12h14\"; }",
+            "inline path string",
+        );
+    }
+
+    #[test]
+    fn guard_rejects_a_raw_font_family() {
+        probe_rejects(
+            "family",
+            "screen.slint",
+            "export component S inherits Text { font-family: \"Segoe Fluent Icons\"; }",
+            "raw font family",
+        );
+    }
+
+    #[test]
+    fn guard_rejects_a_raw_font_weight() {
+        probe_rejects(
+            "weight",
+            "screen.slint",
+            "export component S inherits Text { font-weight: 550; }",
+            "raw font weight",
+        );
+    }
+
+    #[test]
+    fn guard_allows_paths_from_the_icon_file() {
+        probe_accepts(
+            "icon-path",
+            "// commands: \"M1 1\"
+export component S inherits Path { commands: Icons.path(root.name); }",
+        );
+    }
+
+    #[test]
+    fn guard_allows_the_physical_pixel_unit() {
+        probe_accepts(
+            "phx-unit",
+            "export component S { out property <float> n: self.height / 1phx; }",
         );
     }
 
