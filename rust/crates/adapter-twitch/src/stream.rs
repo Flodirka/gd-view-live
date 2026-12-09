@@ -17,6 +17,7 @@ use gdv_core::adapter::AccountRole;
 use gdv_core::stream::{StreamEdit, StreamEditField, StreamFields};
 use gdv_core::{CoreError, CoreErrorCode, Kit};
 use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,8 @@ pub struct StreamState {
     ended: Mutex<Option<String>>,
     /// The broadcast EventSub reported started, until a read lists it.
     started: Mutex<Option<Started>>,
+    /// Count of edits Twitch confirmed.
+    edits: AtomicU64,
 }
 
 impl StreamState {
@@ -122,10 +125,19 @@ impl StreamState {
         let access = self
             .access()
             .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
-        let (stream, channel) = tokio::try_join!(
-            access.helix.live_stream(&access.channel_id),
-            access.helix.channel(&access.channel_id),
-        )?;
+        // A read that started before a confirmed edit reads again, so it
+        // never reports the title and category from before the edit
+        // (`channelInformationGeneration`, `twitch.js` 5504-5532).
+        let (stream, channel) = loop {
+            let edits = self.edits.load(Ordering::Acquire);
+            let read = tokio::try_join!(
+                access.helix.live_stream(&access.channel_id),
+                access.helix.channel(&access.channel_id),
+            )?;
+            if self.edits.load(Ordering::Acquire) == edits {
+                break read;
+            }
+        };
         let (ended, started, now) = (self.ended(), self.started(), Instant::now());
         // The hold ends once a read lists the broadcast or its limit passed.
         if started.as_ref().is_some_and(|started| {
@@ -217,6 +229,7 @@ impl StreamState {
             .helix
             .modify_channel(&access.channel_id, &Value::Object(body))
             .await?;
+        self.edits.fetch_add(1, Ordering::AcqRel);
         self.refresh().await
     }
 }

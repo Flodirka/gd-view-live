@@ -1250,6 +1250,51 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
     assert_no_token_in_logs();
 }
 
+/// A poll whose channel read started before an edit and answers after it
+/// with the old title never replaces the title Twitch confirmed.
+#[tokio::test]
+async fn a_poll_read_from_before_an_edit_keeps_the_confirmed_title() {
+    logs();
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game" }),
+        channel_delay: Duration::from_millis(800),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-stream-edit-race", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    let _subscription = core.handle.subscribe_stream();
+    // The poll's channel read holds "Channel title"; the edit's own read
+    // answers at once.
+    tokio::time::timeout(WAIT, async {
+        while helix_reads(&standin, "/helix/channels") == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no poll");
+    standin.edit_answers(|answers| answers.channel_delay = Duration::ZERO);
+    core.handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: Some("New title".into()),
+                category: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The held read answers with the old title.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let fields = core.handle.stream_snapshot().await.unwrap().sources[0]
+        .fields
+        .clone();
+    assert_eq!(fields.title.as_deref(), Some("New title"));
+    assert_eq!(fields.category.as_deref(), Some("Old game"));
+}
+
 /// The channel owner without the edit scope reads the state but edits
 /// nothing: the fields are read-only and an edit sends no request.
 #[tokio::test]

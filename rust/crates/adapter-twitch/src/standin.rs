@@ -50,6 +50,9 @@ pub struct Answers {
     pub validate_delay: Duration,
     /// Time each Helix users read takes.
     pub users_delay: Duration,
+    /// Time each Get Channel Information read takes. The answer holds the
+    /// channel as it was when the read arrived.
+    pub channel_delay: Duration,
     /// The Get Streams entry; `Null` while the channel is offline.
     pub stream: Value,
     /// The Get Channel Information entry. A channel edit changes it.
@@ -69,6 +72,7 @@ impl Default for Answers {
             subscribe_status: 202,
             validate_delay: Duration::ZERO,
             users_delay: Duration::ZERO,
+            channel_delay: Duration::ZERO,
             stream: Value::Null,
             channel: json!({ "title": "", "game_id": "", "game_name": "" }),
             categories: json!([]),
@@ -243,6 +247,8 @@ async fn serve_http(
         answers.validate_delay
     } else if request.path.starts_with("/helix/users") {
         answers.users_delay
+    } else if request.method == "GET" && request.path.starts_with("/helix/channels") {
+        answers.channel_delay
     } else {
         Duration::ZERO
     };
