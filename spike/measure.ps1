@@ -34,6 +34,7 @@ function Get-CpuTicks($tree) {
 }
 
 function Get-Median([double[]]$values) {
+    if ($null -eq $values -or $values.Count -eq 0) { return $null }
     $sorted = $values | Sort-Object
     return $sorted[[math]::Floor($sorted.Count / 2)]
 }

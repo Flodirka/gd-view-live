@@ -608,6 +608,7 @@ impl SourceRunner {
             .cloned()
             .ok_or_else(|| source_missing(id))?;
         self.adapter_for(&saved.adapter_id, mode)?;
+        let new_input = saved.input != input;
         let saved = SavedSource {
             mode,
             input,
@@ -621,7 +622,9 @@ impl SourceRunner {
         let info = self.stopped_info(&saved);
         if let Some(entry) = self.sources.get_mut(&id) {
             entry.info = info;
-            entry.broadcast_live = None;
+            if new_input {
+                entry.broadcast_live = None;
+            }
         }
         self.emit_list();
         if running {
@@ -1435,6 +1438,7 @@ mod tests {
             .unwrap();
         bench.drain();
         bench.states();
+        logged("");
         bench
             .adapter
             .lose(Engine::Api, CoreErrorCode::ConnectionLost)
@@ -1444,10 +1448,30 @@ mod tests {
             code: CoreErrorCode::ConnectionLost,
         };
         assert_eq!(bench.runner.state(id).unwrap(), lost);
+        let source = format!("source={} engine={}", id.0, Engine::Api.as_str());
+        assert_eq!(
+            logged("code=source_lost"),
+            [format!(
+                "code=source_lost {source} reason={}",
+                CoreErrorCode::ConnectionLost.as_str()
+            )]
+        );
+        bench
+            .adapter
+            .lose(Engine::Api, CoreErrorCode::ConnectionLost)
+            .unwrap();
+        bench.drain();
+        assert!(logged("code=source_lost").is_empty(), "one line per loss");
         bench.adapter.reconnect(Engine::Api).unwrap();
         bench.drain();
         assert_eq!(bench.runner.state(id).unwrap(), SourceState::Connected);
-        assert_eq!(bench.states(), vec![lost, SourceState::Connected]);
+        assert_eq!(
+            bench.states(),
+            vec![lost.clone(), lost, SourceState::Connected]
+        );
+        let recovered = logged("code=source_recovered");
+        assert_eq!(recovered.len(), 1);
+        assert!(recovered[0].starts_with(&format!("code=source_recovered {source} after_ms=")));
     }
 
     /// A repeated message on one engine is not the copy of a switch.

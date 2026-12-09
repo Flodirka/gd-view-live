@@ -41,6 +41,11 @@ async fn start_source(handle: &CoreHandle, name: &str) -> SourceId {
         .source_start("test", SourceMode::Api, SourceInput::Username(name.into()))
         .await
         .unwrap();
+    connected(&mut events, id).await;
+    id
+}
+
+async fn connected(events: &mut broadcast::Receiver<CoreEvent>, id: SourceId) {
     timeout(WAIT, async {
         loop {
             if let CoreEvent::SourceState { info } = events.recv().await.unwrap() {
@@ -52,7 +57,6 @@ async fn start_source(handle: &CoreHandle, name: &str) -> SourceId {
     })
     .await
     .unwrap();
-    id
 }
 
 async fn next_snapshot(
@@ -393,6 +397,39 @@ async fn online_and_offline_report_broadcast_changes_not_reconnects() {
             CoreEvent::StreamOnline { source_id: id }
         ]
     );
+    core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_mode_edit_for_the_same_input_keeps_the_broadcast_state() {
+    let (core, adapter, _) = start_test("stream-mode-edit");
+    let mut events = core.subscribe_stream();
+    let input = SourceInput::Username("mode-edit".into());
+    let id = core
+        .source_add("test", SourceMode::Api, input.clone())
+        .await
+        .unwrap();
+    let mut alerts = core.subscribe();
+    core.source_restart(id).await.unwrap();
+    connected(&mut alerts, id).await;
+    adapter.report_stream(id, live(Some(5))).unwrap();
+    next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 5).await;
+
+    for mode in [SourceMode::Website, SourceMode::Api] {
+        let mut states = core.subscribe();
+        core.source_edit(id, mode, input.clone()).await.unwrap();
+        connected(&mut states, id).await;
+    }
+    adapter.report_stream(id, live(Some(7))).unwrap();
+    next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 7).await;
+
+    let mut online = Vec::new();
+    while let Ok(event) = alerts.try_recv() {
+        if matches!(event, CoreEvent::StreamOnline { .. }) {
+            online.push(event);
+        }
+    }
+    assert_eq!(online, [CoreEvent::StreamOnline { source_id: id }]);
     core.shutdown().await.unwrap();
 }
 
