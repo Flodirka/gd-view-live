@@ -1024,6 +1024,41 @@ impl Core {
         .await
         .unwrap_or_else(|_| panic!("no stream online={online}"));
     }
+
+    /// The online (`true`) and offline (`false`) events of `id` within `wait`.
+    async fn broadcasts_within(&mut self, id: SourceId, wait: Duration) -> Vec<bool> {
+        let mut seen = Vec::new();
+        let until = tokio::time::Instant::now() + wait;
+        while let Ok(event) = tokio::time::timeout_at(until, self.events.recv()).await {
+            match event {
+                Ok(CoreEvent::StreamOnline { source_id }) if source_id == id => seen.push(true),
+                Ok(CoreEvent::StreamOffline { source_id }) if source_id == id => seen.push(false),
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    /// Run one poll now: the last consumer leaves, which stops the poll job,
+    /// and a new consumer starts a job that reads at once.
+    async fn poll_now(
+        &self,
+        standin: &Standin,
+        subscription: gdv_core::StreamSubscription,
+    ) -> gdv_core::StreamSubscription {
+        drop(subscription);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let reads = helix_reads(standin, "/helix/streams");
+        let subscription = self.handle.subscribe_stream();
+        tokio::time::timeout(WAIT, async {
+            while helix_reads(standin, "/helix/streams") == reads {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("no poll");
+        subscription
+    }
 }
 
 fn helix_reads(standin: &Standin, route: &str) -> usize {
@@ -1183,6 +1218,35 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
     assert_eq!(snapshot.sources[0].fields.viewers, None);
     assert!(snapshot.partial);
     core.wait_broadcast(id, true).await;
+
+    // A poll while Get Streams still lists nothing keeps the pushed start.
+    let subscription = core.poll_now(&standin, subscription).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fields = core.handle.stream_snapshot().await.unwrap().sources[0]
+        .fields
+        .clone();
+    assert_eq!(fields.live, Some(true));
+    assert_eq!(fields.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
+    assert_eq!(fields.viewers, None);
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the poll changed the broadcast state"
+    );
+
+    // Get Streams lists the broadcast: the count appears, no second start.
+    standin.edit_answers(|answers| answers.stream = live_stream("2026-12-09T20:00:00Z", 7));
+    let mut subscription = core.poll_now(&standin, subscription).await;
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.viewers == Some(7)
+    })
+    .await;
+    assert_eq!(snapshot.sources[0].fields.live, Some(true));
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the listing changed the broadcast state"
+    );
     assert_no_token_in_logs();
 }
 
