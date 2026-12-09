@@ -6,6 +6,8 @@
 //! Get Streams can list a broadcast for a while after it ended. After an
 //! EventSub `stream.offline`, a listed broadcast with the ended start time
 //! counts as offline, so a late poll never reports the stream live again.
+//! The ended start time stays after a new `stream.online`, because Get
+//! Streams can still list the ended broadcast when the streamer restarts.
 //! Get Streams can also list a new broadcast only a while after it started.
 //! After an EventSub `stream.online`, the event's start holds the live state
 //! until a read lists the broadcast, so an early poll never reports the
@@ -64,7 +66,9 @@ impl Started {
 #[derive(Default)]
 pub struct StreamState {
     access: Mutex<Option<Access>>,
-    /// Start time of the broadcast EventSub reported ended.
+    /// Start time of the last broadcast EventSub reported ended. A new start
+    /// keeps it: Get Streams can list the ended broadcast after the new
+    /// `stream.online`, and only another start time is the new broadcast.
     ended: Mutex<Option<String>>,
     /// The broadcast EventSub reported started, until a read lists it.
     started: Mutex<Option<Started>>,
@@ -159,7 +163,6 @@ impl StreamState {
     /// Get Streams lags behind it.
     pub async fn pushed(&self, online: bool, event: &Value) -> StreamFields {
         if online {
-            self.set_ended(None);
             self.set_started(Some(Started {
                 at: event["started_at"].as_str().map(str::to_string),
                 since: Instant::now(),
@@ -401,5 +404,42 @@ mod tests {
         assert_eq!(got.live, Some(false));
         assert_eq!(got.started_at, None);
         assert!(!started(since).holds(since + START_HOLD));
+    }
+
+    #[test]
+    fn the_ended_broadcast_listed_during_a_new_hold_keeps_the_hold() {
+        let since = Instant::now();
+        let ended = Some("2026-12-09T18:00:00Z");
+        assert!(listed(Some(&stream()), ended).is_none());
+        let got = fields(Some(&stream()), None, ended, Some(&started(since)), since);
+        assert_eq!(got.live, Some(true));
+        assert_eq!(got.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
+        assert_eq!(got.viewers, None);
+    }
+
+    #[test]
+    fn the_new_broadcast_listed_ends_the_hold_after_a_restart() {
+        let since = Instant::now();
+        let mut new = stream();
+        new["started_at"] = json!("2026-12-09T20:00:00Z");
+        new["viewer_count"] = json!(7);
+        let ended = Some("2026-12-09T18:00:00Z");
+        assert!(listed(Some(&new), ended).is_some());
+        let got = fields(Some(&new), None, ended, Some(&started(since)), since);
+        assert_eq!(got.live, Some(true));
+        assert_eq!(got.viewers, Some(7));
+        assert_eq!(got.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn an_online_event_keeps_the_ended_start_time() {
+        let state = StreamState::default();
+        state.set_ended(Some("2026-12-09T18:00:00Z".into()));
+        let got = state
+            .pushed(true, &json!({ "started_at": "2026-12-09T20:00:00Z" }))
+            .await;
+        assert_eq!(state.ended().as_deref(), Some("2026-12-09T18:00:00Z"));
+        assert_eq!(got.live, Some(true));
+        assert_eq!(got.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
     }
 }

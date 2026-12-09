@@ -1250,6 +1250,102 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
     assert_no_token_in_logs();
 }
 
+/// A quick restart: Get Streams still lists the ended broadcast when the
+/// new start arrives. The ended broadcast never ends the new hold, so the
+/// source stays live with the new start time until Get Streams lists the new
+/// broadcast, and the core fires no second end or start.
+#[tokio::test]
+async fn a_quick_restart_keeps_the_new_broadcast_live() {
+    logs();
+    let standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        stream: live_stream("2026-12-09T18:00:00Z", 5),
+        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game" }),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-stream-restart", &standin, Some(MAIN_TOKEN));
+    let id = core.start_source().await;
+    standin.wait_for_subscription("stream.offline").await;
+    let mut subscription = core.handle.subscribe_stream();
+    Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.viewers == Some(5)
+    })
+    .await;
+    core.wait_broadcast(id, true).await;
+
+    // The end, while Get Streams lists broadcast A.
+    standin
+        .events_say
+        .send(stream_notification(
+            "n-off",
+            "stream.offline",
+            json!({ "broadcaster_user_id": "1001", "broadcaster_user_login": "test_channel" }),
+        ))
+        .unwrap();
+    core.wait_broadcast(id, false).await;
+
+    // The start of broadcast B, while Get Streams still lists A.
+    standin
+        .events_say
+        .send(stream_notification(
+            "n-on",
+            "stream.online",
+            json!({ "broadcaster_user_id": "1001", "type": "live", "started_at": "2026-12-09T20:00:00Z" }),
+        ))
+        .unwrap();
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.live == Some(true)
+    })
+    .await;
+    assert_eq!(
+        snapshot.sources[0].fields.started_at.as_deref(),
+        Some("2026-12-09T20:00:00Z")
+    );
+    assert_eq!(snapshot.sources[0].fields.viewers, None);
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        vec![true],
+        "one start for broadcast B"
+    );
+
+    // Get Streams drops A and does not list B yet.
+    standin.edit_answers(|answers| answers.stream = Value::Null);
+    let subscription = core.poll_now(&standin, subscription).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fields = core.handle.stream_snapshot().await.unwrap().sources[0]
+        .fields
+        .clone();
+    assert_eq!(fields.live, Some(true));
+    assert_eq!(fields.started_at.as_deref(), Some("2026-12-09T20:00:00Z"));
+    assert_eq!(fields.viewers, None);
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the gap poll changed the broadcast state"
+    );
+
+    // Get Streams lists B: the count appears, no second start.
+    standin.edit_answers(|answers| answers.stream = live_stream("2026-12-09T20:00:00Z", 7));
+    let mut subscription = core.poll_now(&standin, subscription).await;
+    let snapshot = Core::snapshot_where(&mut subscription, |s| {
+        s.sources[0].fields.viewers == Some(7)
+    })
+    .await;
+    assert_eq!(snapshot.sources[0].fields.live, Some(true));
+    assert_eq!(
+        snapshot.sources[0].fields.started_at.as_deref(),
+        Some("2026-12-09T20:00:00Z")
+    );
+    assert_eq!(
+        core.broadcasts_within(id, Duration::from_millis(300)).await,
+        Vec::<bool>::new(),
+        "the listing changed the broadcast state"
+    );
+    assert_no_token_in_logs();
+}
+
 /// A poll whose channel read started before an edit and answers after it
 /// with the old title never replaces the title Twitch confirmed.
 #[tokio::test]
