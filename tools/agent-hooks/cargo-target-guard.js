@@ -4,13 +4,15 @@
 // that cache stays under a size cap. Denies shell commands that send Cargo output
 // to another folder; empties the cache before a build when it is over the cap
 // and no other build is running.
+// Cleans the repository's own crates when the build comes from another checkout
+// than the last one (see checkoutSwitch).
 // Prints a deny decision as JSON; otherwise silent.
 'use strict';
 
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { normalize, deny, onInput, shellCommand, sharedCargoDir } = require('./common');
+const { git, normalize, deny, onInput, shellCommand, sharedCargoDir } = require('./common');
 
 const CAP_BYTES = 5 * 1024 ** 3;
 
@@ -52,6 +54,55 @@ function buildRunning() {
   }
 }
 
+// The folder the Cargo command runs in: its --manifest-path, else the last cd
+// before it, else the hook's cwd.
+function commandDir(command, cwd) {
+  const at = command.search(BUILD);
+  const manifests = [...command.matchAll(new RegExp(String.raw`--manifest-path(?:=|\s+)` + VALUE, 'g'))];
+  if (manifests.length) return path.dirname(normalize(manifests.pop()[1].replace(/^["']|["']$/g, ''), cwd));
+  const cds = [...command.slice(0, at).matchAll(new RegExp(String.raw`(?:^|[\s;&|(])(?:cd|pushd|Set-Location|sl)\s+(?:-Path\s+)?` + VALUE, 'gi'))];
+  return cds.length ? normalize(cds.pop()[1].replace(/^["']|["']$/g, ''), cwd) : cwd;
+}
+
+// Cargo names a workspace crate's artifacts by its path inside the workspace, not
+// by the checkout, and trusts them while the sources are older. A build in one
+// checkout then reuses the crates another checkout built: their code and their
+// env!("CARGO_MANIFEST_DIR"). So when the checkout changes, clean the crates of
+// every workspace in it; dependencies stay shared.
+function checkoutSwitch(dir, shared) {
+  const repo = (d) => git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const top = git(dir, ['rev-parse', '--show-toplevel']);
+  // Only checkouts of this repository: the main one and its worktrees.
+  if (!top || repo(dir) !== repo(__dirname)) return;
+  const checkout = normalize(top, dir);
+  const marker = path.join(shared, '.gd-view-live-checkout');
+  let last = null;
+  try { last = fs.readFileSync(marker, 'utf8').trim(); } catch { /* first build, or the cache was emptied */ }
+  if (last === checkout) return;
+  if (buildRunning()) {
+    deny(`Blocked: the shared Rust build cache last built ${last || 'another checkout'}, and a Cargo build is running. `
+      + 'Wait until it ends, then retry: the hook then cleans this checkout\'s crates (AGENTS.md).');
+  }
+  const manifests = (git(top, ['ls-files', '*Cargo.toml']) || '').split('\n').filter(Boolean);
+  const cleaned = new Set();
+  try {
+    for (const rel of manifests) {
+      const manifest = path.join(top, rel);
+      const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', manifest],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+      if (cleaned.has(meta.workspace_root)) continue;
+      cleaned.add(meta.workspace_root);
+      const args = meta.packages.flatMap((p) => ['-p', p.name]);
+      execFileSync('cargo', ['clean', '--manifest-path', manifest, ...args], { stdio: 'ignore' });
+    }
+  } catch (e) {
+    deny(`Blocked: could not clean this checkout's crates in the shared Rust build cache (${e.message.split('\n')[0]}). `
+      + `Run cargo clean -p for each workspace crate, then retry (AGENTS.md).`);
+  }
+  fs.mkdirSync(shared, { recursive: true });
+  fs.writeFileSync(marker, checkout + '\n');
+}
+
 onInput((input) => {
   const command = shellCommand(input);
   if (!BUILD.test(command)) return;
@@ -83,4 +134,6 @@ onInput((input) => {
       fs.rmSync(path.join(shared, name), { recursive: true, force: true });
     }
   }
+
+  checkoutSwitch(commandDir(command, cwd), shared);
 });
