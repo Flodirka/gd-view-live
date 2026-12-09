@@ -442,6 +442,7 @@ pub(crate) struct StreamProbe {
     pub allow_write: Arc<AtomicBool>,
     pub polls: Arc<AtomicUsize>,
     pub writes: Arc<AtomicUsize>,
+    pub fail_refresh: Arc<AtomicBool>,
 }
 
 struct TestStreamSource {
@@ -487,6 +488,9 @@ impl Source for TestStreamSource {
         let probe = self.probe.clone();
         Box::pin(async move {
             probe.polls.fetch_add(1, Ordering::Relaxed);
+            if probe.fail_refresh.load(Ordering::Relaxed) {
+                return Err(CoreError::new(CoreErrorCode::ConnectFailed));
+            }
             Ok(StreamFields {
                 live: Some(true),
                 viewers: Some(7),

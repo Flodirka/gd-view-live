@@ -259,6 +259,12 @@ struct Entry {
     saved: bool,
     seen: SeenAcrossEngines,
     stream: StreamRun,
+    /// The last broadcast live state this source reported. It survives a
+    /// reconnect, a restart and an engine switch, so `stream_online` and
+    /// `stream_offline` report broadcast changes only.
+    broadcast_live: Option<bool>,
+    /// When the current connection loss began; `None` while connected.
+    lost_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -368,6 +374,8 @@ impl SourceRunner {
                     saved: true,
                     seen: SeenAcrossEngines::default(),
                     stream: StreamRun::default(),
+                    broadcast_live: None,
+                    lost_at: None,
                     launch: 0,
                     switched_from: 0,
                 },
@@ -446,6 +454,8 @@ impl SourceRunner {
                 saved: false,
                 seen: SeenAcrossEngines::default(),
                 stream: StreamRun::default(),
+                broadcast_live: None,
+                lost_at: None,
                 launch,
                 switched_from: 0,
             },
@@ -467,6 +477,7 @@ impl SourceRunner {
         entry.launch = 0;
         entry.switched_from = 0;
         entry.stream = StreamRun::default();
+        entry.lost_at = None;
         let (adapter_id, mode, input) = (
             entry.info.adapter_id.clone(),
             entry.info.mode,
@@ -536,6 +547,8 @@ impl SourceRunner {
         entry.launch = 0;
         entry.switched_from = 0;
         entry.stream = StreamRun::default();
+        entry.broadcast_live = None;
+        entry.lost_at = None;
         if entry.saved {
             entry.info.state = SourceState::Stopped;
             let info = entry.info.clone();
@@ -571,6 +584,8 @@ impl SourceRunner {
                 saved: true,
                 seen: SeenAcrossEngines::default(),
                 stream: StreamRun::default(),
+                broadcast_live: None,
+                lost_at: None,
                 launch: 0,
                 switched_from: 0,
             },
@@ -606,6 +621,7 @@ impl SourceRunner {
         let info = self.stopped_info(&saved);
         if let Some(entry) = self.sources.get_mut(&id) {
             entry.info = info;
+            entry.broadcast_live = None;
         }
         self.emit_list();
         if running {
@@ -746,10 +762,30 @@ impl SourceRunner {
                 entry.launch,
                 self.ingest_tx.clone(),
             );
+            let id = entry.info.id.0;
             let task = tokio::spawn(async move {
+                let mut failing = false;
                 loop {
-                    if let Ok(fields) = source.refresh_stream().await {
-                        sink.stream_polled(fields, poll);
+                    match source.refresh_stream().await {
+                        Ok(fields) => {
+                            if failing {
+                                log::info!("code=stream_refresh_recovered source={id}");
+                                failing = false;
+                            }
+                            sink.stream_polled(fields, poll);
+                        }
+                        // Old fields are not shown as current: the source
+                        // reports nothing until a refresh succeeds again.
+                        Err(error) => {
+                            if !failing {
+                                log::warn!(
+                                    "code=stream_refresh_failed source={id} reason={}",
+                                    error.code.as_str()
+                                );
+                                failing = true;
+                            }
+                            sink.stream_polled(StreamFields::default(), poll);
+                        }
                     }
                     tokio::time::sleep(interval).await;
                 }
@@ -767,6 +803,8 @@ impl SourceRunner {
             entry.launch = 0;
             entry.switched_from = 0;
             entry.stream = StreamRun::default();
+            entry.broadcast_live = None;
+            entry.lost_at = None;
         }
     }
 
@@ -810,6 +848,14 @@ impl SourceRunner {
                     return None;
                 }
                 entry.info.state = SourceState::Connected;
+                if let Some(lost_at) = entry.lost_at.take() {
+                    log::info!(
+                        "code=source_recovered source={} engine={} after_ms={}",
+                        source_id.0,
+                        engine.as_str(),
+                        lost_at.elapsed().as_millis()
+                    );
+                }
                 let info = entry.info.clone();
                 self.emit_state(&info);
                 Some(Delivery::StreamChanged)
@@ -818,6 +864,15 @@ impl SourceRunner {
                 let entry = self.sources.get_mut(&source_id)?;
                 if entry.source.is_none() || entry.info.engine != Some(engine) {
                     return None;
+                }
+                if entry.lost_at.is_none() {
+                    entry.lost_at = Some(Instant::now());
+                    log::warn!(
+                        "code=source_lost source={} engine={} reason={}",
+                        source_id.0,
+                        engine.as_str(),
+                        error.code.as_str()
+                    );
                 }
                 entry.info.state = SourceState::Reconnecting { code: error.code };
                 entry.stream = StreamRun::default();
@@ -837,14 +892,13 @@ impl SourceRunner {
                 }
                 let read = Self::stream_capabilities(&self.registry, entry).read;
                 fields.retain_declared(&read);
-                if fields.live != entry.stream.fields.live {
-                    let event = match fields.live {
-                        Some(true) => Some(CoreEvent::StreamOnline { source_id }),
-                        Some(false) if entry.stream.fields.live == Some(true) => {
-                            Some(CoreEvent::StreamOffline { source_id })
-                        }
-                        _ => None,
+                if let Some(live) = fields.live {
+                    let event = match (entry.broadcast_live, live) {
+                        (Some(true), true) | (Some(false) | None, false) => None,
+                        (_, true) => Some(CoreEvent::StreamOnline { source_id }),
+                        (Some(true), false) => Some(CoreEvent::StreamOffline { source_id }),
                     };
+                    entry.broadcast_live = Some(live);
                     if let Some(event) = event {
                         let _ = self.core_events.send(event);
                     }

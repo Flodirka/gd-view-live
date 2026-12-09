@@ -334,3 +334,83 @@ async fn refreshes_run_only_while_a_consumer_and_pollable_source_exist() {
     println!("refreshes: 0 without a pollable source, 0 with chat only, {stopped} while subscribed, 0 after disconnect; unchanged reports published once");
     core.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn online_and_offline_report_broadcast_changes_not_reconnects() {
+    let (core, adapter, _) = start_test("stream-transitions");
+    let mut events = core.subscribe_stream();
+    let id = start_source(&core, "transitions").await;
+    let mut alerts = core.subscribe();
+    let transitions = |alerts: &mut broadcast::Receiver<CoreEvent>| {
+        let mut seen = Vec::new();
+        while let Ok(event) = alerts.try_recv() {
+            if matches!(
+                event,
+                CoreEvent::StreamOnline { .. } | CoreEvent::StreamOffline { .. }
+            ) {
+                seen.push(event);
+            }
+        }
+        seen
+    };
+
+    adapter.report_stream(id, live(Some(5))).unwrap();
+    let first = next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 5).await;
+    let sink = adapter.stream_sink(0);
+    sink.lost(CoreError::new(CoreErrorCode::ConnectionLost));
+    let lost = next_snapshot(&mut events, |snapshot| {
+        snapshot.revision > first.revision && snapshot.partial
+    })
+    .await;
+    assert_eq!(lost.sources[0].fields.live, None);
+    sink.connected();
+    adapter.report_stream(id, live(Some(6))).unwrap();
+    next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 6).await;
+    assert_eq!(
+        transitions(&mut alerts),
+        [CoreEvent::StreamOnline { source_id: id }]
+    );
+
+    adapter
+        .report_stream(
+            id,
+            StreamFields {
+                live: Some(false),
+                ..StreamFields::default()
+            },
+        )
+        .unwrap();
+    next_snapshot(&mut events, |snapshot| {
+        snapshot.sources[0].fields.live == Some(false)
+    })
+    .await;
+    adapter.report_stream(id, live(Some(2))).unwrap();
+    next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 2).await;
+    assert_eq!(
+        transitions(&mut alerts),
+        [
+            CoreEvent::StreamOffline { source_id: id },
+            CoreEvent::StreamOnline { source_id: id }
+        ]
+    );
+    core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_refresh_reports_nothing_until_a_refresh_succeeds() {
+    let (core, _, probe) = start_test("stream-refresh-failure");
+    let mut events = core.subscribe_stream();
+    start_source(&core, "polling").await;
+    let active = next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 7).await;
+    assert!(!active.partial);
+
+    probe.fail_refresh.store(true, Ordering::Relaxed);
+    let failed = next_snapshot(&mut events, |snapshot| snapshot.partial).await;
+    assert_eq!(failed.viewers_total, 0);
+    assert_eq!(failed.sources[0].fields, StreamFields::default());
+
+    probe.fail_refresh.store(false, Ordering::Relaxed);
+    let recovered = next_snapshot(&mut events, |snapshot| snapshot.viewers_total == 7).await;
+    assert!(!recovered.partial);
+    core.shutdown().await.unwrap();
+}
