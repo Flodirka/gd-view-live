@@ -111,59 +111,79 @@ impl HttpResponse {
     }
 }
 
-/// Send one request and read the whole response.
-pub async fn request(request: HttpRequest) -> Result<HttpResponse, CoreError> {
+/// Connect, send the request and read the response head.
+async fn send(
+    request: HttpRequest,
+) -> Result<(String, hyper::Response<hyper::body::Incoming>), CoreError> {
     let url =
         url::Url::parse(&request.url).map_err(|_| CoreError::new(CoreErrorCode::InvalidAddress))?;
     let (host, _, _) = endpoint(&url)?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(CoreError::new(CoreErrorCode::InvalidAddress));
     }
-    let exchange = async {
-        let stream = connect(&url).await?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|_| super::connect::connect_failed(&host))?;
-        tokio::spawn(connection);
+    let stream = connect(&url).await?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| super::connect::connect_failed(&host))?;
+    tokio::spawn(connection);
 
-        let mut target = url.path().to_string();
-        if let Some(query) = url.query() {
-            target.push('?');
-            target.push_str(query);
-        }
-        let authority = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.clone(),
-        };
-        let mut builder = hyper::Request::builder()
-            .method(request.method)
-            .uri(target)
-            .header("host", authority)
-            .header(
-                "user-agent",
-                concat!("gdv-live/", env!("CARGO_PKG_VERSION")),
-            );
-        for (name, value) in &request.headers {
-            builder = builder.header(name.as_str(), value.as_str());
-        }
-        let outgoing = builder
-            .body(Full::new(Bytes::from(request.body)))
-            .map_err(|_| CoreError::new(CoreErrorCode::InvalidAddress))?;
-        let response = sender
-            .send_request(outgoing)
-            .await
-            .map_err(|_| CoreError::new(CoreErrorCode::ConnectionLost))?;
-        let status = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.as_str().to_string(), value.to_string()))
-            })
-            .collect();
+    let mut target = url.path().to_string();
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.clone(),
+    };
+    let mut builder = hyper::Request::builder()
+        .method(request.method)
+        .uri(target)
+        .header("host", authority)
+        .header(
+            "user-agent",
+            concat!("gdv-live/", env!("CARGO_PKG_VERSION")),
+        );
+    for (name, value) in &request.headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    let outgoing = builder
+        .body(Full::new(Bytes::from(request.body)))
+        .map_err(|_| CoreError::new(CoreErrorCode::InvalidAddress))?;
+    let response = sender
+        .send_request(outgoing)
+        .await
+        .map_err(|_| CoreError::new(CoreErrorCode::ConnectionLost))?;
+    Ok((host, response))
+}
+
+fn head_of(response: &hyper::Response<hyper::body::Incoming>) -> (u16, Vec<(String, String)>) {
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_string(), value.to_string()))
+        })
+        .collect();
+    (response.status().as_u16(), headers)
+}
+
+fn timed_out(host: &str) -> CoreError {
+    CoreError::with_data(CoreErrorCode::ConnectionLost, json!({ "host": host }))
+}
+
+/// Send one request and read the whole response.
+pub async fn request(request: HttpRequest) -> Result<HttpResponse, CoreError> {
+    let host = url::Url::parse(&request.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_default();
+    let exchange = async {
+        let (_, response) = send(request).await?;
+        let (status, headers) = head_of(&response);
         let body = Limited::new(response.into_body(), BODY_LIMIT)
             .collect()
             .await
@@ -178,7 +198,75 @@ pub async fn request(request: HttpRequest) -> Result<HttpResponse, CoreError> {
     };
     tokio::time::timeout(REQUEST_TIMEOUT, exchange)
         .await
-        .map_err(|_| CoreError::with_data(CoreErrorCode::ConnectionLost, json!({ "host": host })))?
+        .map_err(|_| timed_out(&host))?
+}
+
+/// A response whose body arrives in parts over a long time, as a server
+/// stream sends it. The head came within [`REQUEST_TIMEOUT`]; each part is
+/// read with [`HttpStream::chunk`].
+pub struct HttpStream {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    host: String,
+    body: hyper::body::Incoming,
+}
+
+impl HttpStream {
+    /// The next part of the body, or `None` at its end. A part that does
+    /// not come within `idle` ends the stream with `connection_lost`.
+    pub async fn chunk(&mut self, idle: std::time::Duration) -> Result<Option<Vec<u8>>, CoreError> {
+        loop {
+            let frame = tokio::time::timeout(idle, self.body.frame())
+                .await
+                .map_err(|_| timed_out(&self.host))?;
+            match frame {
+                None => return Ok(None),
+                Some(Err(_)) => return Err(CoreError::new(CoreErrorCode::ConnectionLost)),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        return Ok(Some(data.to_vec()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The whole remaining body, up to [`BODY_LIMIT`], as a response; for
+    /// an error answer.
+    pub async fn rest(self) -> Result<HttpResponse, CoreError> {
+        let body = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            Limited::new(self.body, BODY_LIMIT).collect(),
+        )
+        .await
+        .map_err(|_| timed_out(&self.host))?
+        .map_err(|_| CoreError::new(CoreErrorCode::ProtocolError))?
+        .to_bytes()
+        .to_vec();
+        Ok(HttpResponse {
+            status: self.status,
+            headers: self.headers,
+            body,
+        })
+    }
+}
+
+/// Send one request and return once the response head arrives.
+pub async fn stream(request: HttpRequest) -> Result<HttpStream, CoreError> {
+    let host = url::Url::parse(&request.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_default();
+    let (host, response) = tokio::time::timeout(REQUEST_TIMEOUT, send(request))
+        .await
+        .map_err(|_| timed_out(&host))??;
+    let (status, headers) = head_of(&response);
+    Ok(HttpStream {
+        status,
+        headers,
+        host,
+        body: response.into_body(),
+    })
 }
 
 #[cfg(test)]
@@ -265,5 +353,52 @@ pub(crate) mod tests {
             .success()
             .unwrap_err();
         assert_eq!(error.code, CoreErrorCode::SessionExpired);
+    }
+
+    #[tokio::test]
+    async fn a_stream_gives_its_parts_as_they_come() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = socket.read(&mut buffer).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\n[{}\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            socket.write_all(b"1\r\n]\r\n0\r\n\r\n").await.unwrap();
+            // Keep the socket until the client read the end.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let mut stream = super::stream(HttpRequest::get(&format!("http://127.0.0.1:{port}/s")))
+            .await
+            .unwrap();
+        assert_eq!(stream.status, 200);
+        let idle = Duration::from_secs(5);
+        assert_eq!(stream.chunk(idle).await.unwrap().unwrap(), b"[{}");
+        assert_eq!(stream.chunk(idle).await.unwrap().unwrap(), b"]");
+        assert_eq!(stream.chunk(idle).await.unwrap(), None);
+        server.await.unwrap();
+
+        // A stream that goes quiet past the idle limit is lost.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = socket.read(&mut buffer).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let mut stream = super::stream(HttpRequest::get(&format!("http://127.0.0.1:{port}/s")))
+            .await
+            .unwrap();
+        let error = stream.chunk(Duration::from_millis(100)).await.unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::ConnectionLost);
     }
 }

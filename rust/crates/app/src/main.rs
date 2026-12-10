@@ -27,7 +27,10 @@ fn main() {
     let core = match start_with_kit(
         config,
         kit.clone(),
-        vec![Arc::new(gdv_adapter_twitch::Twitch::new(kit.clone()))],
+        vec![
+            Arc::new(gdv_adapter_twitch::Twitch::new(kit.clone())),
+            Arc::new(gdv_adapter_youtube::YouTube::new(kit.clone())),
+        ],
     ) {
         Ok(core) => core,
         Err(error) => {

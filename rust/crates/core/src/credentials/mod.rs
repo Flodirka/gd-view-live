@@ -14,7 +14,7 @@ mod vault;
 
 pub use vault::Vault;
 
-use crate::adapter::{AccountRole, SourceMode, WebsiteSignin};
+use crate::adapter::{AccountRole, ApiSignin, SourceMode, WebsiteSignin};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::Account;
 use serde::{Deserialize, Serialize};
@@ -212,6 +212,45 @@ impl Credentials {
         role: AccountRole,
     ) -> Result<Option<ApiToken>, CoreError> {
         read(&self.vault, &api_namespace(adapter_id, role))
+    }
+
+    /// The API token of one account role, renewed first when it expires
+    /// within [`oauth::RENEW_BEFORE`] and has a refresh token. The renewed
+    /// token is stored only while the stored one is still the old token, so a
+    /// sign-out or a new sign-in during the renewal wins.
+    pub async fn fresh_api_token(
+        &self,
+        adapter_id: &str,
+        role: AccountRole,
+        signin: ApiSignin,
+    ) -> Result<Option<ApiToken>, CoreError> {
+        let Some(token) = self.api_token(adapter_id, role)? else {
+            return Ok(None);
+        };
+        if !oauth::needs_renewal(&token) {
+            return Ok(Some(token));
+        }
+        let client = self
+            .oauth_client(adapter_id)?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::ClientIdMissing))?;
+        let renewed = oauth::refresh(signin, &client, &token).await?;
+        let stored = self
+            .vault
+            .update(&api_namespace(adapter_id, role), |stored| {
+                stored
+                    .and_then(|stored| serde_json::from_value::<ApiToken>(stored).ok())
+                    .filter(|stored| stored.access_token == token.access_token)
+                    .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+                serde_json::to_value(&renewed)
+                    .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
+            });
+        match stored {
+            Ok(()) => Ok(Some(renewed)),
+            Err(error) if error.code == CoreErrorCode::SessionMissing => {
+                self.api_token(adapter_id, role)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn set_api_token(
@@ -638,6 +677,88 @@ mod tests {
         assert_eq!(session.cookies.len(), 2);
         assert_eq!(value("one").as_deref(), Some("100"));
         assert_eq!(value("two").as_deref(), Some("100"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn a_token_near_its_expiry_is_renewed_and_stored() {
+        use crate::adapter::{Loopback, OAuthGrant};
+        let dir = crate::settings::temp_profile("credentials-renew");
+        let _ = std::fs::remove_dir_all(&dir);
+        let credentials = Credentials::open(&dir);
+        let (port, server) = crate::transport::http::tests::one_shot(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 44\r\n\r\n{\"access_token\":\"renewed\",\"expires_in\":3600}",
+        )
+        .await;
+        let token_address: &'static str =
+            Box::leak(format!("http://127.0.0.1:{port}/token").into_boxed_str());
+        let signin = ApiSignin {
+            grant: OAuthGrant::CodePkce,
+            loopback: Loopback {
+                host: "127.0.0.1",
+                port: 0,
+                path: "/",
+            },
+            authorize_address: "http://127.0.0.1/authorize",
+            token_address: Some(token_address),
+            scopes: &[],
+            authorize_params: &[],
+        };
+        let fresh = ApiToken {
+            access_token: "still-good".into(),
+            refresh_token: Some("refresh-one".into()),
+            expires_at: Some(4_000_000_000),
+            ..ApiToken::default()
+        };
+        credentials
+            .set_api_token("test", AccountRole::Main, &fresh)
+            .unwrap();
+        let read = credentials
+            .fresh_api_token("test", AccountRole::Main, signin)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.access_token, "still-good");
+
+        let old = ApiToken {
+            access_token: "old".into(),
+            expires_at: Some(1),
+            scopes: vec!["scope-one".into()],
+            ..fresh
+        };
+        credentials
+            .set_api_token("test", AccountRole::Main, &old)
+            .unwrap();
+        // Without the user's client the token cannot be renewed.
+        let error = credentials
+            .fresh_api_token("test", AccountRole::Main, signin)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::ClientIdMissing);
+        credentials
+            .set_oauth_client(
+                "test",
+                &OAuthClient {
+                    client_id: "client-one".into(),
+                    client_secret: None,
+                },
+            )
+            .unwrap();
+        let renewed = credentials
+            .fresh_api_token("test", AccountRole::Main, signin)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renewed.access_token, "renewed");
+        assert_eq!(renewed.refresh_token.as_deref(), Some("refresh-one"));
+        assert_eq!(renewed.scopes, vec!["scope-one".to_string()]);
+        let stored = credentials
+            .api_token("test", AccountRole::Main)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.access_token, "renewed");
+        let request = server.await.unwrap();
+        assert!(request.contains("grant_type=refresh_token"));
+        assert!(request.contains("refresh_token=refresh-one"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

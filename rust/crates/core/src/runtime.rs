@@ -563,12 +563,18 @@ async fn run(
                 reply,
             } => {
                 // A sign-in waits for the user, so it runs beside the command
-                // loop. A new sign-in of the same mode and role cancels the
-                // old one.
-                let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
-                if let Some(old) = signins.insert((adapter_id.clone(), mode, role), cancel) {
-                    let _ = old.send(());
+                // loop. A sign-in of the same mode and role while one waits
+                // answers `signin_pending`; `signin_cancel` ends the waiting one.
+                let key = (adapter_id.clone(), mode, role);
+                if signins
+                    .get(&key)
+                    .is_some_and(|waiting| !waiting.is_closed())
+                {
+                    let _ = reply.send(Err(CoreError::new(CoreErrorCode::SigninPending)));
+                    continue;
                 }
+                let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+                signins.insert(key, cancel);
                 let work = sign_in(
                     kit.clone(),
                     Arc::clone(&registry),
@@ -1050,12 +1056,39 @@ mod tests {
             })
         };
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // A second sign-in while the first one waits answers at once and
+        // leaves the first one waiting.
+        let second = handle
+            .signin_start("test", SourceMode::Website, AccountRole::Main)
+            .await
+            .unwrap_err();
+        assert_eq!(second.code, CoreErrorCode::SigninPending);
+        assert!(!waiting.is_finished());
         handle
             .signin_cancel("test", SourceMode::Website, AccountRole::Main)
             .await
             .unwrap();
         assert_eq!(
             waiting.await.unwrap().unwrap_err().code,
+            CoreErrorCode::SigninCancelled
+        );
+        // Once the first one ended, a new sign-in starts.
+        let again = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .signin_start("test", SourceMode::Website, AccountRole::Main)
+                    .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!again.is_finished());
+        handle
+            .signin_cancel("test", SourceMode::Website, AccountRole::Main)
+            .await
+            .unwrap();
+        assert_eq!(
+            again.await.unwrap().unwrap_err().code,
             CoreErrorCode::SigninCancelled
         );
         handle.shutdown().await.unwrap();

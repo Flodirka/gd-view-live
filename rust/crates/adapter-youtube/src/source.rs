@@ -1,0 +1,552 @@
+//! A running YouTube API source: the account check, the broadcast lookup,
+//! the chat read, the mapping and the send.
+//!
+//! The lookup runs at each start: the saved field names a channel or one
+//! broadcast, and the source finds the broadcast's live chat. The chat is
+//! read from the stream endpoint (`liveChatMessages.streamList`); when the
+//! stream fails for another reason than the chat or the quota, the source
+//! polls `liveChatMessages.list` for five minutes and then tries the stream
+//! again, as 0.2.7 does (`youtube.html` 3740-4280). Polling waits at least
+//! the interval the API asks for. The first answer is the chat's backlog:
+//! it sets the start point and sends nothing but deletions.
+
+use crate::api::{camel_keys, Api, Endpoints};
+use crate::chat::{self, ChatSettings, Context, Out};
+use crate::input::{self, Target};
+use crate::jsonstream::JsonStream;
+use crate::stream::{parse_time_ms, StreamState, POLL_INTERVAL};
+use crate::{ADAPTER_ID, WRITE_SCOPE};
+use gdv_core::adapter::{
+    AccountRole, ApiSignin, Engine, PostingAccount, SendFlags, Source, SourceHandle, SourceId,
+    SourceInput, SourceMode, SourceSink,
+};
+use gdv_core::stream::{StreamEdit, StreamEditField, StreamFields, StreamOperation};
+use gdv_core::transport::backoff::Backoff;
+use gdv_core::{CoreError, CoreErrorCode, Kit};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+/// How long the source polls after the stream failed (`LIVE_CHAT_STREAM_RECHECK_MS`).
+const STREAM_RECHECK: Duration = Duration::from_secs(5 * 60);
+/// Wait before the stream opens again after it ended normally.
+const STREAM_REOPEN: Duration = Duration::from_secs(2);
+/// A stream that sends nothing this long is lost.
+const STREAM_IDLE: Duration = Duration::from_secs(120);
+/// Poll intervals while the chat is quiet (`QUIET_CHAT_*`, `youtube.html` 707-711).
+const QUIET_MIN: Duration = Duration::from_millis(2500);
+const QUIET_BACKOFF: Duration = Duration::from_secs(5);
+const QUIET_IDLE: Duration = Duration::from_secs(8);
+/// The poll interval when the API names none.
+const DEFAULT_POLL: Duration = Duration::from_secs(5);
+/// Back-off after a lost read, and after a used-up quota.
+const RETRY_BASE: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+const QUOTA_RETRY: Duration = Duration::from_secs(30 * 60);
+
+type SendRequest = (String, SendFlags, oneshot::Sender<Result<(), CoreError>>);
+
+/// Start a source. Its work runs in a task of the core runtime.
+pub fn start(
+    kit: Kit,
+    endpoints: Endpoints,
+    signin: ApiSignin,
+    input: SourceInput,
+    sink: SourceSink,
+) -> Box<dyn Source> {
+    let (send_tx, send_rx) = mpsc::unbounded_channel();
+    let handle = SourceHandle::new(
+        sink.source_id(),
+        ADAPTER_ID.into(),
+        SourceMode::Api,
+        Engine::Api,
+        send_tx,
+    );
+    let stream = Arc::new(StreamState::new(kit.clone(), endpoints.clone(), signin));
+    let source = YouTubeSource {
+        handle: handle.clone(),
+        sink: sink.clone(),
+        stream: Arc::clone(&stream),
+    };
+    let run = Run {
+        kit,
+        endpoints,
+        signin,
+        sink,
+        handle,
+        stream,
+    };
+    tokio::spawn(run.main(input, send_rx));
+    Box::new(source)
+}
+
+/// The source the core holds.
+struct YouTubeSource {
+    handle: SourceHandle,
+    sink: SourceSink,
+    stream: Arc<StreamState>,
+}
+
+impl Source for YouTubeSource {
+    fn id(&self) -> SourceId {
+        self.handle.id()
+    }
+    fn adapter_id(&self) -> &str {
+        self.handle.adapter_id()
+    }
+    fn mode(&self) -> SourceMode {
+        self.handle.mode()
+    }
+    fn engine(&self) -> Engine {
+        Source::engine(&self.handle)
+    }
+    fn send(&self, text: &str, flags: SendFlags) -> StreamOperation<()> {
+        self.handle.send(text, flags)
+    }
+    fn stop(&self) {
+        self.handle.stop();
+    }
+    fn posting_account(&self) -> Option<PostingAccount> {
+        self.handle.posting_account()
+    }
+    fn stream_edit_fields(&self) -> Vec<StreamEditField> {
+        self.stream.edit_fields()
+    }
+    fn stream_poll_interval(&self) -> Option<Duration> {
+        self.stream.readable().then_some(POLL_INTERVAL)
+    }
+    fn refresh_stream(&self) -> StreamOperation<StreamFields> {
+        let stream = Arc::clone(&self.stream);
+        Box::pin(async move { stream.refresh().await })
+    }
+    fn edit_stream(&self, edit: StreamEdit) -> StreamOperation<()> {
+        let (stream, sink) = (Arc::clone(&self.stream), self.sink.clone());
+        Box::pin(async move {
+            sink.stream_state(stream.edit(edit).await?);
+            Ok(())
+        })
+    }
+}
+
+struct Run {
+    kit: Kit,
+    endpoints: Endpoints,
+    signin: ApiSignin,
+    sink: SourceSink,
+    handle: SourceHandle,
+    stream: Arc<StreamState>,
+}
+
+/// The API with the main account's current token.
+#[derive(Clone)]
+struct Tokens {
+    kit: Kit,
+    endpoints: Endpoints,
+    signin: ApiSignin,
+}
+
+impl Tokens {
+    async fn api(&self) -> Result<(Api, Vec<String>), CoreError> {
+        let token = self
+            .kit
+            .credentials
+            .fresh_api_token(ADAPTER_ID, AccountRole::Main, self.signin)
+            .await?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+        Ok((
+            Api {
+                endpoints: self.endpoints.clone(),
+                token: token.access_token,
+            },
+            token.scopes,
+        ))
+    }
+}
+
+/// The broadcast a start found.
+struct Live {
+    video_id: String,
+    chat_id: Arc<Mutex<String>>,
+    shorts: bool,
+}
+
+impl Run {
+    async fn main(self, input: SourceInput, mut send_rx: mpsc::UnboundedReceiver<SendRequest>) {
+        let stopped = self.handle.stopped();
+        tokio::pin!(stopped);
+        let tokens = Tokens {
+            kit: self.kit.clone(),
+            endpoints: self.endpoints.clone(),
+            signin: self.signin,
+        };
+        let live = tokio::select! {
+            biased;
+            _ = &mut stopped => return,
+            live = self.setup(&tokens, &input) => live,
+        };
+        let live = match live {
+            Ok(live) => live,
+            Err(error) => {
+                log::warn!("code={} part=start", error.code.as_str());
+                self.sink.failed(error);
+                return;
+            }
+        };
+        let chat_id = Arc::clone(&live.chat_id);
+        let reader = Reader {
+            tokens: tokens.clone(),
+            kit: self.kit.clone(),
+            sink: self.sink.clone(),
+            live,
+            page: None,
+            backlog: true,
+            last: None,
+            empty_polls: 0,
+            missing: 0,
+        };
+        let reader = tokio::spawn(reader.run());
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => break,
+                request = send_rx.recv() => match request {
+                    Some((text, _flags, reply)) => {
+                        let (tokens, chat_id) = (tokens.clone(), Arc::clone(&chat_id));
+                        tokio::spawn(async move {
+                            let _ = reply.send(send(&tokens, &chat_id, &text).await);
+                        });
+                    }
+                    None => break,
+                },
+            }
+        }
+        reader.abort();
+    }
+
+    /// Check the account, find the broadcast and its chat.
+    async fn setup(&self, tokens: &Tokens, input: &SourceInput) -> Result<Live, CoreError> {
+        let resolved = input::target(input)?;
+        let (api, _) = tokens.api().await?;
+        let (own_id, own_title) = api
+            .own_channel()
+            .await?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired))?;
+        self.handle
+            .set_posting_account(Some(PostingAccount::new(&own_id, &own_title)));
+        let video_id = match resolved.target {
+            Target::Video(id) => Some(id),
+            Target::Mine => api.own_live_video().await?,
+            Target::Channel(name) => match api.channel_id(&name).await? {
+                Some(id) if id == own_id => api.own_live_video().await?,
+                Some(id) => api.live_video_of(&id).await?,
+                None => return Err(gdv_core::adapter::not_a_channel()),
+            },
+        }
+        .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+        let video = api
+            .video(&video_id)
+            .await?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+        let chat_id = video
+            .pointer("/liveStreamingDetails/activeLiveChatId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?
+            .to_string();
+        let owner = video.pointer("/snippet/channelId").and_then(Value::as_str) == Some(&own_id);
+        self.stream.set_access(video_id.clone(), owner);
+        Ok(Live {
+            video_id,
+            chat_id: Arc::new(Mutex::new(chat_id)),
+            shorts: resolved.shorts,
+        })
+    }
+}
+
+/// Post one message to the broadcast's chat. A token without the write
+/// scope answers `session_expired` with the scope it lacks.
+async fn send(tokens: &Tokens, chat_id: &Mutex<String>, text: &str) -> Result<(), CoreError> {
+    let (api, scopes) = tokens.api().await?;
+    if !scopes.iter().any(|scope| scope == WRITE_SCOPE) {
+        return Err(CoreError::with_data(
+            CoreErrorCode::SessionExpired,
+            json!({ "missing_scope": WRITE_SCOPE }),
+        ));
+    }
+    let chat_id = chat_id.lock().map(|id| id.clone()).unwrap_or_default();
+    api.insert(&chat_id, text).await
+}
+
+/// What a chat read ended with.
+enum Next {
+    /// Read again after this wait.
+    After(Duration),
+    /// The source cannot go on.
+    Stop(CoreError),
+}
+
+/// The chat read of one source.
+struct Reader {
+    tokens: Tokens,
+    kit: Kit,
+    sink: SourceSink,
+    live: Live,
+    page: Option<String>,
+    /// The next answer is the chat's backlog.
+    backlog: bool,
+    /// Publish time of the newest item taken, and the ids taken at it.
+    last: Option<(i64, HashSet<String>)>,
+    empty_polls: u32,
+    /// Consecutive answers that did not find the chat.
+    missing: u32,
+}
+
+impl Reader {
+    async fn run(mut self) {
+        let mut poll_until: Option<Instant> = None;
+        let mut lost = Backoff::new(RETRY_BASE, RETRY_MAX);
+        loop {
+            let polling = poll_until.is_some_and(|until| Instant::now() < until);
+            let result = if polling {
+                self.poll().await
+            } else {
+                poll_until = None;
+                self.stream().await
+            };
+            let next = match result {
+                Ok(wait) => {
+                    lost.reset();
+                    self.missing = 0;
+                    Next::After(wait)
+                }
+                Err(error) => {
+                    self.failed(error, polling, &mut poll_until, &mut lost)
+                        .await
+                }
+            };
+            match next {
+                Next::After(wait) => tokio::time::sleep(wait).await,
+                Next::Stop(error) => {
+                    log::warn!("code={} part=chat", error.code.as_str());
+                    if error.code == CoreErrorCode::LiveChatEnded {
+                        self.sink.stream_state(StreamFields {
+                            live: Some(false),
+                            ..StreamFields::default()
+                        });
+                    }
+                    self.sink.failed(error);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// What to do after a failed read.
+    async fn failed(
+        &mut self,
+        error: CoreError,
+        polling: bool,
+        poll_until: &mut Option<Instant>,
+        lost: &mut Backoff,
+    ) -> Next {
+        match error.code {
+            CoreErrorCode::LiveChatEnded
+            | CoreErrorCode::SessionExpired
+            | CoreErrorCode::SessionMissing
+            | CoreErrorCode::ClientIdMissing => Next::Stop(error),
+            CoreErrorCode::StreamNotLive => self.recover_chat(error).await,
+            CoreErrorCode::QuotaExceeded => {
+                self.sink.lost(error);
+                Next::After(QUOTA_RETRY)
+            }
+            CoreErrorCode::RateLimited => {
+                let wait = error.data["retry_after"]
+                    .as_u64()
+                    .map(Duration::from_secs)
+                    .unwrap_or_else(|| lost.next_delay());
+                self.sink.lost(error);
+                Next::After(wait)
+            }
+            _ => {
+                self.sink.lost(error);
+                if !polling {
+                    // The stream failed: poll for a while, then try it again.
+                    *poll_until = Some(Instant::now() + STREAM_RECHECK);
+                }
+                Next::After(lost.next_delay())
+            }
+        }
+    }
+
+    /// The chat was not found: on the second answer in a row, look the
+    /// broadcast's chat up again (`recoverMissingLiveChat`, `youtube.html`
+    /// 3699-3738). A new chat id replaces the old; none stops the source.
+    async fn recover_chat(&mut self, error: CoreError) -> Next {
+        self.missing += 1;
+        if self.missing < 2 {
+            return Next::After(RETRY_BASE);
+        }
+        let found = match self.tokens.api().await {
+            Ok((api, _)) => api.video(&self.live.video_id).await,
+            Err(error) => Err(error),
+        };
+        let current = self.chat_id();
+        match found {
+            Ok(video) => match video
+                .as_ref()
+                .and_then(|video| video.pointer("/liveStreamingDetails/activeLiveChatId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && *id != current)
+            {
+                Some(id) => {
+                    if let Ok(mut chat_id) = self.live.chat_id.lock() {
+                        *chat_id = id.to_string();
+                    }
+                    self.page = None;
+                    self.backlog = true;
+                    self.missing = 0;
+                    Next::After(RETRY_BASE)
+                }
+                None => Next::Stop(error),
+            },
+            // A failed lookup does not prove the chat is gone.
+            Err(lookup) => {
+                self.sink.lost(lookup);
+                Next::After(RETRY_MAX)
+            }
+        }
+    }
+
+    fn chat_id(&self) -> String {
+        self.live
+            .chat_id
+            .lock()
+            .map(|id| id.clone())
+            .unwrap_or_default()
+    }
+
+    /// Read the chat stream until it ends.
+    async fn stream(&mut self) -> Result<Duration, CoreError> {
+        let (api, _) = self.tokens.api().await?;
+        let mut body = api
+            .chat_stream(&self.chat_id(), self.page.as_deref())
+            .await?;
+        self.sink.connected();
+        let mut parts = JsonStream::default();
+        while let Some(part) = body.chunk(STREAM_IDLE).await? {
+            let answers = parts
+                .push(&part)
+                .ok_or_else(|| CoreError::new(CoreErrorCode::ProtocolError))?;
+            for answer in answers {
+                if let Some(error) = answer.get("error") {
+                    let status = error.get("code").and_then(Value::as_u64).unwrap_or(0);
+                    return Err(crate::api::error_of(status as u16, &answer));
+                }
+                let answer = camel_keys(answer);
+                self.take(&answer);
+                if answer.get("offlineAt").is_some() {
+                    return Err(CoreError::new(CoreErrorCode::LiveChatEnded));
+                }
+            }
+        }
+        Ok(STREAM_REOPEN)
+    }
+
+    /// One poll; the wait before the next.
+    async fn poll(&mut self) -> Result<Duration, CoreError> {
+        let (api, _) = self.tokens.api().await?;
+        let answer = api.chat_page(&self.chat_id(), self.page.as_deref()).await?;
+        self.sink.connected();
+        let count = self.take(&answer);
+        if answer.get("offlineAt").is_some() {
+            return Err(CoreError::new(CoreErrorCode::LiveChatEnded));
+        }
+        self.empty_polls = if count == 0 { self.empty_polls + 1 } else { 0 };
+        let asked = answer
+            .get("pollingIntervalMillis")
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis)
+            .unwrap_or(DEFAULT_POLL);
+        let floor = match self.empty_polls {
+            0 => Duration::ZERO,
+            1..=2 => QUIET_MIN,
+            3..=9 => QUIET_BACKOFF,
+            _ => QUIET_IDLE,
+        };
+        Ok(asked.max(floor))
+    }
+
+    /// Map the new items of one answer; the count of items it held.
+    fn take(&mut self, answer: &Value) -> usize {
+        if let Some(page) = answer.get("nextPageToken").and_then(Value::as_str) {
+            self.page = Some(page.to_string());
+        }
+        let items = answer
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if items.is_empty() {
+            return 0;
+        }
+        let backlog = std::mem::replace(&mut self.backlog, false);
+        let settings = ChatSettings::read(&self.kit.settings);
+        let (texts, video_id) = (self.kit.payload_texts.clone(), self.live.video_id.clone());
+        let ctx = Context {
+            settings: &settings,
+            texts: &texts,
+            shorts: self.live.shorts,
+            video_id: &video_id,
+        };
+        for item in &items {
+            for out in self.new_payloads(item, backlog, &ctx) {
+                match out {
+                    Out::Message(payload) => self.sink.push(payload),
+                    Out::Delete(data) => self.sink.delete(data),
+                }
+            }
+        }
+        items.len()
+    }
+
+    /// The payloads of one item that were not sent yet. A deletion always
+    /// goes out; the rest only for an item newer than the last one taken.
+    fn new_payloads(&mut self, item: &Value, backlog: bool, ctx: &Context) -> Vec<Out> {
+        let out = chat::map(item, ctx);
+        if out.iter().all(|out| matches!(out, Out::Delete(_))) && !out.is_empty() {
+            return out;
+        }
+        let Some(time) = item
+            .pointer("/snippet/publishedAt")
+            .and_then(Value::as_str)
+            .and_then(parse_time_ms)
+        else {
+            return Vec::new();
+        };
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+        let fresh = match &mut self.last {
+            Some((last, _)) if time < *last => false,
+            Some((last, ids)) if time == *last => {
+                let fresh = !id.is_empty() && !ids.contains(id);
+                if fresh {
+                    ids.insert(id.to_string());
+                }
+                fresh
+            }
+            _ => {
+                self.last = Some((time, HashSet::from([id.to_string()])));
+                true
+            }
+        };
+        if !fresh {
+            return Vec::new();
+        }
+        // The backlog sets the start point and sends nothing.
+        if backlog {
+            return Vec::new();
+        }
+        out
+    }
+}

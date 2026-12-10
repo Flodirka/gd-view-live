@@ -47,10 +47,19 @@ string_enum! {
         HttpStatus = "http_status",
         /// The service asked the client to slow down.
         RateLimited = "rate_limited",
+        /// The platform's daily API quota is used up; the engine waits for
+        /// the quota to reset.
+        QuotaExceeded = "quota_exceeded",
+        /// The channel has no live broadcast with a chat now.
+        StreamNotLive = "stream_not_live",
+        /// The platform ended the live chat of the broadcast.
+        LiveChatEnded = "live_chat_ended",
         /// The adapter declares no sign-in for the mode.
         SigninNotDeclared = "signin_not_declared",
         /// The user cancelled the sign-in, or it timed out.
         SigninCancelled = "signin_cancelled",
+        /// A sign-in of the same mode and role waits for the browser.
+        SigninPending = "signin_pending",
         /// The provider refused the sign-in.
         SigninRefused = "signin_refused",
         /// An API sign-in needs the client id of the user's app at the

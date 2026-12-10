@@ -382,6 +382,21 @@ fetch(window.location.pathname, {{ method: 'POST', headers: {{ 'content-type': '
     )
 }
 
+/// How long before its expiry a token is renewed.
+pub const RENEW_BEFORE: Duration = Duration::from_secs(120);
+
+/// True when the token expires within [`RENEW_BEFORE`] and can be renewed.
+pub fn needs_renewal(token: &ApiToken) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    token.refresh_token.is_some()
+        && token
+            .expires_at
+            .is_some_and(|expires_at| expires_at <= now + RENEW_BEFORE.as_secs())
+}
+
 /// Renew a token with its refresh token, sending the client secret when the
 /// vault holds one. The new answer may omit the refresh token; the old one
 /// is kept then.
@@ -405,9 +420,12 @@ pub async fn refresh(
     if let Some(secret) = client.secret() {
         fields.push(("client_secret", secret));
     }
-    let response = http::request(HttpRequest::form(token_address, &fields))
-        .await?
-        .success()?;
+    let response = http::request(HttpRequest::form(token_address, &fields)).await?;
+    // RFC 6749, 5.2: a refused refresh token answers 400 (`invalid_grant`).
+    if response.status == 400 {
+        return Err(CoreError::new(CoreErrorCode::SessionExpired));
+    }
+    let response = response.success()?;
     let mut renewed = token_from(&response.json()?, Some(token))?;
     if renewed.account.is_none() {
         renewed.account = token.account.clone();
