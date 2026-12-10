@@ -11,10 +11,11 @@
 //! it sets the start point and sends nothing but deletions.
 
 use crate::api::{camel_keys, Api, Endpoints};
-use crate::chat::{self, ChatSettings, Context, Out};
+use crate::chat::{self, ChatSettings, Context, NewItems, Out};
 use crate::input::{self, Target};
 use crate::jsonstream::JsonStream;
-use crate::stream::{parse_time_ms, StreamState, POLL_INTERVAL};
+use crate::stickers::{self, Stickers};
+use crate::stream::{StreamState, POLL_INTERVAL};
 use crate::{ADAPTER_ID, WRITE_SCOPE};
 use gdv_core::adapter::{
     AccountRole, ApiSignin, Engine, PostingAccount, SendFlags, Source, SourceHandle, SourceId,
@@ -24,8 +25,7 @@ use gdv_core::stream::{StreamEdit, StreamEditField, StreamFields, StreamOperatio
 use gdv_core::transport::backoff::Backoff;
 use gdv_core::{CoreError, CoreErrorCode, Kit};
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
@@ -195,6 +195,15 @@ impl Run {
             }
         };
         let chat_id = Arc::clone(&live.chat_id);
+        let sticker_list = Arc::new(OnceLock::new());
+        let download = self.kit.settings.flag(stickers::SETTING).then(|| {
+            let (url, list) = (self.endpoints.stickers.clone(), Arc::clone(&sticker_list));
+            tokio::spawn(async move {
+                if let Some(found) = stickers::download(&url).await {
+                    let _ = list.set(found);
+                }
+            })
+        });
         let reader = Reader {
             tokens: tokens.clone(),
             kit: self.kit.clone(),
@@ -202,9 +211,10 @@ impl Run {
             live,
             page: None,
             backlog: true,
-            last: None,
+            last: NewItems::default(),
             empty_polls: 0,
             missing: 0,
+            stickers: sticker_list,
         };
         let reader = tokio::spawn(reader.run());
         loop {
@@ -223,6 +233,9 @@ impl Run {
             }
         }
         reader.abort();
+        if let Some(download) = download {
+            download.abort();
+        }
     }
 
     /// Check the account, find the broadcast and its chat.
@@ -296,11 +309,13 @@ struct Reader {
     page: Option<String>,
     /// The next answer is the chat's backlog.
     backlog: bool,
-    /// Publish time of the newest item taken, and the ids taken at it.
-    last: Option<(i64, HashSet<String>)>,
+    /// The items taken so far.
+    last: NewItems,
     empty_polls: u32,
     /// Consecutive answers that did not find the chat.
     missing: u32,
+    /// Super Sticker images, once the download ends.
+    stickers: Arc<OnceLock<Stickers>>,
 }
 
 impl Reader {
@@ -494,11 +509,13 @@ impl Reader {
         let backlog = std::mem::replace(&mut self.backlog, false);
         let settings = ChatSettings::read(&self.kit.settings);
         let (texts, video_id) = (self.kit.payload_texts.clone(), self.live.video_id.clone());
+        let (list, none) = (Arc::clone(&self.stickers), Stickers::new());
         let ctx = Context {
             settings: &settings,
             texts: &texts,
             shorts: self.live.shorts,
             video_id: &video_id,
+            stickers: list.get().unwrap_or(&none),
         };
         for item in &items {
             for out in self.new_payloads(item, backlog, &ctx) {
@@ -518,29 +535,7 @@ impl Reader {
         if out.iter().all(|out| matches!(out, Out::Delete(_))) && !out.is_empty() {
             return out;
         }
-        let Some(time) = item
-            .pointer("/snippet/publishedAt")
-            .and_then(Value::as_str)
-            .and_then(parse_time_ms)
-        else {
-            return Vec::new();
-        };
-        let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
-        let fresh = match &mut self.last {
-            Some((last, _)) if time < *last => false,
-            Some((last, ids)) if time == *last => {
-                let fresh = !id.is_empty() && !ids.contains(id);
-                if fresh {
-                    ids.insert(id.to_string());
-                }
-                fresh
-            }
-            _ => {
-                self.last = Some((time, HashSet::from([id.to_string()])));
-                true
-            }
-        };
-        if !fresh {
+        if !self.last.take(item) {
             return Vec::new();
         }
         // The backlog sets the start point and sends nothing.

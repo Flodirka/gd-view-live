@@ -3,7 +3,7 @@ name = "gdv-fixture-host"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Test host for the raw-frame fixtures: the core with test control, the Twitch adapter and a local Twitch stand-in. Never shipped."
+description = "Test host for the raw-frame fixtures: the core with test control, the Twitch and YouTube adapters and their local stand-ins. Never shipped."
 
 [[bin]]
 name = "gdv-fixture-host"
@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gdv-core = { path = "../core", features = ["test-control"] }
 gdv-adapter-twitch = { path = "../adapter-twitch", features = ["standin"] }
+gdv-adapter-youtube = { path = "../adapter-youtube", features = ["standin"] }
 serde_json = "1"
 log = "0.4.35"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }

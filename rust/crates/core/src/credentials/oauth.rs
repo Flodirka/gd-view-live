@@ -160,12 +160,12 @@ enum Answer {
 
 impl PendingSignin {
     /// Wait for the answer, check its state and return the token. A timeout
-    /// answers `signin_cancelled`; an error the provider sends back answers
+    /// answers `signin_timeout`; an error the provider sends back answers
     /// `signin_refused`. The browser shows the done or the failed text.
     pub async fn finish(self) -> Result<ApiToken, CoreError> {
         let (answer, socket) = tokio::time::timeout(self.limit, self.receive())
             .await
-            .map_err(|_| CoreError::new(CoreErrorCode::SigninCancelled))??;
+            .map_err(|_| CoreError::new(CoreErrorCode::SigninTimeout))??;
         let result = match answer {
             Ok(Answer::Code(code)) => self.trade(&code).await,
             Ok(Answer::Token(fields)) => token_from(&fields, None),
@@ -662,7 +662,7 @@ mod tests {
         let error = pending.finish().await.unwrap_err();
         let page = browser.await.unwrap();
         assert!(body(&page).contains("test-failed"));
-        assert_eq!(error.code, CoreErrorCode::SigninCancelled);
+        assert_eq!(error.code, CoreErrorCode::SigninTimeout);
     }
 
     #[tokio::test]
@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_code_grant_times_out_as_cancelled() {
+    async fn the_code_grant_times_out() {
         let pending = begin(
             signin(OAuthGrant::CodePkce, Some("http://127.0.0.1:1/token")),
             client(None),
@@ -698,7 +698,7 @@ mod tests {
         .unwrap()
         .with_limit(SHORT);
         let error = pending.finish().await.unwrap_err();
-        assert_eq!(error.code, CoreErrorCode::SigninCancelled);
+        assert_eq!(error.code, CoreErrorCode::SigninTimeout);
     }
 
     #[tokio::test]
@@ -768,7 +768,7 @@ mod tests {
         ));
         let error = pending.finish().await.unwrap_err();
         assert_eq!(body(&browser.await.unwrap()), r#"{"ok":false}"#);
-        assert_eq!(error.code, CoreErrorCode::SigninCancelled);
+        assert_eq!(error.code, CoreErrorCode::SigninTimeout);
     }
 
     #[tokio::test]
@@ -788,13 +788,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_implicit_grant_times_out_as_cancelled() {
+    async fn the_implicit_grant_times_out() {
         let pending = begin(signin(OAuthGrant::Implicit, None), client(None), texts())
             .await
             .unwrap()
             .with_limit(SHORT);
         let error = pending.finish().await.unwrap_err();
-        assert_eq!(error.code, CoreErrorCode::SigninCancelled);
+        assert_eq!(error.code, CoreErrorCode::SigninTimeout);
     }
 
     /// A stray request (a prefetch, another local process) gets an answer;

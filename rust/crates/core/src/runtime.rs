@@ -240,7 +240,7 @@ async fn sign_in(
     adapter_id: String,
     mode: SourceMode,
     role: AccountRole,
-) -> Result<(), CoreError> {
+) -> Result<Option<CoreErrorCode>, CoreError> {
     let data = adapter_signin(&registry, &adapter_id)?;
     let not_declared = || signin_not_declared(&adapter_id, mode, role);
     match mode {
@@ -262,7 +262,13 @@ async fn sign_in(
                 });
             }
             let token = pending.finish().await?;
-            kit.credentials.set_api_token(&adapter_id, role, &token)
+            kit.credentials.set_api_token(&adapter_id, role, &token)?;
+            // A provider that names the granted access may grant less than
+            // the adapter asks for.
+            Ok(
+                partial_access(signin.scopes, &token.scopes)
+                    .then_some(CoreErrorCode::SigninPartial),
+            )
         }
         SourceMode::Website => {
             if role != AccountRole::Main {
@@ -274,9 +280,19 @@ async fn sign_in(
                 .clone()
                 .ok_or_else(|| not_implemented("website_signin"))?;
             let session = flow.sign_in(&adapter_id, signin).await?;
-            kit.credentials.set_website_session(&adapter_id, &session)
+            kit.credentials.set_website_session(&adapter_id, &session)?;
+            Ok(None)
         }
     }
+}
+
+/// True when the provider named the granted access and it lacks one of the
+/// declared scopes. A provider that names nothing is taken at its word.
+fn partial_access(declared: &[&str], granted: &[String]) -> bool {
+    !granted.is_empty()
+        && !declared
+            .iter()
+            .all(|scope| granted.iter().any(|granted| granted == scope))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -585,32 +601,48 @@ async fn run(
                 );
                 let events = events.clone();
                 let signed_hub = hub.clone();
+                let credentials = kit.credentials.clone();
                 tokio::spawn(async move {
                     let result = tokio::select! {
                         result = work => result,
                         _ = cancelled => Err(CoreError::new(CoreErrorCode::SigninCancelled)),
                     };
-                    match &result {
-                        Ok(()) => {
+                    // Every end is an event: how it ended, and whether a
+                    // credential is stored now.
+                    let (signed_in, code) = match &result {
+                        Ok(code) => {
                             // Running sources take the new credential.
                             if let Some(hub) = &signed_hub {
                                 let _ = hub.restart_signed_in(&adapter_id, mode).await;
                             }
-                            let _ = events.send(CoreEvent::SigninChanged {
-                                adapter_id,
-                                mode,
-                                role,
-                                signed_in: true,
-                            });
+                            (true, *code)
                         }
-                        Err(error) => log::warn!(
-                            "code=signin_failed adapter={adapter_id} mode={} role={} reason={}",
-                            mode.as_str(),
-                            role.as_str(),
-                            error.code.as_str()
-                        ),
-                    }
-                    let _ = reply.send(result);
+                        Err(error) => {
+                            log::warn!(
+                                "code=signin_failed adapter={adapter_id} mode={} role={} reason={}",
+                                mode.as_str(),
+                                role.as_str(),
+                                error.code.as_str()
+                            );
+                            let stored = match mode {
+                                SourceMode::Api => credentials
+                                    .api_token(&adapter_id, role)
+                                    .is_ok_and(|token| token.is_some()),
+                                SourceMode::Website => credentials
+                                    .website_session(&adapter_id)
+                                    .is_ok_and(|session| session.is_some()),
+                            };
+                            (stored, Some(error.code))
+                        }
+                    };
+                    let _ = events.send(CoreEvent::SigninChanged {
+                        adapter_id,
+                        mode,
+                        role,
+                        signed_in,
+                        code,
+                    });
+                    let _ = reply.send(result.map(|_| ()));
                 });
             }
             CoreCommand::SigninCancel {
@@ -657,6 +689,7 @@ async fn run(
                         mode,
                         role,
                         signed_in: false,
+                        code: None,
                     });
                 }
                 let _ = reply.send(result.map(|_| ()));
@@ -1154,6 +1187,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn partial_access_is_a_declared_scope_the_provider_did_not_grant() {
+        let granted = |scopes: &[&str]| scopes.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(partial_access(&["read", "write"], &granted(&["read"])));
+        assert!(!partial_access(
+            &["read", "write"],
+            &granted(&["write", "read", "extra"])
+        ));
+        // A provider that names no access is taken at its word.
+        assert!(!partial_access(&["read", "write"], &[]));
+    }
+
     /// A `bot` sign-in opens no browser: it publishes its authorize address
     /// in `signin_link` and waits on the loopback like a `main` sign-in. A
     /// role the mode does not have is refused; sign-out of `bot` keeps `main`.
@@ -1224,6 +1269,26 @@ mod tests {
             waiting.await.unwrap().unwrap_err().code,
             CoreErrorCode::SigninCancelled
         );
+        // The end is an event too, with its code; no credential is stored.
+        let ended = loop {
+            if let Ok(CoreEvent::SigninChanged {
+                role,
+                signed_in,
+                code,
+                ..
+            }) = events.recv().await
+            {
+                break (role, signed_in, code);
+            }
+        };
+        assert_eq!(
+            ended,
+            (
+                AccountRole::Bot,
+                false,
+                Some(CoreErrorCode::SigninCancelled)
+            )
+        );
         assert_eq!(
             handle
                 .signin_start("test", SourceMode::Website, AccountRole::Bot)
@@ -1249,7 +1314,10 @@ mod tests {
             .unwrap();
         let changed = loop {
             if let Ok(CoreEvent::SigninChanged {
-                role, signed_in, ..
+                role,
+                signed_in,
+                code: None,
+                ..
             }) = events.recv().await
             {
                 break (role, signed_in);

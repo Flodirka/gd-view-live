@@ -1404,6 +1404,7 @@ dependencies = [
 name = "gdv-adapter-youtube"
 version = "0.1.0"
 dependencies = [
+ "gdv-adapter-youtube",
  "gdv-core",
  "log",
  "serde_json",

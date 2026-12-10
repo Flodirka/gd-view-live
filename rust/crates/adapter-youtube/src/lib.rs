@@ -8,6 +8,9 @@ pub mod chat;
 pub mod input;
 pub mod jsonstream;
 pub mod source;
+#[cfg(feature = "standin")]
+pub mod standin;
+pub mod stickers;
 pub mod stream;
 
 use api::Endpoints;

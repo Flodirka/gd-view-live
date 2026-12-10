@@ -103,12 +103,17 @@ pub enum CoreEvent {
         source_id: Option<u64>,
         payload: Value,
     },
-    /// A mode and account role of an adapter signed in or out.
+    /// A sign-in ended, or a mode and account role of an adapter signed
+    /// out. `signed_in` tells whether a credential is stored now; `code`
+    /// tells how a sign-in ended when it did not end with the full access:
+    /// a failure code, or `signin_partial`. A sign-out has no code.
     SigninChanged {
         adapter_id: String,
         mode: SourceMode,
         role: AccountRole,
         signed_in: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<CoreErrorCode>,
     },
     /// A sign-in that does not open the system browser waits on its loopback
     /// listener; `address` is the provider's authorize address for the user
@@ -875,6 +880,7 @@ mod tests {
                 mode: SourceMode::Api,
                 role: AccountRole::Bot,
                 signed_in: true,
+                code: None,
             },
             "signin_link" => CoreEvent::SigninLink {
                 adapter_id: "test".into(),

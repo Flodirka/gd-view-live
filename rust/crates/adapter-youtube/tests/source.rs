@@ -1,172 +1,17 @@
 //! A YouTube source against a local stand-in of the Data API on 127.0.0.1.
 //! Every case uses synthetic names, ids and tokens.
 
-use gdv_adapter_youtube::api::Endpoints;
+use gdv_adapter_youtube::standin::{Answer, Standin};
 use gdv_adapter_youtube::{YouTube, WRITE_SCOPE};
 use gdv_core::adapter::{AccountRole, Adapter, Engine, SendFlags, Source, SourceInput, SourceMode};
 use gdv_core::credentials::ApiToken;
 use gdv_core::{CoreErrorCode, Ingest, Kit, SourceId, SourceSignal, SourceSink, StreamEdit};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 const TOKEN: &str = "standin-google-token-41c2";
 const WAIT: Duration = Duration::from_secs(5);
-
-/// One stand-in answer.
-#[derive(Clone)]
-enum Answer {
-    Json(u16, Value),
-    /// A chunked stream: each part goes out after a short pause; `hold`
-    /// keeps the connection open after the last part.
-    Stream {
-        parts: Vec<String>,
-        hold: bool,
-    },
-}
-
-/// One request the stand-in read.
-#[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    target: String,
-    body: Value,
-    authorization: String,
-}
-
-/// Queued answers per method and path.
-type Queues = Vec<(String, VecDeque<Answer>)>;
-
-/// The stand-in: queued answers per path; the last one of a path repeats.
-#[derive(Clone, Default)]
-struct Standin {
-    answers: Arc<Mutex<Queues>>,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-impl Standin {
-    fn answer(&self, method_path: &str, answer: Answer) {
-        let mut answers = self.answers.lock().unwrap();
-        match answers.iter_mut().find(|(key, _)| key == method_path) {
-            Some((_, queue)) => queue.push_back(answer),
-            None => answers.push((method_path.to_string(), VecDeque::from([answer]))),
-        }
-    }
-
-    fn next(&self, method_path: &str) -> Answer {
-        let mut answers = self.answers.lock().unwrap();
-        match answers.iter_mut().find(|(key, _)| key == method_path) {
-            Some((_, queue)) if queue.len() > 1 => queue.pop_front().unwrap(),
-            Some((_, queue)) => queue.front().cloned().unwrap(),
-            None => Answer::Json(
-                404,
-                json!({ "error": { "code": 404, "errors": [{ "reason": "notFound" }] } }),
-            ),
-        }
-    }
-
-    fn seen(&self, method_path: &str) -> Vec<Seen> {
-        self.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|seen| {
-                format!("{} {}", seen.method, seen.target.split('?').next().unwrap()) == method_path
-            })
-            .cloned()
-            .collect()
-    }
-
-    async fn serve(self) -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    return;
-                };
-                tokio::spawn(self.clone().one(socket));
-            }
-        });
-        port
-    }
-
-    async fn one(self, mut socket: TcpStream) {
-        let mut raw = Vec::new();
-        let mut buffer = [0u8; 8192];
-        let (head, body) = loop {
-            let read = socket.read(&mut buffer).await.unwrap_or(0);
-            if read == 0 {
-                return;
-            }
-            raw.extend_from_slice(&buffer[..read]);
-            let text = String::from_utf8_lossy(&raw).to_string();
-            if let Some(end) = text.find("\r\n\r\n") {
-                let length = text[..end]
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|v| v.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap_or(0);
-                if raw.len() >= end + 4 + length {
-                    break (
-                        text[..end].to_string(),
-                        text[end + 4..end + 4 + length].to_string(),
-                    );
-                }
-            }
-        };
-        let mut lines = head.lines();
-        let mut request = lines.next().unwrap().split(' ');
-        let (method, target) = (
-            request.next().unwrap().to_string(),
-            request.next().unwrap().to_string(),
-        );
-        let authorization = lines
-            .find_map(|line| line.strip_prefix("authorization: ").map(str::to_string))
-            .unwrap_or_default();
-        let path = target.split('?').next().unwrap().to_string();
-        self.seen.lock().unwrap().push(Seen {
-            method: method.clone(),
-            target: target.clone(),
-            body: serde_json::from_str(&body).unwrap_or(Value::Null),
-            authorization,
-        });
-        match self.next(&format!("{method} {path}")) {
-            Answer::Json(status, body) => {
-                let body = body.to_string();
-                let answer = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(answer.as_bytes()).await;
-            }
-            Answer::Stream { parts, hold } => {
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n")
-                    .await;
-                for part in parts {
-                    tokio::time::sleep(Duration::from_millis(30)).await;
-                    let chunk = format!("{:x}\r\n{part}\r\n", part.len());
-                    if socket.write_all(chunk.as_bytes()).await.is_err() {
-                        return;
-                    }
-                }
-                if hold {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                }
-                let _ = socket.write_all(b"0\r\n\r\n").await;
-            }
-        }
-        let _ = socket.shutdown().await;
-    }
-}
 
 fn item(id: &str, at: &str, text: &str) -> Value {
     json!({
@@ -178,44 +23,6 @@ fn item(id: &str, at: &str, text: &str) -> Value {
     })
 }
 
-/// The answers of a signed-in owner with one live broadcast.
-fn owner_live(standin: &Standin) {
-    standin.answer(
-        "GET /channels",
-        Answer::Json(
-            200,
-            json!({ "items": [{ "id": "UCown", "snippet": { "title": "Own Channel" } }] }),
-        ),
-    );
-    standin.answer(
-        "GET /liveBroadcasts",
-        Answer::Json(
-            200,
-            json!({ "items": [{ "id": "video_one_1", "snippet": { "liveChatId": "chat_one" } }] }),
-        ),
-    );
-    standin.answer(
-        "GET /videos",
-        Answer::Json(
-            200,
-            json!({ "items": [{
-        "id": "video_one_1",
-        "snippet": { "channelId": "UCown", "title": "Old title", "categoryId": "20",
-            "description": "keep this", "tags": ["one"], "channelTitle": "Own Channel" },
-        "liveStreamingDetails": { "activeLiveChatId": "chat_one",
-            "actualStartTime": "2026-01-01T10:00:00Z", "concurrentViewers": "12" },
-    }] }),
-        ),
-    );
-    standin.answer(
-        "GET /videoCategories",
-        Answer::Json(
-            200,
-            json!({ "items": [{ "snippet": { "title": "Gaming" } }] }),
-        ),
-    );
-}
-
 struct Running {
     source: Box<dyn Source>,
     signals: mpsc::UnboundedReceiver<Ingest>,
@@ -224,7 +31,6 @@ struct Running {
 
 impl Running {
     async fn start(name: &str, standin: &Standin, scopes: &[&str], input: SourceInput) -> Self {
-        let port = standin.clone().serve().await;
         let profile = gdv_core::temp_profile(&format!("youtube-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profile);
         let kit = Kit::open(&profile);
@@ -236,12 +42,7 @@ impl Running {
         kit.credentials
             .set_api_token("youtube", AccountRole::Main, &token)
             .unwrap();
-        let adapter = YouTube::with_endpoints(
-            kit,
-            Endpoints {
-                api: format!("http://127.0.0.1:{port}"),
-            },
-        );
+        let adapter = YouTube::with_endpoints(kit, standin.serve().await);
         let (tx, signals) = mpsc::unbounded_channel();
         let sink = SourceSink::new(SourceId(7), Engine::Api, 1, tx);
         let source = adapter
@@ -298,7 +99,7 @@ fn payloads(signals: &[SourceSignal]) -> Vec<Value> {
 #[tokio::test]
 async fn messages_arrive_once_and_in_order_after_the_backlog() {
     let standin = Standin::default();
-    owner_live(&standin);
+    standin.owner_live();
     let backlog =
         json!({ "items": [item("m0", "2026-01-01T10:00:00Z", "old")], "nextPageToken": "p1" });
     let live = json!({ "items": [item("m1", "2026-01-01T10:01:00Z", "first"), item("m2", "2026-01-01T10:01:00Z", "second")], "nextPageToken": "p2" });
@@ -311,7 +112,6 @@ async fn messages_arrive_once_and_in_order_after_the_backlog() {
                 format!("{live},\n{{\"ite"),
                 format!("ms\":[]}},{repeat}"),
             ],
-            hold: true,
         },
     );
     let mut running = Running::start(
@@ -343,12 +143,11 @@ async fn messages_arrive_once_and_in_order_after_the_backlog() {
 #[tokio::test]
 async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
     let standin = Standin::default();
-    owner_live(&standin);
+    standin.owner_live();
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
             parts: vec!["[".into()],
-            hold: true,
         },
     );
     standin.answer(
@@ -379,12 +178,11 @@ async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
     drop(running);
 
     let standin = Standin::default();
-    owner_live(&standin);
+    standin.owner_live();
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
             parts: vec!["[".into()],
-            hold: true,
         },
     );
     let mut running = Running::start(
@@ -411,12 +209,11 @@ async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
 #[tokio::test]
 async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
     let standin = Standin::default();
-    owner_live(&standin);
+    standin.owner_live();
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
             parts: vec!["[".into()],
-            hold: true,
         },
     );
     standin.answer(
@@ -478,7 +275,7 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
 #[tokio::test]
 async fn a_used_up_quota_is_reported_and_a_chat_end_stops_the_source() {
     let standin = Standin::default();
-    owner_live(&standin);
+    standin.owner_live();
     let quota = json!({ "error": { "code": 403, "errors": [{ "reason": "quotaExceeded" }] } });
     standin.answer("GET /liveChat/messages/stream", Answer::Json(403, quota));
     let mut running = Running::start(
@@ -500,14 +297,14 @@ async fn a_used_up_quota_is_reported_and_a_chat_end_stops_the_source() {
     assert_eq!(standin.seen("GET /liveChat/messages/stream").len(), 1);
     drop(running);
 
-    let standin = Standin::default();
-    owner_live(&standin);
+    let mut standin = Standin::default();
+    standin.hold = false;
+    standin.owner_live();
     let ended = json!({ "items": [], "offlineAt": "2026-01-01T11:00:00Z" });
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
             parts: vec![format!("[{ended}]")],
-            hold: false,
         },
     );
     let mut running = Running::start(
@@ -571,7 +368,7 @@ async fn a_channel_with_no_broadcast_fails_with_a_code() {
 #[tokio::test]
 async fn a_failed_stream_falls_back_to_polling_at_the_asked_interval() {
     let standin = Standin::default();
-    owner_live(&standin);
+    standin.owner_live();
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Json(500, json!({ "error": { "code": 500 } })),

@@ -1,13 +1,16 @@
-//! gdv-fixture-host: the core with test control, the Twitch adapter and a
-//! local Twitch stand-in in one test process, for the raw-frame fixtures in
-//! `contract/fixtures-twitch`. It is never shipped: the production core links
+//! gdv-fixture-host: the core with test control, the Twitch and YouTube
+//! adapters and their local stand-ins in one test process, for the raw-frame
+//! fixtures in `contract/fixtures-twitch` and `contract/fixtures-youtube`. It is never shipped: the production core links
 //! no adapter. The fixture runner starts it as it starts `gdv-core` (same
 //! environment, same test-control port). Its extension methods, reached by
-//! the fixture step `platform`, start a Twitch source on the stand-in, feed
-//! the stand-in raw IRC and EventSub frames, and report the Helix sends.
+//! the fixture step `platform`, start a source on a stand-in, feed the
+//! stand-in raw frames (Twitch IRC and EventSub, YouTube chat answers) and
+//! report the sends.
 
 use gdv_adapter_twitch::standin::{Answers, Standin};
 use gdv_adapter_twitch::Twitch;
+use gdv_adapter_youtube::standin::{Answer, Standin as YouTubeStandin};
+use gdv_adapter_youtube::YouTube;
 use gdv_core::adapter::{AccountRole, SourceInput, SourceMode};
 use gdv_core::credentials::ApiToken;
 use gdv_core::handle::CoreEvent;
@@ -23,16 +26,20 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 const ADAPTER: &str = "twitch";
+const YOUTUBE: &str = gdv_adapter_youtube::ADAPTER_ID;
 /// The channel every fixture source reads.
 const CHANNEL: &str = "test_channel";
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Host {
     standin: Standin,
+    youtube: YouTubeStandin,
     kit: Kit,
-    /// The one saved Twitch source; every fixture restarts it, so its id
-    /// (the `tid` a reply names) stays the same for the run.
+    /// The one saved source of each adapter; every fixture restarts it, so
+    /// its id (the `tid` a reply names) stays the same for the run.
     source: Mutex<Option<SourceId>>,
+    /// The saved YouTube source of each input.
+    youtube_sources: Mutex<HashMap<String, SourceId>>,
 }
 
 fn bad_params(what: &str) -> CoreError {
@@ -58,6 +65,32 @@ fn answers(value: &Value) -> Answers {
             .unwrap_or(202),
         ..Answers::default()
     }
+}
+
+/// Start a saved source again and wait until it is connected.
+async fn restart(handle: &CoreHandle, id: SourceId) -> Result<(), CoreError> {
+    let mut events = handle.subscribe();
+    handle.source_restart(id).await?;
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match events.recv().await {
+                Ok(CoreEvent::SourceState { info })
+                    if info.id == id && info.state == SourceState::Connected =>
+                {
+                    return Ok(())
+                }
+                Ok(CoreEvent::SourceState { info }) if info.id == id => {
+                    if let SourceState::Error { code } = info.state {
+                        return Err(CoreError::new(code));
+                    }
+                }
+                Err(RecvError::Closed) => return Err(CoreError::new(CoreErrorCode::NotRunning)),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CoreError::new(CoreErrorCode::ConnectFailed))?
 }
 
 impl Host {
@@ -88,7 +121,6 @@ impl Host {
                     .sign_out(ADAPTER, SourceMode::Api, AccountRole::Main)?;
             }
         }
-        let mut events = handle.subscribe();
         let id = match saved {
             Some(id) => id,
             None => {
@@ -103,29 +135,7 @@ impl Host {
                 id
             }
         };
-        handle.source_restart(id).await?;
-        tokio::time::timeout(WAIT, async {
-            loop {
-                match events.recv().await {
-                    Ok(CoreEvent::SourceState { info })
-                        if info.id == id && info.state == SourceState::Connected =>
-                    {
-                        return Ok(())
-                    }
-                    Ok(CoreEvent::SourceState { info }) if info.id == id => {
-                        if let SourceState::Error { code } = info.state {
-                            return Err(CoreError::new(code));
-                        }
-                    }
-                    Err(RecvError::Closed) => {
-                        return Err(CoreError::new(CoreErrorCode::NotRunning))
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .map_err(|_| CoreError::new(CoreErrorCode::ConnectFailed))??;
+        restart(&handle, id).await?;
         if token.is_some() {
             self.subscriptions_settled().await;
         }
@@ -179,6 +189,93 @@ impl Host {
     }
 }
 
+impl Host {
+    /// Start the fixture's YouTube source: the stand-in owner with one live
+    /// broadcast, the stored main token with `scopes`, `stickers` as the
+    /// sticker list, then the saved source of `input` (a handle or an
+    /// address; none reads the signed-in channel) started again. Its first
+    /// chat answer, the backlog, is one item older than every fixture item.
+    async fn youtube_source(&self, params: Value, handle: CoreHandle) -> Result<Value, CoreError> {
+        let input = params["input"].as_str().unwrap_or_default().to_string();
+        let saved: Vec<SourceId> = self.youtube_sources.lock().unwrap().values().copied().collect();
+        for saved in saved {
+            handle.source_stop(saved).await?;
+        }
+        let standin = &self.youtube;
+        standin.reset();
+        standin.owner_live();
+        standin.answer("GET /liveChat/messages/stream", Answer::Live);
+        standin.answer("POST /liveChat/messages", Answer::Json(200, json!({ "id": "sent" })));
+        let stickers = params["stickers"].as_object();
+        let list = stickers.into_iter().flatten().fold(String::new(), |list, (id, address)| {
+            format!("{list}{id},{}\n", address.as_str().unwrap_or_default())
+        });
+        standin.answer("GET /stickers.csv", Answer::Text(list));
+        let scopes = params["scopes"].as_array().into_iter().flatten();
+        self.kit.credentials.set_api_token(
+            YOUTUBE,
+            AccountRole::Main,
+            &ApiToken {
+                access_token: "fixture-google-token".into(),
+                scopes: scopes.filter_map(Value::as_str).map(str::to_string).collect(),
+                ..ApiToken::default()
+            },
+        )?;
+        let saved = self.youtube_sources.lock().unwrap().get(&input).copied();
+        let id = match saved {
+            Some(id) => id,
+            None => {
+                let source = if input.contains("://") {
+                    SourceInput::Url(input.clone())
+                } else {
+                    SourceInput::Username(input.clone())
+                };
+                let id = handle.source_add(YOUTUBE, SourceMode::Api, source).await?;
+                self.youtube_sources.lock().unwrap().insert(input, id);
+                id
+            }
+        };
+        restart(&handle, id).await?;
+        if stickers.is_some() {
+            // The list downloads beside the chat; let it land first.
+            let _ = tokio::time::timeout(WAIT, async {
+                while standin.seen("GET /stickers.csv").is_empty() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        standin.push(&json!({ "items": [{
+            "id": "backlog",
+            "snippet": { "type": "textMessageEvent", "publishedAt": "2026-01-01T09:00:00Z",
+                "displayMessage": "backlog", "textMessageDetails": { "messageText": "backlog" } },
+            "authorDetails": { "channelId": "UCbacklog", "displayName": "backlog_one" },
+        }] }));
+        Ok(json!({ "source": id.0 }))
+    }
+
+    /// Hand the open chat stream the fixture's `answers`, in order.
+    fn youtube_items(&self, params: &Value) -> Result<Value, CoreError> {
+        for answer in params["answers"]
+            .as_array()
+            .ok_or_else(|| bad_params("answers"))?
+        {
+            self.youtube.push(answer);
+        }
+        Ok(json!({ "state": true }))
+    }
+
+    /// The bodies of the chat sends so far, oldest first.
+    fn youtube_sends(&self) -> Value {
+        self.youtube
+            .seen("POST /liveChat/messages")
+            .into_iter()
+            .map(|seen| seen.body)
+            .collect()
+    }
+}
+
 struct Extension(Arc<Host>);
 
 impl ControlExtension for Extension {
@@ -188,6 +285,9 @@ impl ControlExtension for Extension {
             "twitch_source" => Box::pin(async move { host.source(params, handle).await }),
             "twitch_frames" => Box::pin(async move { host.frames(&params) }),
             "twitch_sends" => Box::pin(async move { Ok(host.sends()) }),
+            "youtube_source" => Box::pin(async move { host.youtube_source(params, handle).await }),
+            "youtube_items" => Box::pin(async move { host.youtube_items(&params) }),
+            "youtube_sends" => Box::pin(async move { Ok(host.youtube_sends()) }),
             _ => return None,
         })
     }
@@ -205,17 +305,24 @@ fn main() {
         .build()
         .expect("runtime");
     let standin = runtime.block_on(Standin::start(Answers::default()));
+    let youtube = YouTubeStandin::default();
+    let youtube_endpoints = runtime.block_on(youtube.serve());
     let kit = Kit::open(&profile);
-    let adapter = Arc::new(Twitch::with_endpoints(
-        kit.clone(),
-        standin.endpoints.clone(),
-    ));
+    let adapters: Vec<Arc<dyn gdv_core::adapter::Adapter>> = vec![
+        Arc::new(Twitch::with_endpoints(
+            kit.clone(),
+            standin.endpoints.clone(),
+        )),
+        Arc::new(YouTube::with_endpoints(kit.clone(), youtube_endpoints)),
+    ];
     let host = Arc::new(Host {
         standin,
+        youtube,
         kit: kit.clone(),
         source: Mutex::new(None),
+        youtube_sources: Mutex::default(),
     });
-    let core = match start_with_control(config, kit, vec![adapter], Arc::new(Extension(host))) {
+    let core = match start_with_control(config, kit, adapters, Arc::new(Extension(host))) {
         Ok(core) => core,
         Err(error) => {
             eprintln!("core start failed: {error}");

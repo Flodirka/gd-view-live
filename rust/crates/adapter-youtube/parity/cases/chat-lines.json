@@ -1,0 +1,143 @@
+{
+ "settings": {},
+ "videoId": "video_one_1",
+ "answers": [
+  {
+   "items": [
+    {
+     "id": "m1",
+     "snippet": {
+      "type": "TEXT_MESSAGE_EVENT",
+      "publishedAt": "2026-01-01T10:00:00Z",
+      "displayMessage": "hello <b>&</b> 'all'",
+      "textMessageDetails": {
+       "messageText": "hello <b>&</b> 'all'"
+      }
+     },
+     "authorDetails": {
+      "displayName": "@viewer_one",
+      "channelId": "UCviewer1",
+      "profileImageUrl": "https://example.invalid/a1",
+      "isChatOwner": false,
+      "isChatModerator": false,
+      "isChatSponsor": false
+     }
+    },
+    {
+     "id": "m2",
+     "snippet": {
+      "type": "textMessageEvent",
+      "publishedAt": "2026-01-01T10:00:01Z",
+      "displayMessage": "mod line",
+      "textMessageDetails": {
+       "messageText": "mod line"
+      }
+     },
+     "authorDetails": {
+      "displayName": "owner_one",
+      "channelId": "UCowner",
+      "profileImageUrl": "https://example.invalid/a2",
+      "isChatOwner": true,
+      "isChatModerator": true,
+      "isChatSponsor": true
+     }
+    },
+    {
+     "id": "m3",
+     "snippet": {
+      "type": "textMessageEvent",
+      "publishedAt": "2026-01-01T10:00:01Z",
+      "displayMessage": "member line",
+      "textMessageDetails": {
+       "messageText": "member line"
+      }
+     },
+     "authorDetails": {
+      "displayName": "member_one",
+      "channelId": "UCmember1",
+      "profileImageUrl": "https://example.invalid/a3",
+      "isChatOwner": false,
+      "isChatModerator": false,
+      "isChatSponsor": true
+     }
+    },
+    {
+     "id": "m4",
+     "snippet": {
+      "type": "textMessageEvent",
+      "publishedAt": "2026-01-01T10:00:02Z",
+      "displayMessage": "a reply",
+      "textMessageDetails": {
+       "messageText": "a reply"
+      }
+     },
+     "authorDetails": {
+      "displayName": "viewer_two",
+      "channelId": "UCviewer2",
+      "profileImageUrl": "https://example.invalid/a4",
+      "isChatOwner": false,
+      "isChatModerator": false,
+      "isChatSponsor": false
+     }
+    },
+    {
+     "id": "m5",
+     "snippet": {
+      "type": "textMessageEvent",
+      "publishedAt": "2026-01-01T10:00:03Z",
+      "displayMessage": "!ban viewer_one",
+      "textMessageDetails": {
+       "messageText": "!ban viewer_one"
+      }
+     },
+     "authorDetails": {
+      "displayName": "viewer_two",
+      "channelId": "UCviewer2",
+      "profileImageUrl": "",
+      "isChatOwner": false,
+      "isChatModerator": false,
+      "isChatSponsor": false
+     }
+    }
+   ]
+  },
+  {
+   "items": [
+    {
+     "id": "m3",
+     "snippet": {
+      "type": "textMessageEvent",
+      "publishedAt": "2026-01-01T10:00:01Z",
+      "displayMessage": "member line",
+      "textMessageDetails": {
+       "messageText": "member line"
+      }
+     },
+     "authorDetails": {
+      "displayName": "member_one",
+      "channelId": "UCmember1",
+      "profileImageUrl": "https://example.invalid/a3",
+      "isChatOwner": false,
+      "isChatModerator": false,
+      "isChatSponsor": true
+     }
+    },
+    {
+     "id": "d1",
+     "snippet": {
+      "type": "MESSAGE_DELETED_EVENT",
+      "publishedAt": "2026-01-01T10:00:04Z",
+      "messageDeletedDetails": {
+       "deletedMessageId": "m5"
+      }
+     },
+     "authorDetails": {
+      "displayName": "owner_one",
+      "channelId": "UCowner",
+      "isChatOwner": true
+     }
+    }
+   ]
+  }
+ ]
+}

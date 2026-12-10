@@ -11,12 +11,15 @@ use serde_json::{json, Map, Value};
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub api: String,
+    /// Google's Super Sticker list (`stickers::LIST_URL`).
+    pub stickers: String,
 }
 
 impl Default for Endpoints {
     fn default() -> Self {
         Self {
             api: "https://www.googleapis.com/youtube/v3".into(),
+            stickers: crate::stickers::LIST_URL.into(),
         }
     }
 }

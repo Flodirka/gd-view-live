@@ -56,12 +56,17 @@ string_enum! {
         LiveChatEnded = "live_chat_ended",
         /// The adapter declares no sign-in for the mode.
         SigninNotDeclared = "signin_not_declared",
-        /// The user cancelled the sign-in, or it timed out.
+        /// The user cancelled the sign-in.
         SigninCancelled = "signin_cancelled",
+        /// No answer came from the browser in time.
+        SigninTimeout = "signin_timeout",
         /// A sign-in of the same mode and role waits for the browser.
         SigninPending = "signin_pending",
         /// The provider refused the sign-in.
         SigninRefused = "signin_refused",
+        /// The provider granted only part of the access the adapter asks for;
+        /// the account is signed in with less.
+        SigninPartial = "signin_partial",
         /// An API sign-in needs the client id of the user's app at the
         /// provider, and the vault holds none.
         ClientIdMissing = "client_id_missing",

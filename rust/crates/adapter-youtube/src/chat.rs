@@ -4,11 +4,11 @@
 //! with the same fields and `type` values. Pure: the source decides which
 //! items are new.
 
+use crate::stickers::Stickers;
 use gdv_core::htmltag::escape_html;
 use gdv_core::kit::{PayloadTexts, SettingsView};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::collections::HashSet;
 
 const OWNER: &str = "👑";
 const MODERATOR: &str = "🛡️";
@@ -42,6 +42,8 @@ pub struct Context<'a> {
     /// `youtubeshorts` instead of `youtube`.
     pub shorts: bool,
     pub video_id: &'a str,
+    /// Super Sticker images; empty when the source has no list.
+    pub stickers: &'a Stickers,
 }
 
 impl Context<'_> {
@@ -205,6 +207,41 @@ fn with_meta(mut payload: Map<String, Value>, item: &Value) -> Value {
     Value::Object(payload)
 }
 
+/// Which items are new (`processLiveChatResponseData`, `youtube.html`
+/// 4556-4560): an item newer than the last one taken, or one at the same
+/// time with an id not taken yet. An item with no author that is not a ban
+/// is not taken and does not move the start point.
+#[derive(Debug, Default)]
+pub struct NewItems {
+    last: Option<(i64, HashSet<String>)>,
+}
+
+impl NewItems {
+    pub fn take(&mut self, item: &Value) -> bool {
+        let banned = item.pointer("/snippet/userBannedDetails").is_some()
+            || item_type(item) == "userBannedEvent";
+        if item.get("authorDetails").is_none() && !banned {
+            return false;
+        }
+        let Some(time) = item
+            .pointer("/snippet/publishedAt")
+            .and_then(Value::as_str)
+            .and_then(crate::stream::parse_time_ms)
+        else {
+            return false;
+        };
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+        match &mut self.last {
+            Some((last, _)) if time < *last => false,
+            Some((last, ids)) if time == *last => !id.is_empty() && ids.insert(id.to_string()),
+            _ => {
+                self.last = Some((time, HashSet::from([id.to_string()])));
+                true
+            }
+        }
+    }
+}
+
 /// Every payload of one item, in the page's order: a deletion, a ban, the
 /// chat line, then the item's event.
 pub fn map(item: &Value, ctx: &Context) -> Vec<Out> {
@@ -251,7 +288,9 @@ pub fn map(item: &Value, ctx: &Context) -> Vec<Out> {
         return out;
     }
     let author = Author::of(item);
+    let gift_details = snippet.get("giftDetails");
     let special = banned.is_some()
+        || gift_details.is_some()
         || snippet.get("superChatDetails").is_some()
         || matches!(
             kind.as_str(),
@@ -285,6 +324,10 @@ pub fn map(item: &Value, ctx: &Context) -> Vec<Out> {
         _ => None,
     };
     out.extend(event.map(Out::Message));
+    if kind == "giftEvent" || gift_details.is_some() {
+        let details = gift_details.unwrap_or(&Value::Null);
+        out.push(Out::Message(gift(item, details, &author, ctx)));
+    }
     if let Some(details) = snippet.get("superChatDetails") {
         out.push(Out::Message(super_chat(item, details, &author, ctx)));
     }
@@ -374,22 +417,8 @@ fn super_chat(item: &Value, details: &Value, author: &Author, ctx: &Context) -> 
     with_meta(keep_moderator(payload, author), item)
 }
 
-/// YouTube's published sticker catalog (`YOUTUBE_SUPER_STICKER_IMAGES`,
-/// `youtube.html` 7789-8129): id, tab, image address, one per line.
-fn sticker_image(id: &str) -> Option<&'static str> {
-    static CATALOG: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    CATALOG
-        .get_or_init(|| {
-            include_str!("stickers.tsv")
-                .lines()
-                .filter_map(|line| line.split_once('\t'))
-                .collect()
-        })
-        .get(id)
-        .copied()
-}
-
-/// `processSuperSticker`, `youtube.html` 8131-8200.
+/// `processSuperSticker`, `youtube.html` 8131-8200. A sticker with an
+/// image in the list has no text; one without shows its text.
 fn super_sticker(item: &Value, details: &Value, author: &Author, ctx: &Context) -> Value {
     let display = text(item, "/snippet/displayMessage");
     // The display text ends with `: "message"` when the viewer wrote one.
@@ -406,7 +435,11 @@ fn super_sticker(item: &Value, details: &Value, author: &Author, ctx: &Context) 
         .find(|text| !text.is_empty())
         .map(str::to_string)
         .unwrap_or(fallback);
-    let image = sticker_image(text(details, "/superStickerMetadata/stickerId")).unwrap_or_default();
+    let image = ctx
+        .stickers
+        .get(text(details, "/superStickerMetadata/stickerId"))
+        .map(String::as_str)
+        .unwrap_or_default();
     let chatmessage = if image.is_empty() {
         ctx.escape(&shown)
     } else {
@@ -428,6 +461,97 @@ fn super_sticker(item: &Value, details: &Value, author: &Author, ctx: &Context) 
     );
     payload.insert("chatname".into(), json!(ctx.escape(&author.name)));
     with_meta(keep_moderator(payload, author), item)
+}
+
+/// `parseYouTubeGiftInteger`: a whole number, at least 0; a text may have
+/// thousands commas.
+fn gift_count(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_f64().map(|number| number.max(0.0) as u64),
+        Value::String(text) => {
+            let text = text.replace(',', "");
+            let text = text.trim();
+            let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+            let end = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
+            let number: u64 = digits[..end].parse().ok()?;
+            Some(if text.starts_with('-') { 0 } else { number })
+        }
+        _ => None,
+    }
+}
+
+/// A jewels gift (`processYouTubeGift`, `youtube.html` 7343-7415).
+fn gift(item: &Value, details: &Value, author: &Author, ctx: &Context) -> Value {
+    let (name, alt, url) = (
+        text(details, "/giftName"),
+        text(details, "/altText"),
+        text(details, "/giftUrl"),
+    );
+    let label = [name, alt]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| ctx.texts.get("youtube-gift-label", "Gift"));
+    let jewels = details
+        .get("jewelsAmount")
+        .and_then(gift_count)
+        .filter(|jewels| *jewels > 0);
+    let jewel_text = jewels.map(|jewels| format!("{jewels} Jewels"));
+    let sent = ctx.texts.get("youtube-gift-sent-message", "sent a gift");
+    let own = match &jewel_text {
+        Some(jewel_text) => format!("{sent}: {label} ({jewel_text})"),
+        None => format!("{sent}: {label}"),
+    };
+    let message = ctx.alert_text(own, text(item, "/snippet/displayMessage"));
+    let marks = author.marks();
+    let mut youtube_gift = Map::new();
+    for (key, value) in [("giftName", name), ("altText", alt)] {
+        if !value.is_empty() {
+            youtube_gift.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(jewels) = jewels {
+        youtube_gift.insert("jewelsAmount".into(), json!(jewels));
+    }
+    if !url.is_empty() {
+        youtube_gift.insert("giftUrl".into(), json!(url));
+    }
+    let mut meta = json!({ "youtubeGift": youtube_gift });
+    if let Some(id) = item.get("id").and_then(Value::as_str) {
+        meta["messageId"] = json!(id);
+    }
+    let mut payload = event_payload(
+        ctx,
+        author,
+        &[
+            (
+                "chatbadges",
+                if marks.is_empty() {
+                    badges(&["🎁"])
+                } else {
+                    badges(&marks)
+                },
+            ),
+            ("backgroundColor", json!("")),
+            ("textColor", json!("#111")),
+            ("chatmessage", json!(ctx.escape(&message))),
+            (
+                "hasDonation",
+                json!(jewel_text.unwrap_or_else(|| "1 YouTube Gift".into())),
+            ),
+            ("membership", json!("")),
+            ("subtitle", json!(label)),
+            ("event", json!("jeweldonation")),
+            ("meta", meta),
+        ],
+    );
+    payload.insert("chatname".into(), json!(ctx.escape(&author.name)));
+    if !url.is_empty() {
+        payload.insert("contentimg".into(), json!(url));
+    }
+    Value::Object(keep_moderator(payload, author))
 }
 
 /// The shared form of the membership events: name escaped, member color.
@@ -614,12 +738,26 @@ fn user_banned(item: &Value, details: &Value, ctx: &Context) -> Vec<Out> {
         .trim_start_matches('@')
         .to_string();
     let user_id = text(user, "/channelId");
-    let duration = details
-        .get("banDurationSeconds")
-        .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
-        .unwrap_or(0);
-    let ban_type = text(details, "/banType").to_ascii_lowercase();
-    let temporary = ban_type == "temporary";
+    // `normalizeYouTubeBanDurationSeconds`: the digits of the value, above 0.
+    let duration = match details.get("banDurationSeconds") {
+        Some(Value::String(text)) => text
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0),
+        Some(value) => value.as_f64().map_or(0, |value| value.max(0.0) as u64),
+        None => 0,
+    };
+    // `normalizeYouTubeBanType`: 1 or a text with "perm" is permanent; 2 or
+    // a text with "temp" is temporary.
+    let ban_type = match details.get("banType") {
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::String(text)) => text.trim().to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let temporary = ban_type == "2" || ban_type.contains("temp");
+    let permanent_type = ban_type == "1" || (!temporary && ban_type.contains("perm"));
     let published = text(item, "/snippet/publishedAt");
     let ends_at = (duration > 0)
         .then(|| crate::stream::add_seconds(published, duration))
@@ -637,7 +775,7 @@ fn user_banned(item: &Value, details: &Value, ctx: &Context) -> Vec<Out> {
         "moderatorId": text(item, "/authorDetails/channelId"),
         "reason": "",
         "durationSeconds": if duration > 0 { json!(duration) } else { Value::Null },
-        "permanent": ban_type == "permanent" || (duration == 0 && !temporary),
+        "permanent": permanent_type || (duration == 0 && !temporary),
         "bannedAt": published,
         "endsAt": ends_at,
     });
@@ -659,12 +797,15 @@ fn user_banned(item: &Value, details: &Value, ctx: &Context) -> Vec<Out> {
 mod tests {
     use super::*;
 
+    static NO_STICKERS: std::sync::LazyLock<Stickers> = std::sync::LazyLock::new(Stickers::new);
+
     fn ctx_with<'a>(settings: &'a ChatSettings, texts: &'a PayloadTexts) -> Context<'a> {
         Context {
             settings,
             texts,
             shorts: false,
             video_id: "video_one_1",
+            stickers: &NO_STICKERS,
         }
     }
 
@@ -779,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn a_super_sticker_resolves_its_catalog_image() {
+    fn a_super_sticker_has_its_image_from_the_list_else_its_text() {
         let (settings, texts) = (ChatSettings::default(), PayloadTexts::default());
         let item = json!({
             "id": "k1",
@@ -791,17 +932,16 @@ mod tests {
         let out = messages(map(&item, &ctx_with(&settings, &texts)));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["event"], json!("supersticker"));
-        assert_eq!(out[0]["chatmessage"], json!(""));
-        assert!(out[0]["contentimg"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://lh3."));
-        let mut unknown = item.clone();
-        unknown["snippet"]["superStickerDetails"]["superStickerMetadata"]["stickerId"] =
-            json!("none");
-        let out = messages(map(&unknown, &ctx_with(&settings, &texts)));
         assert_eq!(out[0]["chatmessage"], json!("$2.00 from viewer_one"));
         assert_eq!(out[0]["contentimg"], json!(""));
+        let stickers = crate::stickers::parse("biggest_fans_brb,https://example.invalid/brb");
+        let ctx = Context {
+            stickers: &stickers,
+            ..ctx_with(&settings, &texts)
+        };
+        let out = messages(map(&item, &ctx));
+        assert_eq!(out[0]["chatmessage"], json!(""));
+        assert_eq!(out[0]["contentimg"], json!("https://example.invalid/brb"));
     }
 
     #[test]
@@ -819,7 +959,7 @@ mod tests {
         assert_eq!(out[0]["chatmessage"], json!("gifted 5"));
         assert_eq!(out[0]["subtitle"], json!("5 x Gold"));
         assert_eq!(out[0]["membership"], json!("gift_giver"));
-        texts.set(HashMap::from([(
+        texts.set(std::collections::HashMap::from([(
             "membership-gifted-verb".into(),
             "schenkte".into(),
         )]));
