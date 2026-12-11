@@ -118,7 +118,7 @@ async fn messages_arrive_once_and_in_order_after_the_backlog() {
         "order",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     let (_, connected) = running
@@ -165,7 +165,7 @@ async fn an_empty_first_answer_ends_the_backlog() {
         "empty-backlog",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     let mut texts = Vec::new();
@@ -195,7 +195,7 @@ async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
         "send",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     running
@@ -226,7 +226,7 @@ async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
         "readonly",
         &standin,
         &["https://www.googleapis.com/auth/youtube.readonly"],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     running
@@ -264,7 +264,7 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
         "state",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     running
@@ -319,7 +319,7 @@ async fn a_used_up_quota_is_reported_and_a_chat_end_stops_the_source() {
         "quota",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     let (_, lost) = running
@@ -348,7 +348,7 @@ async fn a_used_up_quota_is_reported_and_a_chat_end_stops_the_source() {
         "ended",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     let (before, failed) = running
@@ -423,7 +423,7 @@ async fn a_failed_stream_falls_back_to_polling_at_the_asked_interval() {
         "polling",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username(String::new()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     let (_, lost) = running

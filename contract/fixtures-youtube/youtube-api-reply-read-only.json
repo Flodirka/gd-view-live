@@ -26,7 +26,7 @@
             "https://www.googleapis.com/auth/youtube.readonly",
             "https://www.googleapis.com/auth/youtube.channel-memberships.creator"
           ],
-          "input": ""
+          "input": "own_channel"
         }
       }
     },

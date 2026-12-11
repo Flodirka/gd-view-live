@@ -1,8 +1,10 @@
 //! A running YouTube API source: the account check, the broadcast lookup,
 //! the chat read, the mapping and the send.
 //!
-//! The lookup runs at each start: the saved field names a channel or one
-//! broadcast, and the source finds the broadcast's live chat. The chat is
+//! The lookup runs at each start: the saved field names a channel, and the
+//! source finds the channel's live broadcast and its chat. The signed-in
+//! channel's broadcast is found without a search; it can be edited and
+//! written to as the owner. The chat is
 //! read from the stream endpoint (`liveChatMessages.streamList`); when the
 //! stream fails for another reason than the chat or the quota, the source
 //! polls `liveChatMessages.list` for five minutes and then tries the stream
@@ -12,7 +14,7 @@
 
 use crate::api::{camel_keys, Api, Endpoints};
 use crate::chat::{self, ChatSettings, Context, NewItems, Out};
-use crate::input::{self, Target};
+use crate::input;
 use crate::jsonstream::JsonStream;
 use crate::stickers::{self, Stickers};
 use crate::stream::{StreamState, POLL_INTERVAL};
@@ -169,7 +171,6 @@ impl Tokens {
 struct Live {
     video_id: String,
     chat_id: Arc<Mutex<String>>,
-    shorts: bool,
 }
 
 impl Run {
@@ -240,7 +241,7 @@ impl Run {
 
     /// Check the account, find the broadcast and its chat.
     async fn setup(&self, tokens: &Tokens, input: &SourceInput) -> Result<Live, CoreError> {
-        let resolved = input::target(input)?;
+        let channel = input::channel(input)?;
         let (api, _) = tokens.api().await?;
         let (own_id, own_title) = api
             .own_channel()
@@ -248,14 +249,10 @@ impl Run {
             .ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired))?;
         self.handle
             .set_posting_account(Some(PostingAccount::new(&own_id, &own_title)));
-        let video_id = match resolved.target {
-            Target::Video(id) => Some(id),
-            Target::Mine => api.own_live_video().await?,
-            Target::Channel(name) => match api.channel_id(&name).await? {
-                Some(id) if id == own_id => api.own_live_video().await?,
-                Some(id) => api.live_video_of(&id).await?,
-                None => return Err(gdv_core::adapter::not_a_channel()),
-            },
+        let video_id = match api.channel_id(&channel).await? {
+            Some(id) if id == own_id => api.own_live_video().await?,
+            Some(id) => api.live_video_of(&id).await?,
+            None => return Err(gdv_core::adapter::not_a_channel()),
         }
         .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
         let video = api
@@ -273,7 +270,6 @@ impl Run {
         Ok(Live {
             video_id,
             chat_id: Arc::new(Mutex::new(chat_id)),
-            shorts: resolved.shorts,
         })
     }
 }
@@ -515,7 +511,8 @@ impl Reader {
         let ctx = Context {
             settings: &settings,
             texts: &texts,
-            shorts: self.live.shorts,
+            // Shorts is a source setting of its own, not the saved field.
+            shorts: false,
             video_id: &video_id,
             stickers: list.get().unwrap_or(&none),
         };

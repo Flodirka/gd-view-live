@@ -193,7 +193,7 @@ impl Host {
     /// Start the fixture's YouTube source: the stand-in owner with one live
     /// broadcast, the stored main token with `scopes`, `stickers` as the
     /// sticker list, then the saved source of `input` (a handle or an
-    /// address; none reads the signed-in channel) started again. Its first
+    /// channel address) started again. Its first
     /// chat answer, the backlog, is one item older than every fixture item.
     async fn youtube_source(&self, params: Value, handle: CoreHandle) -> Result<Value, CoreError> {
         let input = params["input"].as_str().unwrap_or_default().to_string();

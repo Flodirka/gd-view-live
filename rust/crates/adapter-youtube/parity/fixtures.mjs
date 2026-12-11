@@ -35,7 +35,7 @@ function sourceStep(input, grant = scopes) {
       method: 'youtube_source',
       params: {
         scopes: grant,
-        input: input.shorts ? `https://www.youtube.com/shorts/${input.videoId}` : '',
+        input: 'own_channel',
         ...(input.stickers ? { stickers: input.stickers } : {}),
       },
     },
@@ -94,7 +94,6 @@ const fixtures = [
   fixture('youtube-api-chat-text-only', ['B2:capture-textonly'], 'chat-text-only'),
   fixture('youtube-api-chat-member-only', ['B2:capture-message'], 'chat-member-only'),
   fixture('youtube-api-events', ['B2:capture-events', 'B2:capture-donation'], 'events'),
-  fixture('youtube-api-events-text-only-shorts', ['B2:capture-events', 'B2:capture-textonly'], 'events-text-only'),
   replyFixture('youtube-api-reply', scopes, [sent]),
   replyFixture('youtube-api-reply-read-only', scopes.filter((scope) => scope !== writeScope), []),
 ];

@@ -27,7 +27,7 @@
             "https://www.googleapis.com/auth/youtube.channel-memberships.creator",
             "https://www.googleapis.com/auth/youtube.force-ssl"
           ],
-          "input": ""
+          "input": "own_channel"
         }
       }
     },
