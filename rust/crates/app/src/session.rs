@@ -2,6 +2,8 @@
 //! and starts or stops the one core session (`docs/CONTRACT.md` B9).
 
 use gdv_core::{CoreEvent, CoreHandle, SessionState, SourceInfo};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use tokio::sync::broadcast::error::RecvError;
 
 /// What the button shows. As 0.2.7: a running session shows Stop; an idle
@@ -42,6 +44,49 @@ pub fn toggle(core: &CoreHandle, runtime: &tokio::runtime::Runtime) {
             }
         }
         Err(error) => log::error!("code={} data={}", error.code.as_str(), error.data),
+    }
+}
+
+/// The button clicks: one thread with one runtime runs each toggle. A click
+/// while a toggle runs is ignored, so a double click cannot start and then stop.
+pub struct Toggle {
+    busy: Arc<AtomicBool>,
+    clicks: mpsc::Sender<()>,
+}
+
+impl Toggle {
+    pub fn spawn(core: CoreHandle) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        Self::spawn_with(move || toggle(&core, &runtime))
+    }
+
+    fn spawn_with(mut run: impl FnMut() + Send + 'static) -> std::io::Result<Self> {
+        let busy = Arc::new(AtomicBool::new(false));
+        let (clicks, received) = mpsc::channel();
+        let done = Arc::clone(&busy);
+        std::thread::Builder::new()
+            .name("gdv-session-toggle".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                for () in received {
+                    run();
+                    done.store(false, Ordering::Release);
+                }
+            })?;
+        Ok(Self { busy, clicks })
+    }
+
+    /// Toggle the session, or ignore the click while a toggle runs. Return
+    /// whether the click was taken.
+    pub fn click(&self) -> bool {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let taken = self.clicks.send(()).is_ok();
+        if !taken {
+            self.busy.store(false, Ordering::Release);
+        }
+        taken
     }
 }
 
@@ -116,6 +161,36 @@ mod tests {
             assert!(Instant::now() < end, "button never showed {want:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_click_while_a_toggle_runs_is_ignored() {
+        let (release, wait) = mpsc::channel::<()>();
+        let (ran, runs) = mpsc::channel::<()>();
+        let toggle = Toggle::spawn_with(move || {
+            ran.send(()).unwrap();
+            wait.recv().unwrap();
+        })
+        .unwrap();
+        let limit = Duration::from_secs(5);
+
+        assert!(toggle.click());
+        runs.recv_timeout(limit).unwrap();
+        assert!(
+            !toggle.click(),
+            "a second click during the toggle was taken"
+        );
+        release.send(()).unwrap();
+
+        let end = Instant::now() + limit;
+        while !toggle.click() {
+            assert!(Instant::now() < end, "the toggle never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        runs.recv_timeout(limit).unwrap();
+        release.send(()).unwrap();
+        // The ignored click never runs later.
+        assert!(runs.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]

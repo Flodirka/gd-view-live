@@ -24,6 +24,7 @@ export global Strings {
     in property <string> tab-automation;
     in property <string> start-session;
     in property <string> stop-session;
+    in property <string> add-a-platform-first;
     in property <string> session-options;
     in property <string> settings;
 }
@@ -129,6 +130,7 @@ export component AppWindow inherits Window {
                                     icon: root.session-running ? IconName.square : IconName.play;
                                     kind: root.session-running ? ButtonKind.normal : ButtonKind.primary;
                                     enabled: root.session-ready;
+                                    tooltip: root.session-ready ? "" : Strings.add-a-platform-first;
                                     radius-right: 0;
                                     clicked => { root.session-clicked(); }
                                 }

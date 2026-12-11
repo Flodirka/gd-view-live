@@ -458,9 +458,15 @@ impl SourceRunner {
         Ok(self.session_state())
     }
 
+    /// Stop every running saved source, as 0.2.7 `stop()`: also a disabled
+    /// one started with `source_restart`. Ad hoc sources keep running.
     /// Return the stopped ids so the hub also clears their reply tracking.
     pub(crate) fn stop_session(&mut self) -> Vec<SourceId> {
-        let ids = self.session.source_ids.clone();
+        let ids: Vec<SourceId> = self
+            .running_ids()
+            .into_iter()
+            .filter(|id| self.sources[id].saved)
+            .collect();
         for &id in &ids {
             self.stop(id);
         }

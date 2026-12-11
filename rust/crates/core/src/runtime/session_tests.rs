@@ -256,3 +256,48 @@ async fn an_async_source_failure_does_not_stop_the_session_or_its_other_sources(
     handle.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn session_stop_stops_every_running_saved_source() {
+    let dir = temp_profile("session-stop-all");
+    let handle = start_test_core(&dir, Arc::new(TestAdapter::default()));
+    let enabled = handle
+        .source_add("test", SourceMode::Website, "test_channel", true, true)
+        .await
+        .unwrap();
+    let disabled = handle
+        .source_add("test", SourceMode::Api, "test_channel", false, true)
+        .await
+        .unwrap();
+    let mut events = handle.subscribe();
+    handle.session_start().await.unwrap();
+    handle.source_restart(disabled).await.unwrap();
+    let other = handle
+        .source_start(
+            "test",
+            SourceMode::Website,
+            SourceInput::Username("unsaved_channel".into()),
+        )
+        .await
+        .unwrap();
+    for id in [enabled, disabled, other] {
+        if handle.source_state(id).await.unwrap() != SourceState::Connected {
+            wait_for_state(&mut events, id, &SourceState::Connected).await;
+        }
+    }
+
+    assert_eq!(
+        handle.session_stop().await.unwrap(),
+        SessionStatus::default()
+    );
+    for id in [enabled, disabled] {
+        assert_eq!(handle.source_state(id).await.unwrap(), SourceState::Stopped);
+    }
+    assert_eq!(
+        handle.source_state(other).await.unwrap(),
+        SourceState::Connected
+    );
+    handle.source_stop(other).await.unwrap();
+    handle.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
