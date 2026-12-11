@@ -8,7 +8,7 @@
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, OverlayStatus};
 use crate::js::js_parse_int;
-use crate::media::{self, MediaKind, StoredMedia};
+use crate::media::{self, StoredMedia};
 use crate::settings::SettingsStore;
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
@@ -499,26 +499,22 @@ async fn serve_media(
         .header(CONTENT_SECURITY_POLICY, "sandbox");
     let mut start = 0;
     let mut length = size;
-    if record.kind != MediaKind::Image {
-        response = response.header(ACCEPT_RANGES, "bytes");
-        let mut ranges = headers.get_all(RANGE).iter();
-        if let Some(header) = ranges.next() {
-            if let Some((first, last)) =
-                media_range(header, size).filter(|_| ranges.next().is_none())
-            {
-                start = first;
-                length = last - first + 1;
-                response = response
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(CONTENT_RANGE, format!("bytes {first}-{last}/{size}"));
-            } else {
-                return response
-                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                    .header(CONTENT_RANGE, format!("bytes */{size}"))
-                    .header(CONTENT_LENGTH, 0)
-                    .body(full(Bytes::new()))
-                    .ok();
-            }
+    response = response.header(ACCEPT_RANGES, "bytes");
+    let mut ranges = headers.get_all(RANGE).iter();
+    if let Some(header) = ranges.next() {
+        if let Some((first, last)) = media_range(header, size).filter(|_| ranges.next().is_none()) {
+            start = first;
+            length = last - first + 1;
+            response = response
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(CONTENT_RANGE, format!("bytes {first}-{last}/{size}"));
+        } else {
+            return response
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(CONTENT_RANGE, format!("bytes */{size}"))
+                .header(CONTENT_LENGTH, 0)
+                .body(full(Bytes::new()))
+                .ok();
         }
     }
     let body = if head || length == 0 {
@@ -560,6 +556,7 @@ fn with_common_headers(mut response: Response<OverlayBody>) -> Response<OverlayB
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::MediaKind;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -691,6 +688,11 @@ mod tests {
         let (status, headers, _) = request(port, "GET", &audio_url, "Range: bytes=48-\r\n").await;
         assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
         assert!(headers.contains("content-range: bytes */48"));
+        let (status, headers, body) =
+            request(port, "GET", &image_url, "Range: bytes=0-0\r\n").await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(headers.contains(&format!("content-range: bytes 0-0/{}", IMAGE.len())));
+        assert_eq!(body, IMAGE[..1]);
 
         assert_eq!(
             handle
