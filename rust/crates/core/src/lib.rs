@@ -46,7 +46,8 @@ pub use adapter::{
 pub use error::{CoreError, CoreErrorCode};
 pub use handle::{
     command_name, event_name, Account, CoreCommand, CoreEvent, CoreHandle, OverlayStatus,
-    RelayStatus, SigninClientStatus, StreamSubscription, COMMAND_CATALOG, EVENT_CATALOG,
+    RelayStatus, SessionFailure, SessionState, SessionStatus, SigninClientStatus,
+    StreamSubscription, COMMAND_CATALOG, EVENT_CATALOG,
 };
 pub use hub::{HubEvent, HubHandle, HubMessage, SendResult};
 pub use kit::Kit;

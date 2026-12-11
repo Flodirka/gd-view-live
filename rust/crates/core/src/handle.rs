@@ -57,6 +57,29 @@ pub struct SigninClientStatus {
     pub redirect_address: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    #[default]
+    Idle,
+    Running,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionFailure {
+    pub source_id: SourceId,
+    pub code: CoreErrorCode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionStatus {
+    pub state: SessionState,
+    /// Enabled saved sources with a running engine, including reconnects.
+    pub source_ids: Vec<SourceId>,
+    /// Enabled saved sources whose engines failed and cannot reconnect.
+    pub failures: Vec<SessionFailure>,
+}
+
 /// Coded events. Payloads carry data, never sentences.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -84,6 +107,9 @@ pub enum CoreEvent {
     /// `localWebSocket` event. It never matches a child of the emitted key.
     SettingsChanged {
         key: String,
+    },
+    SessionChanged {
+        status: SessionStatus,
     },
     /// One source changed state: started, connected, switched engine or
     /// stopped with a code.
@@ -164,6 +190,15 @@ pub enum CoreCommand {
         frame: Value,
         reply: oneshot::Sender<Result<Option<Value>, CoreError>>,
     },
+    SessionStart {
+        reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
+    },
+    SessionState {
+        reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
+    },
+    SessionStop {
+        reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
+    },
     /// Every known source: running, failed, and saved sources that are
     /// stopped.
     Sources {
@@ -204,7 +239,8 @@ pub enum CoreCommand {
     AdaptersList {
         reply: oneshot::Sender<Result<Vec<AdapterInfo>, CoreError>>,
     },
-    /// Parse the field and save a new stopped source.
+    /// Parse the field and save a new source. Start it if the session is running
+    /// and the source is enabled.
     SourceAdd {
         adapter_id: String,
         mode: SourceMode,
@@ -332,6 +368,9 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "overlay_status",
     "relay_status",
     "send",
+    "session_start",
+    "session_state",
+    "session_stop",
     "settings_get",
     "settings_set",
     "shutdown",
@@ -360,6 +399,7 @@ pub const EVENT_CATALOG: &[&str] = &[
     "overlay_status",
     "relay_error",
     "relay_status",
+    "session_changed",
     "settings_changed",
     "shutdown",
     "signin_changed",
@@ -489,6 +529,23 @@ impl CoreHandle {
     /// Setup declarations for all registered adapters, in registration order.
     pub async fn adapters_list(&self) -> Result<Vec<AdapterInfo>, CoreError> {
         self.request(|reply| CoreCommand::AdaptersList { reply })
+            .await
+    }
+
+    /// Start the enabled saved sources. A running session is left as it is.
+    pub async fn session_start(&self) -> Result<SessionStatus, CoreError> {
+        self.request(|reply| CoreCommand::SessionStart { reply })
+            .await
+    }
+
+    pub async fn session_state(&self) -> Result<SessionStatus, CoreError> {
+        self.request(|reply| CoreCommand::SessionState { reply })
+            .await
+    }
+
+    /// Stop the session and its sources. An idle session is left as it is.
+    pub async fn session_stop(&self) -> Result<SessionStatus, CoreError> {
+        self.request(|reply| CoreCommand::SessionStop { reply })
             .await
     }
 
@@ -732,6 +789,9 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::OverlayStart { .. } => "overlay_start",
         CoreCommand::OverlayRotateToken { .. } => "overlay_rotate_token",
         CoreCommand::HubFrame { .. } => "hub_frame",
+        CoreCommand::SessionStart { .. } => "session_start",
+        CoreCommand::SessionState { .. } => "session_state",
+        CoreCommand::SessionStop { .. } => "session_stop",
         CoreCommand::Sources { .. } => "source_list",
         CoreCommand::SourceState { .. } => "source_state",
         CoreCommand::SourceStart { .. } => "source_start",
@@ -771,6 +831,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::OverlayStatus { .. } => "overlay_status",
         CoreEvent::OverlayError { .. } => "overlay_error",
         CoreEvent::SettingsChanged { .. } => "settings_changed",
+        CoreEvent::SessionChanged { .. } => "session_changed",
         CoreEvent::SourceState { .. } => "source_state",
         CoreEvent::SourceConnection { .. } => "source_connection",
         CoreEvent::SourcesChanged => "sources_changed",
@@ -823,6 +884,15 @@ mod tests {
             },
             "hub_frame" => CoreCommand::HubFrame {
                 frame: Value::Null,
+                reply: oneshot::channel().0,
+            },
+            "session_start" => CoreCommand::SessionStart {
+                reply: oneshot::channel().0,
+            },
+            "session_state" => CoreCommand::SessionState {
+                reply: oneshot::channel().0,
+            },
+            "session_stop" => CoreCommand::SessionStop {
                 reply: oneshot::channel().0,
             },
             "source_list" => CoreCommand::Sources {
@@ -970,6 +1040,9 @@ mod tests {
             },
             "settings_changed" => CoreEvent::SettingsChanged {
                 key: "probe".into(),
+            },
+            "session_changed" => CoreEvent::SessionChanged {
+                status: SessionStatus::default(),
             },
             "source_state" => CoreEvent::SourceState {
                 info: SourceInfo {

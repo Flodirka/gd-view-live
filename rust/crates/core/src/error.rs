@@ -44,6 +44,8 @@ string_enum! {
         SessionMissing = "session_missing",
         /// The stored sign-in is no longer accepted.
         SessionExpired = "session_expired",
+        /// No saved source is enabled for a new session.
+        SessionNoSource = "session_no_source",
         /// The chat answered with data the engine cannot read.
         ProtocolError = "protocol_error",
         /// The service answered with an HTTP status that is not a success.

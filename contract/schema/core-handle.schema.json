@@ -192,6 +192,33 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": { "const": "session_start" }
+          },
+          "description": "Start the enabled saved sources. A running session is left as it is. Answer: session_status; error `session_no_source` if starting with no enabled saved source."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": { "const": "session_state" }
+          },
+          "description": "Read the current session. Answer: session_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": { "const": "session_stop" }
+          },
+          "description": "Stop the session and its running sources. Stopping an idle session succeeds. Answer: session_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": [
             "command",
             "args"
@@ -374,7 +401,7 @@
               }
             }
           },
-          "description": "Save a new source and flags in the profile; it is not started. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `source_exists`, the adapter's input error (for example `input_not_a_channel`), or `settings_io`."
+          "description": "Save a new source and flags in the profile. An enabled source starts during a running session. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `source_exists`, the adapter's input error (for example `input_not_a_channel`), or `settings_io`."
         },
         {
           "type": "object",
@@ -417,7 +444,7 @@
               }
             }
           },
-          "description": "Update a saved source. A running source restarts when the mode or parsed input changes. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, `source_exists`, the adapter's input error (for example `input_not_a_channel`), `settings_io`, or a restart failure."
+          "description": "Update a saved source. A running session starts enabled sources and stops disabled ones. A mode or parsed input change restarts a running source unless the running session disables it. Session-managed failures appear in session_status. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, `source_exists`, the adapter's input error (for example `input_not_a_channel`), `settings_io`, or a restart failure outside a session."
         },
         {
           "type": "object",
@@ -853,6 +880,16 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["event", "status"],
+          "properties": {
+            "event": { "const": "session_changed" },
+            "status": { "$ref": "#/$defs/session_status" }
+          },
+          "description": "The session state, running source ids, or failures changed."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": [
             "event",
             "info"
@@ -1161,6 +1198,7 @@
         "connection_lost",
         "session_missing",
         "session_expired",
+        "session_no_source",
         "protocol_error",
         "http_status",
         "rate_limited",
@@ -1190,6 +1228,34 @@
     "source_id": {
       "type": "integer",
       "minimum": 0
+    },
+    "session_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "source_ids", "failures"],
+      "properties": {
+        "state": { "enum": ["idle", "running"] },
+        "source_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/source_id" },
+          "description": "Enabled saved sources with a running engine, ordered by id."
+        },
+        "failures": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_id", "code"],
+            "properties": {
+              "source_id": { "$ref": "#/$defs/source_id" },
+              "code": { "$ref": "#/$defs/error_code" }
+            }
+          },
+          "description": "Enabled saved sources that failed without an engine left running, ordered by id."
+        }
+      }
     },
     "source_input": {
       "type": "object",

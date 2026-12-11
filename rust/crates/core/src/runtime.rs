@@ -496,6 +496,24 @@ async fn run(
                     None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
                 };
             }
+            CoreCommand::SessionStart { reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.start_session().await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            CoreCommand::SessionState { reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.session_state().await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
+            CoreCommand::SessionStop { reply } => {
+                let _ = match &hub {
+                    Some(hub) => reply.send(hub.stop_session().await),
+                    None => reply.send(Err(no_hub())),
+                };
+            }
             CoreCommand::SourceStart {
                 adapter_id,
                 mode,
@@ -802,6 +820,9 @@ async fn run(
     }
     let _ = events.send(CoreEvent::Shutdown);
 }
+
+#[cfg(test)]
+mod session_tests;
 
 #[cfg(test)]
 mod setup_tests;
