@@ -17,6 +17,68 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": {
+              "const": "media_add"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path"],
+              "properties": {
+                "path": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "description": "Register a selected local file. Answer: media_asset."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": {
+              "const": "media_list"
+            }
+          },
+          "description": "List registered media. Answer: an array of media_asset."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": {
+              "const": "media_relink"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "path"],
+              "properties": {
+                "id": { "$ref": "#/$defs/media_id" },
+                "path": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "description": "Replace the file at an existing media id. Answer: media_asset."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": {
+              "const": "media_remove"
+            },
+            "args": { "$ref": "#/$defs/media_reference" }
+          },
+          "description": "Unregister media. Answer: true if the id was registered, false otherwise."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": [
             "command"
           ],
@@ -965,6 +1027,9 @@
         "not_running",
         "already_running",
         "path_refused",
+        "media_missing",
+        "media_invalid",
+        "media_unsupported",
         "not_implemented",
         "internal"
       ]
@@ -1109,6 +1174,34 @@
         }
       }
     },
+    "media_id": {
+      "type": "string",
+      "pattern": "^asset_[0-9a-f]{32}$"
+    },
+    "media_kind": {
+      "enum": ["image", "audio", "video"]
+    },
+    "media_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/media_id" }
+      },
+      "description": "Reference for a widget, alert or action. Resolve at media/<id> under the overlay token."
+    },
+    "media_asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "mime_type", "file_name", "available"],
+      "properties": {
+        "id": { "$ref": "#/$defs/media_id" },
+        "kind": { "$ref": "#/$defs/media_kind" },
+        "mime_type": { "type": "string" },
+        "file_name": { "type": "string" },
+        "available": { "type": "boolean" }
+      }
+    },
     "account": {
       "type": "object",
       "required": [
@@ -1234,6 +1327,21 @@
     }
   },
   "examples": [
+    {
+      "command": "media_add",
+      "args": { "path": "fixture.png" }
+    },
+    {
+      "command": "media_list"
+    },
+    {
+      "command": "media_relink",
+      "args": { "id": "asset_00000000000000000000000000000000", "path": "fixture.wav" }
+    },
+    {
+      "command": "media_remove",
+      "args": { "id": "asset_00000000000000000000000000000000" }
+    },
     {
       "command": "source_start",
       "args": {

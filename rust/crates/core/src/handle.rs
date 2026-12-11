@@ -12,8 +12,10 @@ use crate::adapter::{AccountRole, SourceId, SourceInfo, SourceInput, SourceMode,
 use crate::error::{CoreError, CoreErrorCode};
 use crate::hub::SendResult;
 use crate::logging::LogEntry;
+use crate::media::MediaAsset;
 use crate::stream::{StreamConsumer, StreamEdit, StreamSnapshot};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 /// Status values carry data only. They hold no interface text.
@@ -251,6 +253,22 @@ pub enum CoreCommand {
     Accounts {
         reply: oneshot::Sender<Result<Vec<Account>, CoreError>>,
     },
+    MediaAdd {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<MediaAsset, CoreError>>,
+    },
+    MediaList {
+        reply: oneshot::Sender<Result<Vec<MediaAsset>, CoreError>>,
+    },
+    MediaRelink {
+        id: String,
+        path: PathBuf,
+        reply: oneshot::Sender<Result<MediaAsset, CoreError>>,
+    },
+    MediaRemove {
+        id: String,
+        reply: oneshot::Sender<Result<bool, CoreError>>,
+    },
     SettingsGet {
         key: String,
         reply: oneshot::Sender<Result<Value, CoreError>>,
@@ -284,6 +302,10 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "accounts_list",
     "hub_frame",
     "log_tail",
+    "media_add",
+    "media_list",
+    "media_relink",
+    "media_remove",
     "overlay_rotate_token",
     "overlay_start",
     "overlay_status",
@@ -601,6 +623,29 @@ impl CoreHandle {
         self.request(|reply| CoreCommand::Accounts { reply }).await
     }
 
+    pub async fn media_add(&self, path: &Path) -> Result<MediaAsset, CoreError> {
+        let path = path.to_path_buf();
+        self.request(|reply| CoreCommand::MediaAdd { path, reply })
+            .await
+    }
+
+    pub async fn media_list(&self) -> Result<Vec<MediaAsset>, CoreError> {
+        self.request(|reply| CoreCommand::MediaList { reply }).await
+    }
+
+    pub async fn media_relink(&self, id: &str, path: &Path) -> Result<MediaAsset, CoreError> {
+        let id = id.to_string();
+        let path = path.to_path_buf();
+        self.request(|reply| CoreCommand::MediaRelink { id, path, reply })
+            .await
+    }
+
+    pub async fn media_remove(&self, id: &str) -> Result<bool, CoreError> {
+        let id = id.to_string();
+        self.request(|reply| CoreCommand::MediaRemove { id, reply })
+            .await
+    }
+
     pub async fn settings_get(&self, key: &str) -> Result<Value, CoreError> {
         let key = key.to_string();
         self.request(|reply| CoreCommand::SettingsGet { key, reply })
@@ -656,6 +701,10 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::SigninClientSet { .. } => "signin_client_set",
         CoreCommand::Signout { .. } => "signout",
         CoreCommand::Accounts { .. } => "accounts_list",
+        CoreCommand::MediaAdd { .. } => "media_add",
+        CoreCommand::MediaList { .. } => "media_list",
+        CoreCommand::MediaRelink { .. } => "media_relink",
+        CoreCommand::MediaRemove { .. } => "media_remove",
         CoreCommand::SettingsGet { .. } => "settings_get",
         CoreCommand::SettingsSet { .. } => "settings_set",
         #[cfg(feature = "test-control")]
@@ -695,6 +744,22 @@ mod tests {
     /// catalog cannot drift apart.
     fn sample_command(name: &str) -> CoreCommand {
         match name {
+            "media_add" => CoreCommand::MediaAdd {
+                path: "fixture.png".into(),
+                reply: oneshot::channel().0,
+            },
+            "media_list" => CoreCommand::MediaList {
+                reply: oneshot::channel().0,
+            },
+            "media_relink" => CoreCommand::MediaRelink {
+                id: "asset_fixture".into(),
+                path: "fixture.wav".into(),
+                reply: oneshot::channel().0,
+            },
+            "media_remove" => CoreCommand::MediaRemove {
+                id: "asset_fixture".into(),
+                reply: oneshot::channel().0,
+            },
             "relay_status" => CoreCommand::RelayStatus {
                 reply: oneshot::channel().0,
             },
@@ -1079,6 +1144,11 @@ mod tests {
         assert_eq!(closed_set("engine"), engines);
         let modes: Vec<&str> = SourceMode::ALL.iter().map(|mode| mode.as_str()).collect();
         assert_eq!(closed_set("mode"), modes);
+        let media_kinds: Vec<_> = crate::media::MediaKind::ALL
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
+        assert_eq!(closed_set("media_kind"), media_kinds);
     }
 
     #[test]
