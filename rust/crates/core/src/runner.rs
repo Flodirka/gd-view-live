@@ -566,7 +566,7 @@ impl SourceRunner {
         mode: SourceMode,
         input: SourceInput,
     ) -> Result<SourceId, CoreError> {
-        self.adapter_for(adapter_id, mode)?;
+        self.refuse_second(adapter_id, mode, None)?;
         let saved = SavedSource {
             id: SourceId(self.next_id),
             adapter_id: adapter_id.to_string(),
@@ -594,6 +594,29 @@ impl SourceRunner {
         Ok(saved.id)
     }
 
+    /// Check the adapter and mode. When the mode reads the channel of the
+    /// signed-in account, refuse a second saved source of that adapter and
+    /// mode (`except` is the source being edited).
+    fn refuse_second(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        except: Option<SourceId>,
+    ) -> Result<(), CoreError> {
+        let adapter = self.adapter_for(adapter_id, mode)?;
+        let taken = adapter.channel_from_signin(mode)
+            && self.store.list().iter().any(|saved| {
+                saved.adapter_id == adapter_id && saved.mode == mode && Some(saved.id) != except
+            });
+        if taken {
+            return Err(CoreError::with_data(
+                CoreErrorCode::SourceExists,
+                json!({ "adapter": adapter_id, "mode": mode }),
+            ));
+        }
+        Ok(())
+    }
+
     /// Change the mode or the channel of a saved source. A running source
     /// restarts on the new values.
     pub fn edit(
@@ -607,7 +630,7 @@ impl SourceRunner {
             .get(id)
             .cloned()
             .ok_or_else(|| source_missing(id))?;
-        self.adapter_for(&saved.adapter_id, mode)?;
+        self.refuse_second(&saved.adapter_id, mode, Some(id))?;
         let new_input = saved.input != input;
         let saved = SavedSource {
             mode,
@@ -1139,9 +1162,13 @@ mod tests {
     }
 
     fn bench(name: &str) -> Bench {
+        bench_with(name, TestAdapter::default())
+    }
+
+    fn bench_with(name: &str, adapter: TestAdapter) -> Bench {
         let dir = crate::settings::temp_profile(name);
         let _ = std::fs::remove_dir_all(&dir);
-        let adapter = Arc::new(TestAdapter::default());
+        let adapter = Arc::new(adapter);
         let mut registry = Registry::new();
         registry.register(adapter.clone());
         let (ingest_tx, ingest) = mpsc::unbounded_channel();
@@ -1238,6 +1265,53 @@ mod tests {
             stored.get(id).unwrap().input,
             SourceInput::Username("own_channel".into())
         );
+    }
+
+    /// When a mode reads the channel of the signed-in account, the adapter
+    /// has one saved source of it: a second add or an edit into that mode
+    /// is refused; the other mode and the source itself stay free.
+    #[tokio::test]
+    async fn a_signed_in_channel_mode_has_one_source() {
+        let mut bench = bench_with("runner-one-signin", TestAdapter::with_signin_channel());
+        let first = bench
+            .runner
+            .add(
+                "test",
+                SourceMode::Api,
+                SourceInput::Username(String::new()),
+            )
+            .unwrap();
+        let second = bench
+            .runner
+            .add(
+                "test",
+                SourceMode::Api,
+                SourceInput::Username("other".into()),
+            )
+            .unwrap_err();
+        assert_eq!(second.code, CoreErrorCode::SourceExists);
+        let website = bench
+            .runner
+            .add(
+                "test",
+                SourceMode::Website,
+                SourceInput::Username("other".into()),
+            )
+            .unwrap();
+        let edited = bench
+            .runner
+            .edit(
+                website,
+                SourceMode::Api,
+                SourceInput::Username("other".into()),
+            )
+            .unwrap_err();
+        assert_eq!(edited.code, CoreErrorCode::SourceExists);
+        bench
+            .runner
+            .edit(first, SourceMode::Api, SourceInput::Username("own".into()))
+            .unwrap();
+        assert_eq!(bench.runner.list().len(), 2);
     }
 
     #[tokio::test]

@@ -25,6 +25,9 @@ string_enum! {
         AdapterMissing = "adapter_missing",
         /// A reply names a source that is not running.
         SourceMissing = "source_missing",
+        /// The adapter's mode reads the channel of the signed-in account,
+        /// and a saved source of that adapter and mode already exists.
+        SourceExists = "source_exists",
         /// The source's adapter declares no `send` for the source's mode and
         /// engine.
         SendNotDeclared = "send_not_declared",

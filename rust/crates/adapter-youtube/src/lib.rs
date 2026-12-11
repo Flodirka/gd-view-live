@@ -151,6 +151,12 @@ impl Adapter for YouTube {
         }
     }
 
+    /// An API source reads the channel of the Google sign-in. A development
+    /// build reads other channels too, so it allows several sources.
+    fn channel_from_signin(&self, mode: SourceMode) -> bool {
+        mode == SourceMode::Api && cfg!(not(feature = "dev-read-other-channel"))
+    }
+
     fn start(
         &self,
         mode: SourceMode,

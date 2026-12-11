@@ -938,6 +938,7 @@
         "input_not_a_channel",
         "adapter_missing",
         "source_missing",
+        "source_exists",
         "send_not_declared",
         "stream_edit_refused",
         "engine_not_declared",

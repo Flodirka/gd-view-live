@@ -752,6 +752,13 @@ pub trait Adapter: Send + Sync {
         SigninData::default()
     }
 
+    /// True when a source of the mode reads the channel of the signed-in
+    /// account, whatever its field says. The adapter then has at most one
+    /// saved source of the mode, so no chat is read twice.
+    fn channel_from_signin(&self, _mode: SourceMode) -> bool {
+        false
+    }
+
     /// The adapter's site-protocol module, when it has one.
     fn site_protocol(&self) -> Option<Arc<dyn SiteProtocolModule>> {
         None

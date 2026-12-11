@@ -47,6 +47,8 @@ pub struct TestAdapter {
     /// The Website session the site-protocol engine starts with.
     session: Arc<Mutex<Option<WebsiteSession>>>,
     stream: Option<StreamProbe>,
+    /// API sources read the channel of the signed-in account.
+    signin_channel: bool,
 }
 
 impl Default for TestAdapter {
@@ -59,6 +61,7 @@ impl Default for TestAdapter {
             refused: Arc::default(),
             session: Arc::new(Mutex::new(Some(WebsiteSession::default()))),
             stream: None,
+            signin_channel: false,
         }
     }
 }
@@ -86,6 +89,14 @@ impl TestAdapter {
             .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
         sink.stream_state(fields);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_signin_channel() -> Self {
+        Self {
+            signin_channel: true,
+            ..Self::default()
+        }
     }
 
     #[cfg(test)]
@@ -285,6 +296,10 @@ impl Adapter for TestAdapter {
 
     fn modes(&self) -> &[SourceMode] {
         &self.modes
+    }
+
+    fn channel_from_signin(&self, mode: SourceMode) -> bool {
+        self.signin_channel && mode == SourceMode::Api
     }
 
     fn engines(&self, mode: SourceMode) -> &[Engine] {
