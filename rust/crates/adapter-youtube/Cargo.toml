@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [features]
 # The local Data API stand-in, for the adapter's tests and the fixture host.
 standin = ["tokio/net", "tokio/io-util", "gdv-core/testkit"]
-# Development builds only, never a release: a source whose field names
+# Development and test builds only, never the public build: a source whose field names
 # another channel than the signed-in one reads that channel's live chat,
 # with no sending.
 dev-read-other-channel = []
