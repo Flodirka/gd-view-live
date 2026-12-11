@@ -6,12 +6,18 @@
 use gdv_core::adapter::{not_a_channel, SourceInput};
 use gdv_core::CoreError;
 
-/// A handle, legacy name or channel id: letters, digits, `_`, `-`, `.`.
+/// A handle, legacy name or channel id: ASCII letters, digits, `_`, `-`,
+/// `.`, and any other visible character, since a handle may use the letters
+/// and marks of other scripts and the middle dot `·`.
 fn is_channel_name(value: &str) -> bool {
-    (1..=100).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    (1..=100).contains(&value.chars().count())
+        && value.chars().all(|c| {
+            if c.is_ascii() {
+                c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+            } else {
+                !c.is_whitespace() && !c.is_control()
+            }
+        })
 }
 
 /// A YouTube address, with `https://` added when the value has no scheme.
@@ -114,6 +120,23 @@ mod tests {
             channel_of_text("https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv").as_deref(),
             Some("UCabcdefghijklmnopqrstuv")
         );
+    }
+
+    /// A handle in another script, saved from the sign-in, reads back.
+    #[test]
+    fn handles_of_other_scripts_name_the_channel() {
+        for handle in ["канал", "चैनल", "ab·cd"] {
+            assert_eq!(
+                parse(&format!("@{handle}")).unwrap(),
+                SourceInput::Username(handle.into()),
+                "{handle}"
+            );
+        }
+        assert_eq!(
+            channel_of_text("https://www.youtube.com/@%D0%BA%D0%B0%D0%BD%D0%B0%D0%BB").as_deref(),
+            Some("канал")
+        );
+        assert!(parse("кан ал").is_err());
     }
 
     #[test]
