@@ -7,6 +7,7 @@ use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStat
 use crate::hub::{self, HubConfig, HubHandle};
 use crate::kit::Kit;
 use crate::logging;
+use crate::media;
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::registry::Registry;
 use crate::relay::{self, RelayConfig, RelayHandle};
@@ -699,6 +700,18 @@ async fn run(
             }
             CoreCommand::LogTail { limit, reply } => {
                 let _ = reply.send(Ok(logging::tail(&profile, limit)));
+            }
+            CoreCommand::MediaAdd { path, reply } => {
+                let _ = reply.send(media::add(&settings, &path).await);
+            }
+            CoreCommand::MediaList { reply } => {
+                let _ = reply.send(media::list(&settings).await);
+            }
+            CoreCommand::MediaRelink { id, path, reply } => {
+                let _ = reply.send(media::relink(&settings, id, &path).await);
+            }
+            CoreCommand::MediaRemove { id, reply } => {
+                let _ = reply.send(media::remove(&settings, &id));
             }
             CoreCommand::SettingsGet { key, reply } => {
                 let _ = reply.send(Ok(settings.get(&key)));

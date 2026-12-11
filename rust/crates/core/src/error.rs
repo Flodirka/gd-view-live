@@ -86,6 +86,12 @@ string_enum! {
         AlreadyRunning = "already_running",
         /// An overlay path was refused.
         PathRefused = "path_refused",
+        /// A media id could not be found in the library.
+        MediaMissing = "media_missing",
+        /// The selected path did not resolve to a file.
+        MediaInvalid = "media_invalid",
+        /// The file extension is not supported by the media library.
+        MediaUnsupported = "media_unsupported",
         /// The operation belongs to a later task.
         NotImplemented = "not_implemented",
         /// An internal operation failed.

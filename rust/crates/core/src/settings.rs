@@ -104,12 +104,14 @@ impl SettingsStore {
     /// Set a value and persist it atomically.
     pub fn set(&self, key: &str, value: Value) -> Result<(), CoreError> {
         let mut data = self.data.write().expect("settings lock poisoned");
-        insert(&mut data, key, value);
+        let mut next = data.clone();
+        insert(&mut next, key, value);
         write_atomic(
             &self.path,
-            &data,
+            &next,
             self.path.parent().unwrap_or(Path::new(".")),
         )?;
+        *data = next;
         Ok(())
     }
 

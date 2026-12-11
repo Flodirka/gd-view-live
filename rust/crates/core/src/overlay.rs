@@ -8,10 +8,14 @@
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, OverlayStatus};
 use crate::js::js_parse_int;
+use crate::media::{self, StoredMedia};
 use crate::settings::SettingsStore;
-use http_body_util::Full;
-use hyper::body::{Bytes, Incoming};
-use hyper::header::{HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
+use hyper::body::{Bytes, Frame, Incoming};
+use hyper::header::{
+    HeaderValue, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY,
+    CONTENT_TYPE, RANGE,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -19,9 +23,11 @@ use hyper_util::rt::TokioIo;
 use rand::RngCore;
 use serde_json::{json, Value};
 use std::convert::Infallible;
+use std::io::{self, SeekFrom};
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 
@@ -30,6 +36,10 @@ pub const DEFAULT_HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const TOKEN_BYTES: usize = 32;
 const TOKEN_KEY: &str = "localMediaLibrary.token";
 const PORT_KEY: &str = "localMediaLibrary.port";
+const MAX_RANGE_SIZE: u64 = 64 * 1024 * 1024;
+const MEDIA_CHUNK_SIZE: u64 = 64 * 1024;
+
+type OverlayBody = UnsyncBoxBody<Bytes, io::Error>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayConfig {
@@ -103,6 +113,7 @@ struct Shared {
     root: PathBuf,
     host: IpAddr,
     port: u16,
+    settings: Arc<SettingsStore>,
 }
 
 /// A running overlay server.
@@ -162,7 +173,7 @@ fn token_matches(candidate: &str, expected: &str) -> bool {
 /// and persisted on first run.
 pub async fn start(
     config: &OverlayConfig,
-    settings: &SettingsStore,
+    settings: &Arc<SettingsStore>,
     events: broadcast::Sender<CoreEvent>,
 ) -> Result<OverlayHandle, CoreError> {
     if !config.root.is_dir() {
@@ -210,6 +221,7 @@ pub async fn start(
         host: config.host,
         // Port 0 asks the system for a free port; the status reports the bound one.
         port: listener.local_addr().map_err(CoreError::from)?.port(),
+        settings: Arc::clone(settings),
     });
     let (control, mut receiver) = mpsc::unbounded_channel::<()>();
     let handle = OverlayHandle {
@@ -234,7 +246,7 @@ pub async fn start(
                     let service = service_fn(move |request: Request<Incoming>| {
                         let shared = Arc::clone(&shared);
                         async move {
-                            Ok::<Response<Full<Bytes>>, Infallible>(serve(request, shared).await)
+                            Ok::<Response<OverlayBody>, Infallible>(serve(request, shared).await)
                         }
                     });
                     let _ = http1::Builder::new()
@@ -276,6 +288,9 @@ fn decode_segment(segment: &str) -> Option<String> {
 }
 
 fn content_type(path: &Path) -> &'static str {
+    if let Some((_, mime_type)) = media::format(path) {
+        return mime_type;
+    }
     match path
         .extension()
         .and_then(|e| e.to_str())
@@ -287,33 +302,30 @@ fn content_type(path: &Path) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "json" => "application/json; charset=utf-8",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
         "ico" => "image/x-icon",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
-        "mp3" => "audio/mpeg",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "wav" => "audio/wav",
         _ => "application/octet-stream",
     }
 }
 
-fn text(status: StatusCode, body: &str) -> Response<Full<Bytes>> {
+fn full(bytes: Bytes) -> OverlayBody {
+    Full::new(bytes)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
+fn text(status: StatusCode, body: &str) -> Response<OverlayBody> {
     let bytes = Bytes::from(body.to_string());
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "text/plain; charset=utf-8")
         .header(CONTENT_LENGTH, bytes.len())
-        .body(Full::new(bytes))
-        .unwrap_or_default()
+        .body(full(bytes))
+        .expect("static response")
 }
 
-async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<Full<Bytes>> {
+async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<OverlayBody> {
     if request.method() != Method::GET && request.method() != Method::HEAD {
         let mut response = text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed.");
         response
@@ -352,12 +364,26 @@ async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<Full
             .header(CONTENT_TYPE, "application/json; charset=utf-8")
             .header(CONTENT_LENGTH, bytes.len())
             .body(if request.method() == Method::HEAD {
-                Full::new(Bytes::new())
+                full(Bytes::new())
             } else {
-                Full::new(bytes)
+                full(bytes)
             })
-            .unwrap_or_default();
+            .expect("health response");
         return with_common_headers(response);
+    }
+
+    if let [category, id] = segments.as_slice() {
+        if category == "media" && id.starts_with(media::ID_PREFIX) {
+            let response = match media::get(&shared.settings, id) {
+                Some(record) => {
+                    serve_media(request.method() == Method::HEAD, request.headers(), &record).await
+                }
+                None => None,
+            };
+            return with_common_headers(
+                response.unwrap_or_else(|| text(StatusCode::NOT_FOUND, "Not found.")),
+            );
+        }
     }
 
     if segments.iter().any(|part| {
@@ -412,17 +438,107 @@ async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<Full
         .header(CONTENT_TYPE, content_type)
         .header(CONTENT_LENGTH, bytes.len())
         .body(if request.method() == Method::HEAD {
-            Full::new(Bytes::new())
+            full(Bytes::new())
         } else {
-            Full::new(bytes)
+            full(bytes)
         })
-        .unwrap_or_default();
+        .expect("static file response");
     // No token and no request path in logs: only the status code.
     log::info!("overlay status={}", response.status().as_u16());
     with_common_headers(response)
 }
 
-fn with_common_headers(mut response: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
+/// Resolve one inclusive byte range, including open-ended and suffix ranges.
+fn media_range(header: &HeaderValue, size: u64) -> Option<(u64, u64)> {
+    let (unit, bytes) = header.to_str().ok()?.trim().split_once('=')?;
+    if size == 0 || !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (first, last) = bytes.split_once('-')?;
+    let number = |value: &str| {
+        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<u64>().ok()
+    };
+    let (start, end) = if first.is_empty() {
+        let suffix = number(last)?;
+        (size.saturating_sub(suffix), size - 1)
+    } else {
+        let start = number(first)?;
+        let end = if last.is_empty() {
+            size - 1
+        } else {
+            number(last)?
+        };
+        (start, end)
+    };
+    (start < size && end >= start).then(|| {
+        (
+            start,
+            end.min(size - 1)
+                .min(start.saturating_add(MAX_RANGE_SIZE - 1)),
+        )
+    })
+}
+
+async fn serve_media(
+    head: bool,
+    headers: &hyper::HeaderMap,
+    record: &StoredMedia,
+) -> Option<Response<OverlayBody>> {
+    let path = record.checked_path().await?;
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let metadata = file.metadata().await.ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let size = metadata.len();
+    let mut response = Response::builder()
+        .header(CONTENT_TYPE, &record.mime_type)
+        .header(CONTENT_SECURITY_POLICY, "sandbox");
+    let mut start = 0;
+    let mut length = size;
+    response = response.header(ACCEPT_RANGES, "bytes");
+    let mut ranges = headers.get_all(RANGE).iter();
+    if let Some(header) = ranges.next() {
+        if let Some((first, last)) = media_range(header, size).filter(|_| ranges.next().is_none()) {
+            start = first;
+            length = last - first + 1;
+            response = response
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(CONTENT_RANGE, format!("bytes {first}-{last}/{size}"));
+        } else {
+            return response
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(CONTENT_RANGE, format!("bytes */{size}"))
+                .header(CONTENT_LENGTH, 0)
+                .body(full(Bytes::new()))
+                .ok();
+        }
+    }
+    let body = if head || length == 0 {
+        full(Bytes::new())
+    } else {
+        if start != 0 {
+            file.seek(SeekFrom::Start(start)).await.ok()?;
+        }
+        let stream =
+            futures_util::stream::try_unfold((file, length), |(mut file, remaining)| async move {
+                if remaining == 0 {
+                    return Ok(None);
+                }
+                let mut chunk = vec![0; remaining.min(MEDIA_CHUNK_SIZE) as usize];
+                file.read_exact(&mut chunk).await?;
+                let remaining = remaining - chunk.len() as u64;
+                Ok(Some((Frame::data(Bytes::from(chunk)), (file, remaining))))
+            });
+        StreamBody::new(stream).boxed_unsync()
+    };
+    response.header(CONTENT_LENGTH, length).body(body).ok()
+}
+
+fn with_common_headers(mut response: Response<OverlayBody>) -> Response<OverlayBody> {
     let headers = response.headers_mut();
     let _ = headers.insert("Cache-Control", HeaderValue::from_static("no-store"));
     let _ = headers.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));
@@ -440,30 +556,239 @@ fn with_common_headers(mut response: Response<Full<Bytes>>) -> Response<Full<Byt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::MediaKind;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
     async fn get(port: u16, path: &str) -> (StatusCode, String) {
+        let (status, _, body) = request(port, "GET", path, "").await;
+        (status, String::from_utf8(body).unwrap())
+    }
+
+    async fn request(
+        port: u16,
+        method: &str,
+        path: &str,
+        extra_headers: &str,
+    ) -> (StatusCode, String, Vec<u8>) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let request =
-            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{extra_headers}\r\n"
+        );
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
-        let text = String::from_utf8_lossy(&response).to_string();
-        let status = text
-            .split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse::<u16>().ok())
-            .map(StatusCode::from_u16)
-            .and_then(Result::ok)
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let body = text
-            .split("\r\n\r\n")
-            .nth(1)
-            .unwrap_or_default()
-            .to_string();
-        (status, body)
+        let split = response
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let headers = String::from_utf8(response[..split].to_vec())
+            .unwrap()
+            .to_ascii_lowercase();
+        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, headers, response.split_off(split + 4))
+    }
+
+    const IMAGE: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#;
+    const AUDIO: &[u8] = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00data\x04\x00\x00\x00\x80\x81\x82\x83";
+
+    #[tokio::test]
+    async fn media_commands_persist_ids_and_serve_only_token_protected_files() {
+        let dir = crate::settings::temp_profile("media-commands");
+        let root = dir.join("overlays");
+        std::fs::create_dir_all(root.join("media")).unwrap();
+        std::fs::write(root.join("media/bundled.svg"), IMAGE).unwrap();
+        let image_path = dir.join("image.SVG");
+        let audio_path = dir.join("audio.wav");
+        let unsupported = dir.join("unsupported.txt");
+        std::fs::write(&image_path, IMAGE).unwrap();
+        std::fs::write(&audio_path, AUDIO).unwrap();
+        std::fs::write(&unsupported, IMAGE).unwrap();
+        let config = crate::CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(root.clone()),
+            test_control_port: None,
+        };
+        let handle = crate::start(config.clone()).unwrap();
+        assert!(handle.media_list().await.unwrap().is_empty());
+        assert_eq!(
+            handle.media_add(&root).await.unwrap_err().code,
+            CoreErrorCode::MediaInvalid
+        );
+        assert_eq!(
+            handle.media_add(&unsupported).await.unwrap_err().code,
+            CoreErrorCode::MediaUnsupported
+        );
+        let image = handle.media_add(&image_path).await.unwrap();
+        let audio = handle.media_add(&audio_path).await.unwrap();
+        assert_eq!(image.kind, MediaKind::Image);
+        assert_eq!(audio.kind, MediaKind::Audio);
+        assert_ne!(image.id, audio.id);
+        assert_eq!(
+            json!(image),
+            json!({
+                "id": image.id, "kind": "image", "mime_type": "image/svg+xml",
+                "file_name": "image.SVG", "available": true,
+            })
+        );
+        let reference = crate::media::MediaReference {
+            id: image.id.clone(),
+        };
+        assert_eq!(json!(reference), json!({ "id": image.id }));
+        handle.shutdown().await.unwrap();
+
+        let handle = crate::start(config).unwrap();
+        let assets = handle.media_list().await.unwrap();
+        assert_eq!(assets.len(), 2);
+        assert!(assets.contains(&image) && assets.contains(&audio));
+        let port = handle.overlay_status().await.unwrap().port;
+        let token = handle.settings_get(TOKEN_KEY).await.unwrap();
+        let token = token.as_str().unwrap();
+        let image_url = format!("/{token}/media/{}", image.id);
+        let audio_url = format!("/{token}/media/{}", audio.id);
+
+        let (status, headers, body) = request(port, "GET", &image_url, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.contains("content-type: image/svg+xml"));
+        assert!(headers.contains("content-security-policy: sandbox"));
+        assert_eq!(body, IMAGE);
+        let (status, headers, body) = request(port, "GET", &audio_url, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.contains("content-type: audio/wav"));
+        assert!(headers.contains("accept-ranges: bytes"));
+        assert_eq!(body, AUDIO);
+        assert_eq!(
+            get(port, &format!("/media/{}", image.id)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(port, &format!("/{token}/media/bundled.svg")).await.0,
+            StatusCode::OK
+        );
+
+        let unknown = format!("{}/media/asset_{}", token, "0".repeat(32));
+        assert_eq!(
+            get(port, &format!("/{unknown}")).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, headers, body) =
+            request(port, "GET", &audio_url, "Range: bytes=44-45\r\n").await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(headers.contains("content-range: bytes 44-45/48"));
+        assert_eq!(body, AUDIO[44..46]);
+        let (status, headers, body) =
+            request(port, "HEAD", &audio_url, "Range: bytes=-1\r\n").await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(headers.contains("content-range: bytes 47-47/48"));
+        assert!(headers.contains("content-length: 1"));
+        assert!(body.is_empty());
+        let (status, headers, _) = request(port, "GET", &audio_url, "Range: bytes=48-\r\n").await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert!(headers.contains("content-range: bytes */48"));
+        let (status, headers, body) =
+            request(port, "GET", &image_url, "Range: bytes=0-0\r\n").await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(headers.contains(&format!("content-range: bytes 0-0/{}", IMAGE.len())));
+        assert_eq!(body, IMAGE[..1]);
+
+        assert_eq!(
+            handle
+                .media_relink(&image.id, &unsupported)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::MediaUnsupported
+        );
+        assert_eq!(request(port, "GET", &image_url, "").await.2, IMAGE);
+        let relinked = handle.media_relink(&image.id, &audio_path).await.unwrap();
+        assert_eq!(relinked.id, image.id);
+        assert_eq!(relinked.kind, MediaKind::Audio);
+        assert_eq!(request(port, "GET", &image_url, "").await.2, AUDIO);
+
+        let settings_path = dir.join(crate::settings::SETTINGS_FILE);
+        let saved = dir.join("saved-settings.json");
+        std::fs::rename(&settings_path, &saved).unwrap();
+        std::fs::create_dir(&settings_path).unwrap();
+        assert_eq!(
+            handle.media_remove(&image.id).await.unwrap_err().code,
+            CoreErrorCode::SettingsIo
+        );
+        assert_eq!(request(port, "GET", &image_url, "").await.2, AUDIO);
+        std::fs::remove_dir(&settings_path).unwrap();
+        std::fs::rename(saved, settings_path).unwrap();
+
+        assert!(handle.media_remove(&image.id).await.unwrap());
+        assert!(!handle.media_remove(&image.id).await.unwrap());
+        assert_eq!(
+            handle
+                .media_relink(&image.id, &image_path)
+                .await
+                .unwrap_err()
+                .code,
+            CoreErrorCode::MediaMissing
+        );
+        assert_eq!(get(port, &image_url).await.0, StatusCode::NOT_FOUND);
+        assert!(image_path.is_file() && audio_path.is_file());
+        handle.shutdown().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn media_refuses_a_changed_canonical_target() {
+        let dir = crate::settings::temp_profile("media-link");
+        let first = dir.join("first");
+        std::fs::create_dir_all(&first).unwrap();
+        let path = first.join("image.svg");
+        std::fs::write(&path, IMAGE).unwrap();
+        let handle = crate::start(crate::CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(first.clone()),
+            test_control_port: None,
+        })
+        .unwrap();
+        let approved = handle.media_add(&path).await.unwrap();
+        let port = handle.overlay_status().await.unwrap().port;
+        let token = handle.settings_get(TOKEN_KEY).await.unwrap();
+        let url = format!("/{}/media/{}", token.as_str().unwrap(), approved.id);
+        assert_eq!(get(port, &url).await.0, StatusCode::OK);
+        let before = path.canonicalize().unwrap();
+        std::fs::rename(&path, first.join("IMAGE.svg")).unwrap();
+        assert_ne!(before, path.canonicalize().unwrap());
+        assert_eq!(get(port, &url).await.0, StatusCode::NOT_FOUND);
+        assert!(!handle.media_list().await.unwrap()[0].available);
+        assert_eq!(
+            handle.media_relink(&approved.id, &path).await.unwrap().id,
+            approved.id
+        );
+        assert_eq!(get(port, &url).await.0, StatusCode::OK);
+        handle.shutdown().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn media_range_keeps_one_bounded_range() {
+        let range = |header| media_range(&HeaderValue::from_static(header), MAX_RANGE_SIZE + 10);
+        assert_eq!(range("bytes=2-"), Some((2, MAX_RANGE_SIZE + 1)));
+        assert_eq!(
+            range("bytes=-2"),
+            Some((MAX_RANGE_SIZE + 8, MAX_RANGE_SIZE + 9))
+        );
+        for header in [
+            "bytes=-0",
+            "bytes=-",
+            "bytes=3-2",
+            "bytes=0-1,4-5",
+            "bytes=+1-",
+            "items=0-",
+        ] {
+            assert_eq!(range(header), None, "{header}");
+        }
     }
 
     #[tokio::test]
@@ -471,7 +796,7 @@ mod tests {
         let dir = crate::settings::temp_profile("overlay-missing-root");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let settings = SettingsStore::open(&dir).unwrap();
+        let settings = Arc::new(SettingsStore::open(&dir).unwrap());
         let (events, mut rx) = broadcast::channel(8);
         let config = OverlayConfig {
             host: DEFAULT_HOST,
@@ -516,7 +841,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("probe.html"), b"<html>probe</html>").unwrap();
-        let settings = SettingsStore::open(&dir).unwrap();
+        let settings = Arc::new(SettingsStore::open(&dir).unwrap());
         let (events, _) = broadcast::channel(8);
         let config = OverlayConfig {
             host: DEFAULT_HOST,
@@ -566,7 +891,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("probe.html"), b"<html>probe</html>").unwrap();
-        let settings = SettingsStore::open(&dir).unwrap();
+        let settings = Arc::new(SettingsStore::open(&dir).unwrap());
         let (events, _) = broadcast::channel(8);
         let config = OverlayConfig {
             host: DEFAULT_HOST,
