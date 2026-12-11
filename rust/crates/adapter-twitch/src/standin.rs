@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message;
@@ -199,48 +199,14 @@ async fn serve_http(
     shared: Arc<Mutex<Answers>>,
     log: Arc<Mutex<Vec<Request>>>,
 ) {
-    let mut data = Vec::new();
-    let mut buffer = [0u8; 4096];
-    let head_end = loop {
-        let Ok(read) = socket.read(&mut buffer).await else {
-            return;
-        };
-        if read == 0 {
-            return;
-        }
-        data.extend_from_slice(&buffer[..read]);
-        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            break at + 4;
-        }
+    let Some(read) = gdv_core::testkit::read_http_request(&mut socket).await else {
+        return;
     };
-    let head = String::from_utf8_lossy(&data[..head_end]).to_string();
-    let mut lines = head.split("\r\n");
-    let mut first = lines.next().unwrap_or("").split(' ');
-    let method = first.next().unwrap_or("").to_string();
-    let path = first.next().unwrap_or("").to_string();
-    let headers: HashMap<String, String> = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
-        .collect();
-    let length: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    while data.len() < head_end + length {
-        let Ok(read) = socket.read(&mut buffer).await else {
-            return;
-        };
-        if read == 0 {
-            break;
-        }
-        data.extend_from_slice(&buffer[..read]);
-    }
-    let body = serde_json::from_slice(&data[head_end..]).unwrap_or(Value::Null);
     let request = Request {
-        method,
-        path,
-        headers,
-        body,
+        body: serde_json::from_slice(&read.body).unwrap_or(Value::Null),
+        method: read.method,
+        path: read.target,
+        headers: read.headers,
     };
     let answers = shared.lock().unwrap().clone();
     let delay = if request.path.starts_with("/validate") {

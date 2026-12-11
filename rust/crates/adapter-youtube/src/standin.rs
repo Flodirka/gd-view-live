@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
@@ -162,49 +162,26 @@ impl Standin {
     }
 
     async fn one(self, mut socket: TcpStream) {
-        let mut raw = Vec::new();
-        let mut buffer = [0u8; 8192];
-        let (head, body) = loop {
-            let read = socket.read(&mut buffer).await.unwrap_or(0);
-            if read == 0 {
-                return;
-            }
-            raw.extend_from_slice(&buffer[..read]);
-            let text = String::from_utf8_lossy(&raw).to_string();
-            if let Some(end) = text.find("\r\n\r\n") {
-                let length = text[..end]
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if raw.len() >= end + 4 + length {
-                    break (
-                        text[..end].to_string(),
-                        text[end + 4..end + 4 + length].to_string(),
-                    );
-                }
-            }
+        let Some(read) = gdv_core::testkit::read_http_request(&mut socket).await else {
+            return;
         };
-        let mut lines = head.lines();
-        let mut request = lines.next().unwrap_or_default().split(' ');
-        let (method, target) = (
-            request.next().unwrap_or_default().to_string(),
-            request.next().unwrap_or_default().to_string(),
+        let (method, target, path) = (
+            read.method.clone(),
+            read.target.clone(),
+            read.path().to_string(),
         );
-        let authorization = lines
-            .find_map(|line| line.strip_prefix("authorization: ").map(str::to_string))
+        let authorization = read
+            .headers
+            .get("authorization")
+            .cloned()
             .unwrap_or_default();
-        let path = target.split('?').next().unwrap_or_default().to_string();
         // Subscribe before the request shows as seen, so a push after that
         // reaches this stream.
         let mut live = self.live.subscribe();
         self.seen.lock().unwrap().push(Seen {
             method: method.clone(),
             target: target.clone(),
-            body: serde_json::from_str(&body).unwrap_or(Value::Null),
+            body: serde_json::from_slice(&read.body).unwrap_or(Value::Null),
             authorization,
         });
         const CHUNKED: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n";

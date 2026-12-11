@@ -226,7 +226,7 @@ impl NewItems {
         let Some(time) = item
             .pointer("/snippet/publishedAt")
             .and_then(Value::as_str)
-            .and_then(crate::stream::parse_time_ms)
+            .and_then(gdv_core::time::parse_rfc3339_ms)
         else {
             return false;
         };

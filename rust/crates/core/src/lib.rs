@@ -26,6 +26,7 @@ pub mod sanitize;
 pub mod settings;
 pub mod split;
 pub mod stream;
+pub mod time;
 pub mod transport;
 
 #[cfg(any(test, feature = "testkit"))]

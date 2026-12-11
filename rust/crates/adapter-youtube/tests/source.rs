@@ -140,6 +140,43 @@ async fn messages_arrive_once_and_in_order_after_the_backlog() {
     assert_eq!(running.source.posting_account().unwrap().userid, "UCown");
 }
 
+/// A chat with no backlog answers with no items first; the messages after
+/// that are new.
+#[tokio::test]
+async fn an_empty_first_answer_ends_the_backlog() {
+    let standin = Standin::default();
+    standin.owner_live();
+    let empty = json!({ "items": [], "nextPageToken": "p1" });
+    let live =
+        json!({ "items": [item("m1", "2026-01-01T10:01:00Z", "first")], "nextPageToken": "p2" });
+    let later =
+        json!({ "items": [item("m2", "2026-01-01T10:02:00Z", "second")], "nextPageToken": "p3" });
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![
+                format!("[{empty},"),
+                format!("{live},"),
+                format!("{later}]"),
+            ],
+        },
+    );
+    let mut running = Running::start(
+        "empty-backlog",
+        &standin,
+        &[WRITE_SCOPE],
+        SourceInput::Username(String::new()),
+    )
+    .await;
+    let mut texts = Vec::new();
+    while texts.len() < 2 {
+        if let SourceSignal::Payload(payload) = running.signal().await {
+            texts.push(payload["chatmessage"].as_str().unwrap().to_string());
+        }
+    }
+    assert_eq!(texts, ["first", "second"]);
+}
+
 #[tokio::test]
 async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
     let standin = Standin::default();

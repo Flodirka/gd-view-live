@@ -503,10 +503,12 @@ impl Reader {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        // Any answer ends the backlog, an empty one too (`youtube.html`
+        // 4811-4813: an answer with fewer items than a full page).
+        let backlog = std::mem::replace(&mut self.backlog, false);
         if items.is_empty() {
             return 0;
         }
-        let backlog = std::mem::replace(&mut self.backlog, false);
         let settings = ChatSettings::read(&self.kit.settings);
         let (texts, video_id) = (self.kit.payload_texts.clone(), self.live.video_id.clone());
         let (list, none) = (Arc::clone(&self.stickers), Stickers::new());

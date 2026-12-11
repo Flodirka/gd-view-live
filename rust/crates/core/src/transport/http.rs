@@ -282,29 +282,10 @@ pub(crate) mod tests {
         let port = listener.local_addr().unwrap().port();
         let task = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut raw = Vec::new();
-            let mut buffer = [0u8; 4096];
-            loop {
-                let read = socket.read(&mut buffer).await.unwrap();
-                raw.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&raw);
-                if let Some(head) = text.find("\r\n\r\n") {
-                    let length = text[..head]
-                        .lines()
-                        .find_map(|line| {
-                            line.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= head + 4 + length {
-                        break;
-                    }
-                }
-                if read == 0 {
-                    break;
-                }
-            }
+            let raw = crate::testkit::read_http_request(&mut socket)
+                .await
+                .map(|request| request.raw)
+                .unwrap_or_default();
             socket.write_all(answer.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
             String::from_utf8_lossy(&raw).to_string()

@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [features]
 # The local Twitch stand-in, for the adapter's tests and the fixture host.
-standin = ["tokio/net", "tokio/io-util"]
+standin = ["tokio/net", "tokio/io-util", "gdv-core/testkit"]
 
 [dependencies]
 gdv-core = { path = "../core" }

@@ -199,87 +199,12 @@ pub fn writable_snippet(stored: &Value, title: &str) -> Value {
     Value::Object(snippet)
 }
 
-/// Days since 1970-01-01 of a civil date (H. Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month = (month + 9) % 12;
-    let day_of_year = (153 * month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-/// Milliseconds since 1970 of an RFC 3339 time (`2026-01-01T00:00:00Z`,
-/// with optional fraction and offset).
-pub fn parse_time_ms(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
-    if bytes.len() < 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !matches!(bytes[10], b'T' | b't' | b' ')
-    {
-        return None;
-    }
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    let mut rest = &text[19..];
-    let mut millis = 0;
-    if let Some(fraction) = rest.strip_prefix('.') {
-        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
-        let padded = format!("{:0<3}", &fraction[..digits.min(3)]);
-        millis = padded.parse::<i64>().ok()?;
-        rest = &fraction[digits..];
-    }
-    let offset = match rest {
-        "Z" | "z" => 0,
-        _ => {
-            let sign = match rest.as_bytes().first()? {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            let hours: i64 = rest.get(1..3)?.parse().ok()?;
-            let minutes: i64 = rest.get(4..6)?.parse().ok()?;
-            sign * (hours * 60 + minutes) * 60
-        }
-    };
-    let days = days_from_civil(year, month, day);
-    Some(((days * 86_400 + hour * 3600 + minute * 60 + second - offset) * 1000) + millis)
-}
-
-/// `Date.prototype.toISOString` of milliseconds since 1970.
-pub fn iso_time(ms: i64) -> String {
-    let (days, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
-    let (year, month, day) = civil_from_days(days);
-    let (hour, minute, second, millis) = (
-        rest / 3_600_000,
-        rest / 60_000 % 60,
-        rest / 1000 % 60,
-        rest % 1000,
-    );
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
-}
-
 /// An RFC 3339 time plus seconds, as `toISOString` writes it.
 pub fn add_seconds(time: &str, seconds: u64) -> Option<String> {
-    let ms = parse_time_ms(time)?;
-    Some(iso_time(ms + i64::try_from(seconds).ok()? * 1000))
+    let ms = gdv_core::time::parse_rfc3339_ms(time)?;
+    Some(gdv_core::time::iso_string(
+        ms + i64::try_from(seconds).ok()? * 1000,
+    ))
 }
 
 #[cfg(test)]
@@ -301,17 +226,11 @@ mod tests {
     }
 
     #[test]
-    fn times_parse_and_print_as_javascript_does() {
-        assert_eq!(parse_time_ms("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(
-            parse_time_ms("2026-03-01T10:00:00.5+01:00"),
-            Some(1_772_355_600_500)
-        );
-        assert_eq!(iso_time(1_772_355_600_500), "2026-03-01T09:00:00.500Z");
+    fn seconds_add_to_a_time_as_javascript_prints_it() {
         assert_eq!(
             add_seconds("2024-02-28T23:59:00Z", 120).as_deref(),
             Some("2024-02-29T00:01:00.000Z")
         );
-        assert_eq!(parse_time_ms("not a time"), None);
+        assert_eq!(add_seconds("not a time", 120), None);
     }
 }
