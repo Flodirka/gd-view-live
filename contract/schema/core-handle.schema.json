@@ -697,12 +697,11 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["command", "args"],
+          "required": ["command"],
           "properties": {
-            "command": { "const": "launch_at_login_get" },
-            "args": { "type": "object", "additionalProperties": false }
+            "command": { "const": "launch_at_login_get" }
           },
-          "description": "Read the Windows per-user launch-at-login entry. Answer: boolean."
+          "description": "Read the Windows per-user launch-at-login entry. True only when it starts this copy of the app. Answer: boolean."
         },
         {
           "type": "object",

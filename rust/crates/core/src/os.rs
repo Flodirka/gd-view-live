@@ -7,7 +7,12 @@ pub const AUTOSTART_ARG: &str = "--gdv-autostart";
 pub(crate) fn launch_at_login_get() -> Result<bool, CoreError> {
     #[cfg(windows)]
     {
-        login::get(login::RUN_KEY, login::ENTRY)
+        let exe = std::env::current_exe().map_err(login::io_error)?;
+        // A path too long for a Run value cannot be the stored entry.
+        let Ok(expected) = login::command(&exe) else {
+            return Ok(false);
+        };
+        login::get(login::RUN_KEY, login::ENTRY, &expected)
     }
     #[cfg(not(windows))]
     Err(CoreError::new(CoreErrorCode::NotImplemented))
@@ -36,7 +41,9 @@ pub(crate) fn launch_at_login_set(enabled: bool) -> Result<bool, CoreError> {
 mod login {
     use super::*;
     use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, ptr};
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
+    };
     use windows_sys::Win32::System::Registry::{
         RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
     };
@@ -76,11 +83,15 @@ mod login {
         io_error(std::io::Error::from_raw_os_error(status as i32))
     }
 
-    pub(super) fn get(key: &str, name: &str) -> Result<bool, CoreError> {
+    /// On only when the stored command is this app's command: a value left
+    /// by a moved or another copy of the app reads as off.
+    pub(super) fn get(key: &str, name: &str, expected: &[u16]) -> Result<bool, CoreError> {
         let key = wide(key);
         let name = wide(name);
-        let mut bytes = 0;
-        // SAFETY: Both strings are null-terminated, and only the value's size is queried.
+        // One extra unit tells a longer stored value from an equal one.
+        let mut stored = vec![0u16; expected.len() + 1];
+        let mut bytes = std::mem::size_of_val(stored.as_slice()) as u32;
+        // SAFETY: Both strings are null-terminated, and `bytes` is the buffer size.
         match unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -88,12 +99,12 @@ mod login {
                 name.as_ptr(),
                 RRF_RT_REG_SZ,
                 ptr::null_mut(),
-                ptr::null_mut(),
+                stored.as_mut_ptr().cast(),
                 &mut bytes,
             )
         } {
-            ERROR_FILE_NOT_FOUND => Ok(false),
-            ERROR_SUCCESS => Ok(bytes > 2),
+            ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA => Ok(false),
+            ERROR_SUCCESS => Ok(stored[..bytes as usize / 2] == *expected),
             status => Err(status_error(status)),
         }
     }

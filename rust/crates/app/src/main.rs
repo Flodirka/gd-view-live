@@ -21,22 +21,30 @@ use std::sync::Arc;
 const DEFAULT_SIZE: (f64, f64) = (1280.0, 800.0);
 
 fn main() {
-    #[cfg(windows)]
-    let instance = match instance::Instance::acquire() {
-        Ok(Some(instance)) => instance,
-        Ok(None) => return,
-        Err(error) => {
-            eprintln!("single instance init failed: {error}");
-            std::process::exit(1);
-        }
-    };
     let autostart =
         cfg!(windows) && std::env::args_os().any(|arg| arg == gdv_core::os::AUTOSTART_ARG);
     let config = CoreConfig::from_env();
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
+    #[cfg(windows)]
+    let instance = instance::Instance::acquire(&profile);
     if let Err(error) = gdv_core::logging::init(&profile) {
         eprintln!("log init failed: {error}");
     }
+    #[cfg(windows)]
+    let instance = match instance {
+        Ok(Some(instance)) => instance,
+        Ok(None) => {
+            log::info!("code=already_running");
+            return;
+        }
+        Err(error) => {
+            log::error!(
+                "code=single_instance_failed os_error={:?}",
+                error.raw_os_error()
+            );
+            std::process::exit(1);
+        }
+    };
     let kit = Kit::open(&profile);
     let core = match start_with_kit(
         config,
@@ -121,25 +129,18 @@ fn main() {
         slint::CloseRequestResponse::HideWindow
     });
 
-    // The winit window, and with it the monitor list, exists once the window shows.
-    if !autostart {
-        window.show().expect("show window");
-        restore_bounds(&window, &saved);
+    // The winit window, and with it the monitor list, exists once the window
+    // shows. A start at sign-in waits minimised on the taskbar, as in 0.2.7.
+    window.show().expect("show window");
+    restore_bounds(&window, &saved);
+    if autostart {
+        minimise_when_created(window.as_weak());
     }
     #[cfg(windows)]
     let _activation = {
         let weak = window.as_weak();
-        let saved = saved.clone();
         match instance.on_activate(move || {
-            let saved = saved.clone();
             let _ = weak.upgrade_in_event_loop(move |window| {
-                if !window.window().is_visible() {
-                    if let Err(error) = window.show() {
-                        log::error!("show window: {error}");
-                        return;
-                    }
-                    restore_bounds(&window, &saved);
-                }
                 if window.window().is_minimized() {
                     window.window().set_minimized(false);
                 }
@@ -159,6 +160,23 @@ fn main() {
     let bounds = current_bounds(&window, &saved);
     let _ = runtime.block_on(core.settings_set("app_window", bounds));
     shut_down(&runtime, &core);
+}
+
+/// Slint creates the winit window on the running event loop and drops a
+/// minimise request made before that, so retry until the window exists.
+fn minimise_when_created(weak: slint::Weak<AppWindow>) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    if window
+        .window()
+        .with_winit_window(|w| w.set_minimized(true))
+        .is_none()
+    {
+        slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
+            minimise_when_created(weak)
+        });
+    }
 }
 
 fn set_strings(window: &AppWindow, locale: &Locale) {

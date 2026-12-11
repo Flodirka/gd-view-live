@@ -1511,18 +1511,21 @@ mod tests {
         let original_relay = handle.relay_status().await.unwrap().port;
         let original_overlay = handle.overlay_status().await.unwrap().port;
         let mut events = handle.subscribe();
-        for value in [json!(1023), json!(65536), json!(3456.5), json!("3456")] {
+        let fixture: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../../contract/fixtures-core-handle/os/service_ports.json"
+        ))
+        .unwrap();
+        let rejected = fixture
+            .iter()
+            .filter(|step| step["error"]["code"] == "invalid_setting");
+        for step in rejected {
+            let args = &step["request"]["args"];
             let error = handle
-                .settings_set(RELAY_PORT_KEY, value)
+                .settings_set(args["key"].as_str().unwrap(), args["value"].clone())
                 .await
                 .unwrap_err();
-            assert_eq!(error.code, CoreErrorCode::InvalidSetting);
+            assert_eq!(error.code, CoreErrorCode::InvalidSetting, "{step}");
         }
-        let error = handle
-            .settings_set("localMediaLibrary", json!({ "port": -1 }))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, CoreErrorCode::InvalidSetting);
 
         let occupied = std::net::TcpListener::bind((relay::DEFAULT_HOST, 0)).unwrap();
         let port = occupied.local_addr().unwrap().port();

@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
@@ -14,6 +15,7 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, GetCurrentProcess, OpenProcessToken, RegisterWaitForSingleObject,
     SetEvent, UnregisterWaitEx, INFINITE, WT_EXECUTEDEFAULT,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 pub struct Instance {
     _lock: OwnedHandle,
@@ -29,11 +31,13 @@ pub struct Activation<'a> {
 }
 
 impl Instance {
-    /// Do this before the core or the profile starts. A secondary launch
-    /// posts an activation and returns without opening either.
-    pub fn acquire() -> io::Result<Option<Self>> {
+    /// One instance per profile of one account. Do this before the core or
+    /// the profile opens. A secondary launch posts an activation and returns
+    /// without opening either.
+    pub fn acquire(profile: &Path) -> io::Result<Option<Self>> {
         let sid = account_sid()?;
-        acquire_named(&format!("Global\\GD View Live.{sid}"))
+        let profile = profile_key(profile)?;
+        acquire_named(&format!("Global\\GD View Live.{sid}.{profile:016x}"))
     }
 
     pub fn on_activate(
@@ -91,6 +95,9 @@ fn acquire_named(name: &str) -> io::Result<Option<Instance>> {
     let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let lock = owned(lock)?;
     if already_running {
+        // The primary may take the foreground: this launch holds it now.
+        // Without this, Windows only flashes the taskbar button.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         // The auto-reset event keeps the signal if the primary is still starting.
         if unsafe { SetEvent(event.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
@@ -98,6 +105,21 @@ fn acquire_named(name: &str) -> io::Result<Option<Instance>> {
         return Ok(None);
     }
     Ok(Some(Instance { _lock: lock, event }))
+}
+
+/// FNV-1a of the canonical, lower-case profile path: stable across builds,
+/// so every version of the app finds the same lock for one profile.
+fn profile_key(profile: &Path) -> io::Result<u64> {
+    // The folder must exist to canonicalize, and the core creates it anyway.
+    std::fs::create_dir_all(profile)?;
+    let path = std::fs::canonicalize(profile)?;
+    Ok(path
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        }))
 }
 
 fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
@@ -171,5 +193,16 @@ mod tests {
         drop(activation);
         drop(first);
         assert!(acquire_named(&name).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_profile_key_follows_the_folder_not_its_spelling() {
+        let root = std::env::temp_dir().join(format!("gdv-instance-{}", std::process::id()));
+        let one = root.join("One");
+        let key = profile_key(&one).unwrap();
+        assert_eq!(profile_key(&root.join("one")).unwrap(), key);
+        assert_eq!(profile_key(&one.join("..").join("One")).unwrap(), key);
+        assert_ne!(profile_key(&root.join("Two")).unwrap(), key);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

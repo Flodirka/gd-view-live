@@ -1172,6 +1172,54 @@ mod tests {
         }
     }
 
+    /// The launch-at-login and service-port fixtures speak the schema:
+    /// requests are commands, events are events, errors are error codes.
+    #[test]
+    fn os_fixtures_are_valid_under_the_schema() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contract/schema/core-handle.schema.json"
+        ))
+        .expect("core-handle.schema.json parses");
+        let validator_for = |name: &str| {
+            jsonschema::validator_for(&serde_json::json!({
+                "$schema": schema["$schema"],
+                "$defs": schema["$defs"],
+                "$ref": format!("#/$defs/{name}"),
+            }))
+            .expect("schema compiles")
+        };
+        let (command, event, code) = (
+            validator_for("command"),
+            validator_for("event"),
+            validator_for("error_code"),
+        );
+        let fixtures = [
+            include_str!("../../../../contract/fixtures-core-handle/os/launch_at_login.json"),
+            include_str!("../../../../contract/fixtures-core-handle/os/service_ports.json"),
+        ];
+        let mut events = Vec::new();
+        for fixture in fixtures {
+            let steps: Vec<Value> = serde_json::from_str(fixture).expect("fixture parses");
+            for step in &steps {
+                assert!(command.is_valid(&step["request"]), "{step}");
+                let name = step["request"]["command"].as_str().unwrap();
+                match (step.get("answer"), step.get("error")) {
+                    (Some(answer), None) if name == "settings_set" => assert!(answer.is_null()),
+                    (Some(answer), None) => assert!(answer.is_boolean(), "{step}"),
+                    (None, Some(error)) => assert!(code.is_valid(&error["code"]), "{step}"),
+                    _ => panic!("one answer or one error: {step}"),
+                }
+                for item in step["events"].as_array().into_iter().flatten() {
+                    assert!(event.is_valid(item), "{item}");
+                    events.push(item["event"].as_str().unwrap().to_string());
+                }
+            }
+        }
+        for name in ["service_restart_required", "relay_error", "overlay_error"] {
+            assert!(events.iter().any(|event| event == name), "{name}");
+        }
+    }
+
     #[test]
     fn every_catalog_command_round_trips_through_its_variant() {
         for name in COMMAND_CATALOG {
