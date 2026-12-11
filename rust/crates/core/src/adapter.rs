@@ -366,6 +366,10 @@ pub enum SourceSignal {
     /// The engine cannot go on. The source runner moves the source to the
     /// next engine of its mode or stops it with this code.
     Failed(CoreError),
+    /// The engine found the channel the source reads, as the platform
+    /// names it (an API sign-in gives the channel). The runner saves it as
+    /// the source's input; the running source goes on.
+    Bound(SourceInput),
 }
 
 /// One signal with the source, the engine and the launch that sent it.
@@ -415,6 +419,11 @@ impl SourceSink {
     /// timed out or banned a user, or cleared the chat).
     pub fn delete(&self, data: Value) {
         self.signal(SourceSignal::Delete(data));
+    }
+
+    /// Save the channel the engine found as the source's input.
+    pub fn bound(&self, input: SourceInput) {
+        self.signal(SourceSignal::Bound(input));
     }
 
     /// Report that the engine reached the chat.

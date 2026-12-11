@@ -1,11 +1,13 @@
 //! A running YouTube API source: the account check, the broadcast lookup,
 //! the chat read, the mapping and the send.
 //!
-//! The lookup runs at each start: the saved field names a channel, and the
-//! source finds the channel's live broadcast and its chat. The signed-in
-//! channel's broadcast is found without a search; it can be edited and
-//! written to as the owner. The chat is
-//! read from the stream endpoint (`liveChatMessages.streamList`); when the
+//! The lookup runs at each start. The source reads the channel the user gave
+//! the app access to at the Google sign-in: it takes that channel from the
+//! API, saves its name as the source's field and finds its live broadcast
+//! and chat. Only a development build (feature `dev-read-other-channel`)
+//! reads another channel, with no sending.
+//!
+//! The chat is read from the stream endpoint (`liveChatMessages.streamList`); when the
 //! stream fails for another reason than the chat or the quota, the source
 //! polls `liveChatMessages.list` for five minutes and then tries the stream
 //! again, as 0.2.7 does (`youtube.html` 3740-4280). Polling waits at least
@@ -14,6 +16,7 @@
 
 use crate::api::{camel_keys, Api, Endpoints};
 use crate::chat::{self, ChatSettings, Context, NewItems, Out};
+#[cfg(feature = "dev-read-other-channel")]
 use crate::input;
 use crate::jsonstream::JsonStream;
 use crate::stickers::{self, Stickers};
@@ -171,6 +174,8 @@ impl Tokens {
 struct Live {
     video_id: String,
     chat_id: Arc<Mutex<String>>,
+    /// Another channel's chat, read in a development build: no sending.
+    read_only: bool,
 }
 
 impl Run {
@@ -195,7 +200,7 @@ impl Run {
                 return;
             }
         };
-        let chat_id = Arc::clone(&live.chat_id);
+        let (chat_id, read_only) = (Arc::clone(&live.chat_id), live.read_only);
         let sticker_list = Arc::new(OnceLock::new());
         let download = self.kit.settings.flag(stickers::SETTING).then(|| {
             let (url, list) = (self.endpoints.stickers.clone(), Arc::clone(&sticker_list));
@@ -223,6 +228,9 @@ impl Run {
                 biased;
                 _ = &mut stopped => break,
                 request = send_rx.recv() => match request {
+                    Some((_, _, reply)) if read_only => {
+                        let _ = reply.send(Err(CoreError::new(CoreErrorCode::ChannelMismatch)));
+                    }
                     Some((text, _flags, reply)) => {
                         let (tokens, chat_id) = (tokens.clone(), Arc::clone(&chat_id));
                         tokio::spawn(async move {
@@ -241,20 +249,53 @@ impl Run {
 
     /// Check the account, find the broadcast and its chat.
     async fn setup(&self, tokens: &Tokens, input: &SourceInput) -> Result<Live, CoreError> {
-        let channel = input::channel(input)?;
         let (api, _) = tokens.api().await?;
-        let (own_id, own_title) = api
+        let own = api
             .own_channel()
             .await?
             .ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired))?;
         self.handle
-            .set_posting_account(Some(PostingAccount::new(&own_id, &own_title)));
-        let video_id = match api.channel_id(&channel).await? {
-            Some(id) if id == own_id => api.own_live_video().await?,
-            Some(id) => api.live_video_of(&id).await?,
-            None => return Err(gdv_core::adapter::not_a_channel()),
+            .set_posting_account(Some(PostingAccount::new(&own.id, &own.title)));
+        #[cfg(feature = "dev-read-other-channel")]
+        if let Some(other) = input::channel(input).ok().filter(|name| !own.is(name)) {
+            return self.read_other(&api, &other, &own.id).await;
         }
-        .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+        // The source is the channel the user gave the app access to; the
+        // saved field takes its name from the API.
+        let name = SourceInput::Username(own.name());
+        if *input != name {
+            self.sink.bound(name);
+        }
+        let video_id = api
+            .own_live_video()
+            .await?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+        self.live(&api, video_id, &own.id, false).await
+    }
+
+    /// Development builds only: read the live chat of another channel than
+    /// the signed-in one. Sending and the title edit are off.
+    #[cfg(feature = "dev-read-other-channel")]
+    async fn read_other(&self, api: &Api, name: &str, own_id: &str) -> Result<Live, CoreError> {
+        let channel_id = api
+            .channel_id(name)
+            .await?
+            .ok_or_else(gdv_core::adapter::not_a_channel)?;
+        let video_id = api
+            .live_video_of(&channel_id)
+            .await?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+        self.live(api, video_id, own_id, true).await
+    }
+
+    /// The broadcast's chat, and the stream access for its owner.
+    async fn live(
+        &self,
+        api: &Api,
+        video_id: String,
+        own_id: &str,
+        read_only: bool,
+    ) -> Result<Live, CoreError> {
         let video = api
             .video(&video_id)
             .await?
@@ -265,11 +306,13 @@ impl Run {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?
             .to_string();
-        let owner = video.pointer("/snippet/channelId").and_then(Value::as_str) == Some(&own_id);
+        let owner = !read_only
+            && video.pointer("/snippet/channelId").and_then(Value::as_str) == Some(own_id);
         self.stream.set_access(video_id.clone(), owner);
         Ok(Live {
             video_id,
             chat_id: Arc::new(Mutex::new(chat_id)),
+            read_only,
         })
     }
 }

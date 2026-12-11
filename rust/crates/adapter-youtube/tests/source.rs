@@ -364,28 +364,124 @@ async fn a_used_up_quota_is_reported_and_a_chat_end_stops_the_source() {
     assert!(payloads(&before).is_empty());
 }
 
+/// The source reads the channel the user gave the app access to and saves
+/// its name from the API: an empty field or another name is replaced, the
+/// same name is kept. No other channel is looked up.
+#[cfg(not(feature = "dev-read-other-channel"))]
 #[tokio::test]
-async fn a_channel_with_no_broadcast_fails_with_a_code() {
+async fn the_source_takes_its_channel_from_the_sign_in() {
+    for (name, field, bound) in [
+        ("empty", "", true),
+        ("other", "other_channel", true),
+        ("same", "own_channel", false),
+    ] {
+        let standin = Standin::default();
+        standin.owner_live();
+        standin.answer(
+            "GET /liveChat/messages/stream",
+            Answer::Stream {
+                parts: vec![format!("[{}]", json!({ "items": [] }))],
+            },
+        );
+        let mut running = Running::start(
+            name,
+            &standin,
+            &[WRITE_SCOPE],
+            SourceInput::Username(field.into()),
+        )
+        .await;
+        let (before, connected) = running
+            .until(|signal| matches!(signal, SourceSignal::Connected | SourceSignal::Failed(_)))
+            .await;
+        assert!(matches!(connected, SourceSignal::Connected), "{name}");
+        let saved: Vec<_> = before
+            .iter()
+            .filter_map(|signal| match signal {
+                SourceSignal::Bound(input) => Some(input.clone()),
+                _ => None,
+            })
+            .collect();
+        let expected = if bound {
+            vec![SourceInput::Username("own_channel".into())]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(saved, expected, "{name}");
+        assert!(standin.seen("GET /search").is_empty(), "{name}");
+        assert_eq!(standin.seen("GET /channels").len(), 1, "{name}");
+    }
+}
+
+/// A development build reads another channel's live chat and refuses to
+/// send there.
+#[cfg(feature = "dev-read-other-channel")]
+#[tokio::test]
+async fn a_development_build_reads_another_channel_only() {
     let standin = Standin::default();
-    // The own channel, then no legacy name, then the handle.
-    standin.answer(
-        "GET /channels",
-        Answer::Json(
-            200,
-            json!({ "items": [{ "id": "UCown", "snippet": { "title": "Own" } }] }),
-        ),
-    );
-    standin.answer("GET /channels", Answer::Json(200, json!({ "items": [] })));
+    standin.owner_live();
+    // After the signed-in channel, the other channel's id.
     standin.answer(
         "GET /channels",
         Answer::Json(200, json!({ "items": [{ "id": "UCother" }] })),
     );
-    standin.answer("GET /search", Answer::Json(200, json!({ "items": [] })));
+    standin.answer(
+        "GET /search",
+        Answer::Json(
+            200,
+            json!({ "items": [{ "id": { "videoId": "video_one_1" } }] }),
+        ),
+    );
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![format!("[{}]", json!({ "items": [] }))],
+        },
+    );
+    let mut running = Running::start(
+        "dev-other",
+        &standin,
+        &[WRITE_SCOPE],
+        SourceInput::Username("other_channel".into()),
+    )
+    .await;
+    let (before, connected) = running
+        .until(|signal| matches!(signal, SourceSignal::Connected | SourceSignal::Failed(_)))
+        .await;
+    assert!(matches!(connected, SourceSignal::Connected));
+    assert!(!before
+        .iter()
+        .any(|signal| matches!(signal, SourceSignal::Bound(_))));
+    let search = standin.seen("GET /search");
+    assert!(search[0].target.contains("channelId=UCother"));
+    let error = running
+        .source
+        .send("hello", SendFlags::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::ChannelMismatch);
+    assert!(standin.seen("POST /liveChat/messages").is_empty());
+    assert!(running.source.stream_edit_fields().is_empty());
+}
+
+#[tokio::test]
+async fn the_signed_in_channel_with_no_broadcast_fails_with_a_code() {
+    let standin = Standin::default();
+    standin.answer(
+        "GET /channels",
+        Answer::Json(
+            200,
+            json!({ "items": [{ "id": "UCown", "snippet": { "title": "Own", "customUrl": "@own_channel" } }] }),
+        ),
+    );
+    standin.answer(
+        "GET /liveBroadcasts",
+        Answer::Json(200, json!({ "items": [] })),
+    );
     let mut running = Running::start(
         "offline",
         &standin,
         &[WRITE_SCOPE],
-        SourceInput::Username("other_channel".into()),
+        SourceInput::Username("own_channel".into()),
     )
     .await;
     let (_, failed) = running
@@ -395,11 +491,6 @@ async fn a_channel_with_no_broadcast_fails_with_a_code() {
         unreachable!()
     };
     assert_eq!(error.code, CoreErrorCode::StreamNotLive);
-    let search = standin.seen("GET /search");
-    assert!(
-        search[0].target.contains("channelId=UCother")
-            && search[0].target.contains("eventType=live")
-    );
 }
 
 #[tokio::test]

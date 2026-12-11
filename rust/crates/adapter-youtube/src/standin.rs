@@ -129,7 +129,7 @@ impl Standin {
             "GET /channels",
             Answer::Json(
                 200,
-                json!({ "items": [{ "id": "UCown", "snippet": { "title": "Own Channel" } }] }),
+                json!({ "items": [{ "id": "UCown", "snippet": { "title": "Own Channel", "customUrl": "@own_channel" } }] }),
             ),
         );
         self.answer(

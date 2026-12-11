@@ -52,6 +52,9 @@ string_enum! {
         QuotaExceeded = "quota_exceeded",
         /// The channel has no live broadcast with a chat now.
         StreamNotLive = "stream_not_live",
+        /// The source reads another channel than the one of the signed-in
+        /// account (development builds only), so it cannot send.
+        ChannelMismatch = "channel_mismatch",
         /// The platform ended the live chat of the broadcast.
         LiveChatEnded = "live_chat_ended",
         /// The adapter declares no sign-in for the mode.

@@ -1,6 +1,7 @@
-//! The saved source field: the channel the source reads. A source names one
-//! channel by handle, legacy name, `UC…` id or channel address; never a
-//! single broadcast, so each start finds the channel's current broadcast.
+//! The saved source field: the channel the source reads. An API source takes
+//! its channel from the Google sign-in and saves its name here, so the field
+//! may start empty. A filled field names one channel by handle, `UC…` id or
+//! channel address; never a single broadcast.
 
 use gdv_core::adapter::{not_a_channel, SourceInput};
 use gdv_core::CoreError;
@@ -47,10 +48,13 @@ fn channel_of(url: &url::Url) -> Option<String> {
     .filter(|name| is_channel_name(name))
 }
 
-/// Read the saved field: a channel address, or a channel handle with or
-/// without `@`.
+/// Read the saved field: empty, a channel address, or a channel handle
+/// with or without `@`.
 pub fn parse(value: &str) -> Result<SourceInput, CoreError> {
     let value = value.trim();
+    if value.is_empty() {
+        return Ok(SourceInput::Username(String::new()));
+    }
     if value.contains('/') || value.contains(':') {
         let url = youtube_url(value).ok_or_else(not_a_channel)?;
         channel_of(&url).ok_or_else(not_a_channel)?;
@@ -65,6 +69,7 @@ pub fn parse(value: &str) -> Result<SourceInput, CoreError> {
 }
 
 /// The channel of a parsed input.
+#[cfg(feature = "dev-read-other-channel")]
 pub fn channel(input: &SourceInput) -> Result<String, CoreError> {
     match input {
         SourceInput::Username(name) if is_channel_name(name) => Ok(name.clone()),
@@ -80,8 +85,12 @@ pub fn channel(input: &SourceInput) -> Result<String, CoreError> {
 mod tests {
     use super::*;
 
-    fn channel_of_text(value: &str) -> String {
-        channel(&parse(value).unwrap()).unwrap()
+    fn channel_of_text(value: &str) -> Option<String> {
+        match parse(value).unwrap() {
+            SourceInput::Username(name) => Some(name),
+            SourceInput::Url(address) => youtube_url(&address).as_ref().and_then(channel_of),
+            SourceInput::VideoId(_) => None,
+        }
     }
 
     #[test]
@@ -90,25 +99,25 @@ mod tests {
             parse("@test_channel").unwrap(),
             SourceInput::Username("test_channel".into())
         );
+        // An empty field waits for the channel of the sign-in.
+        assert_eq!(parse("  ").unwrap(), SourceInput::Username(String::new()));
         // An 11-character name is a handle, not a video id.
-        assert_eq!(channel_of_text("abcdefghijk"), "abcdefghijk");
         assert_eq!(
-            channel_of_text("youtube.com/@test_channel/live"),
-            "test_channel"
+            channel_of_text("abcdefghijk").as_deref(),
+            Some("abcdefghijk")
         );
         assert_eq!(
-            channel_of_text("https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv"),
-            "UCabcdefghijklmnopqrstuv"
+            channel_of_text("youtube.com/@test_channel/live").as_deref(),
+            Some("test_channel")
         );
         assert_eq!(
-            channel_of_text("https://www.youtube.com/c/legacy_name"),
-            "legacy_name"
+            channel_of_text("https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv").as_deref(),
+            Some("UCabcdefghijklmnopqrstuv")
         );
     }
 
     #[test]
-    fn an_empty_field_and_broadcast_addresses_are_refused() {
-        assert!(parse("  ").is_err());
+    fn broadcast_addresses_are_refused() {
         assert!(parse("two words").is_err());
         assert!(parse("https://example.com/@test_channel").is_err());
         assert!(parse("https://www.youtube.com/watch?v=abcdefghijk").is_err());
@@ -116,7 +125,5 @@ mod tests {
         assert!(parse("https://www.youtube.com/shorts/abcdefghijk").is_err());
         assert!(parse("youtu.be/abcdefghijk").is_err());
         assert!(parse("https://www.youtube.com/feed/trending").is_err());
-        assert!(channel(&SourceInput::Username(String::new())).is_err());
-        assert!(channel(&SourceInput::VideoId("abcdefghijk".into())).is_err());
     }
 }

@@ -633,6 +633,33 @@ impl SourceRunner {
         Ok(())
     }
 
+    /// Save the channel a running source found as its input, without a
+    /// restart. A failed save keeps the old input; the next start binds
+    /// again.
+    fn bind(&mut self, id: SourceId, input: SourceInput) {
+        let Some(saved) = self.store.get(id).cloned() else {
+            return;
+        };
+        if saved.input == input {
+            return;
+        }
+        if let Err(error) = self.store.put(SavedSource {
+            input: input.clone(),
+            ..saved
+        }) {
+            log::warn!(
+                "code={} part=source_bind source={}",
+                error.code.as_str(),
+                id.0
+            );
+            return;
+        }
+        if let Some(entry) = self.sources.get_mut(&id) {
+            entry.info.input = input;
+        }
+        self.emit_list();
+    }
+
     /// Stop and delete a saved source.
     pub fn remove(&mut self, id: SourceId) -> Result<(), CoreError> {
         if self.store.get(id).is_none() {
@@ -920,6 +947,10 @@ impl SourceRunner {
                 });
                 None
             }
+            SourceSignal::Bound(input) => {
+                self.bind(source_id, input);
+                None
+            }
             SourceSignal::Failed(error) => {
                 self.fail_over(source_id, engine, error);
                 Some(Delivery::StreamChanged)
@@ -1164,6 +1195,49 @@ mod tests {
             .iter()
             .filter(|state| matches!(state, SourceState::Switched { .. }))
             .count()
+    }
+
+    /// A running source saves the channel its engine found, keeps running,
+    /// and the saved list changes once; the same channel again changes
+    /// nothing.
+    #[tokio::test]
+    async fn a_bound_channel_becomes_the_saved_input() {
+        let mut bench = bench("runner-bind");
+        let id = bench
+            .runner
+            .add(
+                "test",
+                SourceMode::Api,
+                SourceInput::Username(String::new()),
+            )
+            .unwrap();
+        bench.runner.restart(id).unwrap();
+        while bench.events.try_recv().is_ok() {}
+        let bound = |name: &str| Ingest {
+            source_id: id,
+            engine: Engine::Api,
+            launch: 0,
+            signal: SourceSignal::Bound(SourceInput::Username(name.into())),
+        };
+        assert_eq!(bench.runner.signal(bound("own_channel")), None);
+        assert_eq!(bench.runner.signal(bound("own_channel")), None);
+        let info = bench
+            .runner
+            .list()
+            .into_iter()
+            .find(|info| info.id == id)
+            .unwrap();
+        assert_eq!(info.input, SourceInput::Username("own_channel".into()));
+        assert!(bench.runner.sources[&id].source.is_some());
+        let changes = std::iter::from_fn(|| bench.events.try_recv().ok())
+            .filter(|event| matches!(event, CoreEvent::SourcesChanged))
+            .count();
+        assert_eq!(changes, 1);
+        let stored = SourceStore::open(&bench.dir);
+        assert_eq!(
+            stored.get(id).unwrap().input,
+            SourceInput::Username("own_channel".into())
+        );
     }
 
     #[tokio::test]

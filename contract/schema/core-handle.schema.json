@@ -950,6 +950,7 @@
         "rate_limited",
         "quota_exceeded",
         "stream_not_live",
+        "channel_mismatch",
         "live_chat_ended",
         "signin_not_declared",
         "signin_cancelled",

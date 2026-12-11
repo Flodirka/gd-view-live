@@ -127,6 +127,33 @@ pub fn camel_keys(value: Value) -> Value {
     }
 }
 
+/// The signed-in account's channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnChannel {
+    pub id: String,
+    pub title: String,
+    /// The handle without `@`; empty when the channel has none.
+    pub handle: String,
+}
+
+impl OwnChannel {
+    /// The name the source saves: the handle, else the `UC…` id.
+    pub fn name(&self) -> String {
+        if self.handle.is_empty() {
+            self.id.clone()
+        } else {
+            self.handle.clone()
+        }
+    }
+
+    /// The saved field names this channel: its `UC…` id, or its handle in
+    /// any case.
+    #[cfg(feature = "dev-read-other-channel")]
+    pub fn is(&self, name: &str) -> bool {
+        name == self.id || (!self.handle.is_empty() && name.eq_ignore_ascii_case(&self.handle))
+    }
+}
+
 /// The API with one access token.
 #[derive(Clone)]
 pub struct Api {
@@ -164,26 +191,58 @@ impl Api {
         checked(http::request(request).await?)
     }
 
-    /// The signed-in account's channel (`channels.list mine`, 1 unit):
-    /// `(id, title)`.
-    pub async fn own_channel(&self) -> Result<Option<(String, String)>, CoreError> {
+    /// The channel of the signed-in account, the one the user gave the
+    /// app access to (`channels.list mine`, 1 unit).
+    pub async fn own_channel(&self) -> Result<Option<OwnChannel>, CoreError> {
         let answer = self
             .get("channels", &[("part", "snippet"), ("mine", "true")])
             .await?;
         Ok(first(answer).and_then(|item| {
-            let id = item.get("id")?.as_str()?.to_string();
-            let title = item
-                .pointer("/snippet/title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            Some((id, title))
+            let text = |pointer: &str| {
+                item.pointer(pointer)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            Some(OwnChannel {
+                id: item.get("id")?.as_str()?.to_string(),
+                title: text("/snippet/title"),
+                handle: text("/snippet/customUrl")
+                    .trim_start_matches('@')
+                    .to_string(),
+            })
         }))
+    }
+
+    /// The video id of the signed-in channel's active broadcast that has a
+    /// chat (`liveBroadcasts.list broadcastStatus=active`, 1 unit).
+    pub async fn own_live_video(&self) -> Result<Option<String>, CoreError> {
+        let answer = self
+            .get(
+                "liveBroadcasts",
+                &[
+                    ("part", "id,snippet"),
+                    ("broadcastStatus", "active"),
+                    ("broadcastType", "all"),
+                    ("maxResults", "50"),
+                ],
+            )
+            .await?;
+        Ok(answer
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items.iter().find_map(|item| {
+                    item.pointer("/snippet/liveChatId")?;
+                    item.get("id")?.as_str().map(str::to_string)
+                })
+            }))
     }
 
     /// A channel id from an id, a handle or a legacy name, in the order of
     /// 0.2.7 (`getChannelInfo`, `youtube.html` 5829-5917): id, legacy name,
     /// handle, then a search (100 units) as the last try.
+    #[cfg(feature = "dev-read-other-channel")]
     pub async fn channel_id(&self, name: &str) -> Result<Option<String>, CoreError> {
         let id_of = |answer: Value| {
             first(answer).and_then(|item| item.get("id")?.as_str().map(str::to_string))
@@ -218,33 +277,9 @@ impl Api {
             .and_then(|item| item.pointer("/id/channelId")?.as_str().map(str::to_string)))
     }
 
-    /// The video id of the signed-in channel's active broadcast that has a
-    /// chat (`liveBroadcasts.list broadcastStatus=active`, 1 unit).
-    pub async fn own_live_video(&self) -> Result<Option<String>, CoreError> {
-        let answer = self
-            .get(
-                "liveBroadcasts",
-                &[
-                    ("part", "id,snippet"),
-                    ("broadcastStatus", "active"),
-                    ("broadcastType", "all"),
-                    ("maxResults", "50"),
-                ],
-            )
-            .await?;
-        Ok(answer
-            .get("items")
-            .and_then(Value::as_array)
-            .and_then(|items| {
-                items.iter().find_map(|item| {
-                    item.pointer("/snippet/liveChatId")?;
-                    item.get("id")?.as_str().map(str::to_string)
-                })
-            }))
-    }
-
     /// The live video of another channel (`search.list eventType=live`,
     /// 100 units; `getLiveStreamInfo`, `youtube.html` 5918-5939).
+    #[cfg(feature = "dev-read-other-channel")]
     pub async fn live_video_of(&self, channel_id: &str) -> Result<Option<String>, CoreError> {
         let answer = self
             .get(
