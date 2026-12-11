@@ -219,6 +219,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdv-adapter-youtube"
+version = "0.1.0"
+dependencies = [
+ "gdv-core",
+ "log",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "gdv-contract"
 version = "0.1.0"
 dependencies = [
@@ -255,6 +266,7 @@ name = "gdv-fixture-host"
 version = "0.1.0"
 dependencies = [
  "gdv-adapter-twitch",
+ "gdv-adapter-youtube",
  "gdv-core",
  "log",
  "serde_json",

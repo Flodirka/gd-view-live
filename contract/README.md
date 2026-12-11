@@ -84,7 +84,7 @@ and expects what 0.2.7 publishes for them, through the real adapter and hub.
 cases and the 0.2.7 code; regenerate them when a case changes. A `platform`
 step (`{"platform": {"method", "params"}}`) calls the host's stand-in, and its
 answer is the response that `expect_response` checks. They run against
-`gdv-fixture-host`, a test core that links the Twitch adapter. It is a
+`gdv-fixture-host`, a test core that links the Twitch and YouTube adapters. It is a
 workspace of its own, so its test control never reaches an app build:
 
 ```sh
@@ -92,6 +92,20 @@ cargo build --manifest-path rust/crates/fixture-host/Cargo.toml
 ./rust/target/debug/gdv-fixtures.exe run --target rust --app app \
   --core rust/crates/fixture-host/target/debug/gdv-fixture-host.exe \
   --fixtures contract/fixtures-twitch
+```
+
+## YouTube fixtures
+
+`fixtures-youtube/` hands Data API chat answers to a local YouTube stand-in and
+expects what 0.2.7 publishes for them, in the same way.
+`rust/crates/adapter-youtube/parity/fixtures.mjs` generates them from the
+parity cases, which `parity/youtube.mjs` records from the 0.2.7 page code. The
+same `gdv-fixture-host` runs them; replace `<target>` with Cargo's build
+folder:
+
+```sh
+<target>/debug/gdv-fixtures.exe run --target rust --app app \
+  --core <target>/debug/gdv-fixture-host.exe --fixtures contract/fixtures-youtube
 ```
 
 ## Covers labels

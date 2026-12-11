@@ -3,15 +3,15 @@
 // to the Twitch stand-in of gdv-fixture-host and expects, at the window
 // listener, every item that 0.2.7 publishes for them: the rows of the case's
 // .out.jsonl, which irc.mjs and eventsub.mjs make from the shipped 0.2.7 page
-// code, passed through the relay sanitizer of the 0.2.7 hub
-// (app/libs/objects.js; app/background.js 8418-8445, 8578). Regenerate the
-// .out.jsonl files first when a case changes.
+// code, as the 0.2.7 hub publishes them (fixtures/published.mjs). Regenerate
+// the .out.jsonl files first when a case changes.
 //
 // Run from the repository root:
 //   node rust/crates/adapter-twitch/parity/fixtures.mjs
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { expectSteps, ignore, listeners } from '../../fixtures/published.mjs';
 
 const cases = 'rust/crates/adapter-twitch/parity/cases';
 const out = 'contract/fixtures-twitch';
@@ -21,23 +21,6 @@ const token = 'fixture-main-token';
 const lib = fs.readFileSync('rust/crates/adapter-twitch/src/lib.rs', 'utf8');
 const scopes = [...lib.match(/MAIN_SCOPES[^=]*=\s*&\[([^\]]*)\]/)[1].matchAll(/"([^"]+)"/g)]
   .map((m) => m[1]);
-
-// The 0.2.7 hub sanitizer, loaded from the shipped file.
-const sanitizer = new Function(
-  fs.readFileSync('app/libs/objects.js', 'utf8') + '\nreturn { filterXSS, sanitizeRelayPayloadFields };',
-)();
-
-// What the 0.2.7 hub makes of one page message before it publishes it.
-function published(message) {
-  const out = { ...message };
-  if (out.chatname) out.chatname = sanitizer.filterXSS(out.chatname);
-  if (out.chatmessage && !out.textonly) out.chatmessage = sanitizer.filterXSS(out.chatmessage);
-  return sanitizer.sanitizeRelayPayloadFields(out);
-}
-
-const listeners = [{ id: 'window', in: 4, join: '$room', out: 3 }];
-// The hub sets these on every message: the dock channel and the source id.
-const ignore = ['$.out', '$.tid'];
 
 function load(name) {
   const input = JSON.parse(fs.readFileSync(path.join(cases, `${name}.json`), 'utf8'));
@@ -76,12 +59,6 @@ function sourceStep(input) {
       },
     },
   };
-}
-
-function expectSteps(rows) {
-  return rows.map((row) => ({
-    expect_next: { listener: 'window', frame: row.message ? published(row.message) : { delete: row.delete } },
-  }));
 }
 
 function fixture(name, covers, caseName) {

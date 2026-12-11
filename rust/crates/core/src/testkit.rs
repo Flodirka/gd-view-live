@@ -47,6 +47,8 @@ pub struct TestAdapter {
     /// The Website session the site-protocol engine starts with.
     session: Arc<Mutex<Option<WebsiteSession>>>,
     stream: Option<StreamProbe>,
+    /// API sources read the channel of the signed-in account.
+    signin_channel: bool,
 }
 
 impl Default for TestAdapter {
@@ -59,6 +61,7 @@ impl Default for TestAdapter {
             refused: Arc::default(),
             session: Arc::new(Mutex::new(Some(WebsiteSession::default()))),
             stream: None,
+            signin_channel: false,
         }
     }
 }
@@ -86,6 +89,14 @@ impl TestAdapter {
             .ok_or_else(|| CoreError::new(CoreErrorCode::SourceMissing))?;
         sink.stream_state(fields);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_signin_channel() -> Self {
+        Self {
+            signin_channel: true,
+            ..Self::default()
+        }
     }
 
     #[cfg(test)]
@@ -285,6 +296,10 @@ impl Adapter for TestAdapter {
 
     fn modes(&self) -> &[SourceMode] {
         &self.modes
+    }
+
+    fn channel_from_signin(&self, mode: SourceMode) -> bool {
+        self.signin_channel && mode == SourceMode::Api
     }
 
     fn engines(&self, mode: SourceMode) -> &[Engine] {
@@ -665,4 +680,71 @@ impl WebsiteSigninFlow for TestSigninFlow {
             })
         })
     }
+}
+
+/// One HTTP/1.1 request that a local stand-in server read.
+pub struct ReadRequest {
+    pub method: String,
+    /// The request target: the path with its query.
+    pub target: String,
+    /// Header names in lower case.
+    pub headers: std::collections::HashMap<String, String>,
+    pub body: Vec<u8>,
+    /// The request as it came: head and body.
+    pub raw: Vec<u8>,
+}
+
+impl ReadRequest {
+    /// The target without its query.
+    pub fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or_default()
+    }
+}
+
+/// Read one request: the head, then a body of `content-length` bytes, or
+/// what came before the client closed. `None` when the connection ends
+/// before the head does.
+pub async fn read_http_request(
+    socket: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Option<ReadRequest> {
+    use tokio::io::AsyncReadExt;
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let head_end = loop {
+        let read = socket.read(&mut buffer).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let method = first.next().unwrap_or_default().to_string();
+    let target = first.next().unwrap_or_default().to_string();
+    let headers: std::collections::HashMap<String, String> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_lowercase(), value.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    while raw.len() < head_end + length {
+        match socket.read(&mut buffer).await {
+            Ok(read) if read > 0 => raw.extend_from_slice(&buffer[..read]),
+            _ => break,
+        }
+    }
+    let body = raw[head_end..].to_vec();
+    Some(ReadRequest {
+        method,
+        target,
+        headers,
+        body,
+        raw,
+    })
 }

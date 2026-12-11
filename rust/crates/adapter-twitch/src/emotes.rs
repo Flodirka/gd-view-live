@@ -7,20 +7,7 @@
 use crate::irc::parse_int;
 
 /// `escapeHtml` of twitch.js.
-pub fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#039;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
+pub use gdv_core::htmltag::escape_html;
 
 /// `defaultEscape` of twitchEmotes.js, used for attributes.
 fn escape_attribute(text: &str) -> String {

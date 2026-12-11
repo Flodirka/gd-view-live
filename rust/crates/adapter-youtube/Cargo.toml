@@ -1,0 +1,30 @@
+[package]
+name = "gdv-adapter-youtube"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "GD View Live YouTube adapter, API mode: live chat, events and sending through the YouTube Data API."
+
+[lib]
+name = "gdv_adapter_youtube"
+path = "src/lib.rs"
+
+[features]
+# The local Data API stand-in, for the adapter's tests and the fixture host.
+standin = ["tokio/net", "tokio/io-util", "gdv-core/testkit"]
+# Development builds only, never a release: a source whose field names
+# another channel than the signed-in one reads that channel's live chat,
+# with no sending.
+dev-read-other-channel = []
+
+[dependencies]
+gdv-core = { path = "../core" }
+serde_json = { workspace = true }
+log = { workspace = true }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+url = "2.5.9"
+
+[dev-dependencies]
+gdv-adapter-youtube = { path = ".", features = ["standin"] }
+gdv-core = { path = "../core", features = ["testkit"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }

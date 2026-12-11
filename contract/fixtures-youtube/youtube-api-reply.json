@@ -1,0 +1,70 @@
+{
+  "covers": [
+    "B1:relay-reply",
+    "B7:send-route"
+  ],
+  "ignore": [
+    "$.out",
+    "$.tid"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "youtube-api-reply",
+  "settings": {},
+  "steps": [
+    {
+      "platform": {
+        "method": "youtube_source",
+        "params": {
+          "scopes": [
+            "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/youtube.channel-memberships.creator",
+            "https://www.googleapis.com/auth/youtube.force-ssl"
+          ],
+          "input": "own_channel"
+        }
+      }
+    },
+    {
+      "send": {
+        "listener": "window",
+        "frame": {
+          "dockInput": true,
+          "response": "hello from the relay",
+          "tid": 72
+        }
+      }
+    },
+    {
+      "sleep": 800
+    },
+    {
+      "platform": {
+        "method": "youtube_sends",
+        "params": {}
+      }
+    },
+    {
+      "expect_response": {
+        "frame": [
+          {
+            "snippet": {
+              "liveChatId": "chat_one",
+              "type": "textMessageEvent",
+              "textMessageDetails": {
+                "messageText": "hello from the relay"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "timeout_ms": 5000
+}

@@ -1,0 +1,345 @@
+{
+  "covers": [
+    "B2:capture-textonly"
+  ],
+  "ignore": [
+    "$.out",
+    "$.tid"
+  ],
+  "listeners": [
+    {
+      "id": "window",
+      "in": 4,
+      "join": "$room",
+      "out": 3
+    }
+  ],
+  "name": "youtube-api-chat-text-only",
+  "settings": {
+    "textonlymode": true,
+    "nosubcolor": true
+  },
+  "steps": [
+    {
+      "platform": {
+        "method": "youtube_source",
+        "params": {
+          "scopes": [
+            "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/youtube.channel-memberships.creator",
+            "https://www.googleapis.com/auth/youtube.force-ssl"
+          ],
+          "input": "own_channel"
+        }
+      }
+    },
+    {
+      "platform": {
+        "method": "youtube_items",
+        "params": {
+          "answers": [
+            {
+              "items": [
+                {
+                  "id": "m1",
+                  "snippet": {
+                    "type": "TEXT_MESSAGE_EVENT",
+                    "publishedAt": "2026-01-01T10:00:00Z",
+                    "displayMessage": "hello <b>&</b> 'all'",
+                    "textMessageDetails": {
+                      "messageText": "hello <b>&</b> 'all'"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "@viewer_one",
+                    "channelId": "UCviewer1",
+                    "profileImageUrl": "https://example.invalid/a1",
+                    "isChatOwner": false,
+                    "isChatModerator": false,
+                    "isChatSponsor": false
+                  }
+                },
+                {
+                  "id": "m2",
+                  "snippet": {
+                    "type": "textMessageEvent",
+                    "publishedAt": "2026-01-01T10:00:01Z",
+                    "displayMessage": "mod line",
+                    "textMessageDetails": {
+                      "messageText": "mod line"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "owner_one",
+                    "channelId": "UCowner",
+                    "profileImageUrl": "https://example.invalid/a2",
+                    "isChatOwner": true,
+                    "isChatModerator": true,
+                    "isChatSponsor": true
+                  }
+                },
+                {
+                  "id": "m3",
+                  "snippet": {
+                    "type": "textMessageEvent",
+                    "publishedAt": "2026-01-01T10:00:01Z",
+                    "displayMessage": "member line",
+                    "textMessageDetails": {
+                      "messageText": "member line"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "member_one",
+                    "channelId": "UCmember1",
+                    "profileImageUrl": "https://example.invalid/a3",
+                    "isChatOwner": false,
+                    "isChatModerator": false,
+                    "isChatSponsor": true
+                  }
+                },
+                {
+                  "id": "m4",
+                  "snippet": {
+                    "type": "textMessageEvent",
+                    "publishedAt": "2026-01-01T10:00:02Z",
+                    "displayMessage": "a reply",
+                    "textMessageDetails": {
+                      "messageText": "a reply"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "viewer_two",
+                    "channelId": "UCviewer2",
+                    "profileImageUrl": "https://example.invalid/a4",
+                    "isChatOwner": false,
+                    "isChatModerator": false,
+                    "isChatSponsor": false
+                  }
+                },
+                {
+                  "id": "m5",
+                  "snippet": {
+                    "type": "textMessageEvent",
+                    "publishedAt": "2026-01-01T10:00:03Z",
+                    "displayMessage": "!ban viewer_one",
+                    "textMessageDetails": {
+                      "messageText": "!ban viewer_one"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "viewer_two",
+                    "channelId": "UCviewer2",
+                    "profileImageUrl": "",
+                    "isChatOwner": false,
+                    "isChatModerator": false,
+                    "isChatSponsor": false
+                  }
+                }
+              ]
+            },
+            {
+              "items": [
+                {
+                  "id": "m3",
+                  "snippet": {
+                    "type": "textMessageEvent",
+                    "publishedAt": "2026-01-01T10:00:01Z",
+                    "displayMessage": "member line",
+                    "textMessageDetails": {
+                      "messageText": "member line"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "member_one",
+                    "channelId": "UCmember1",
+                    "profileImageUrl": "https://example.invalid/a3",
+                    "isChatOwner": false,
+                    "isChatModerator": false,
+                    "isChatSponsor": true
+                  }
+                },
+                {
+                  "id": "d1",
+                  "snippet": {
+                    "type": "MESSAGE_DELETED_EVENT",
+                    "publishedAt": "2026-01-01T10:00:04Z",
+                    "messageDeletedDetails": {
+                      "deletedMessageId": "m5"
+                    }
+                  },
+                  "authorDetails": {
+                    "displayName": "owner_one",
+                    "channelId": "UCowner",
+                    "isChatOwner": true
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect_next": {
+        "listener": "window",
+        "frame": {
+          "chatname": "viewer_one",
+          "chatbadges": "",
+          "userid": "UCviewer1",
+          "nameColor": "",
+          "backgroundColor": "",
+          "textColor": "",
+          "chatmessage": "hello <b>&</b> 'all'",
+          "chatimg": "https://example.invalid/a1",
+          "hasDonation": "",
+          "videoid": "video_one_1",
+          "membership": "",
+          "mod": false,
+          "type": "youtube",
+          "textonly": true,
+          "meta": {
+            "messageId": "m1"
+          }
+        }
+      }
+    },
+    {
+      "expect_next": {
+        "listener": "window",
+        "frame": {
+          "chatname": "owner_one",
+          "chatbadges": [
+            {
+              "type": "text",
+              "rawText": "👑",
+              "text": "👑"
+            },
+            {
+              "type": "text",
+              "rawText": "🛡️",
+              "text": "🛡️"
+            },
+            {
+              "type": "text",
+              "rawText": "⭐",
+              "text": "⭐"
+            }
+          ],
+          "userid": "UCowner",
+          "nameColor": "",
+          "backgroundColor": "",
+          "textColor": "",
+          "chatmessage": "mod line",
+          "chatimg": "https://example.invalid/a2",
+          "hasDonation": "",
+          "videoid": "video_one_1",
+          "membership": "member",
+          "mod": true,
+          "type": "youtube",
+          "textonly": true,
+          "meta": {
+            "messageId": "m2"
+          }
+        }
+      }
+    },
+    {
+      "expect_next": {
+        "listener": "window",
+        "frame": {
+          "chatname": "member_one",
+          "chatbadges": [
+            {
+              "type": "text",
+              "rawText": "⭐",
+              "text": "⭐"
+            }
+          ],
+          "userid": "UCmember1",
+          "nameColor": "",
+          "backgroundColor": "",
+          "textColor": "",
+          "chatmessage": "member line",
+          "chatimg": "https://example.invalid/a3",
+          "hasDonation": "",
+          "videoid": "video_one_1",
+          "membership": "member",
+          "mod": false,
+          "type": "youtube",
+          "textonly": true,
+          "meta": {
+            "messageId": "m3"
+          }
+        }
+      }
+    },
+    {
+      "expect_next": {
+        "listener": "window",
+        "frame": {
+          "chatname": "viewer_two",
+          "chatbadges": "",
+          "userid": "UCviewer2",
+          "nameColor": "",
+          "backgroundColor": "",
+          "textColor": "",
+          "chatmessage": "a reply",
+          "chatimg": "https://example.invalid/a4",
+          "hasDonation": "",
+          "videoid": "video_one_1",
+          "membership": "",
+          "mod": false,
+          "type": "youtube",
+          "textonly": true,
+          "meta": {
+            "messageId": "m4"
+          }
+        }
+      }
+    },
+    {
+      "expect_next": {
+        "listener": "window",
+        "frame": {
+          "chatname": "viewer_two",
+          "chatbadges": "",
+          "userid": "UCviewer2",
+          "nameColor": "",
+          "backgroundColor": "",
+          "textColor": "",
+          "chatmessage": "!ban viewer_one",
+          "chatimg": "",
+          "hasDonation": "",
+          "videoid": "video_one_1",
+          "membership": "",
+          "mod": false,
+          "type": "youtube",
+          "textonly": true,
+          "meta": {
+            "messageId": "m5"
+          }
+        }
+      }
+    },
+    {
+      "expect_next": {
+        "listener": "window",
+        "frame": {
+          "delete": {
+            "type": "youtube",
+            "meta": {
+              "messageId": "m5"
+            }
+          }
+        }
+      }
+    },
+    {
+      "expect_none": {
+        "listener": "window",
+        "wait_ms": 1200
+      }
+    }
+  ],
+  "timeout_ms": 5000
+}

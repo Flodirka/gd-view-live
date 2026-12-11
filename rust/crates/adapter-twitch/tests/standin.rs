@@ -129,7 +129,8 @@ impl Running {
                 SourceSignal::Delete(data) => items.push(json!({ "delete": data })),
                 SourceSignal::Connected
                 | SourceSignal::Lost(_)
-                | SourceSignal::Connection { .. } => {}
+                | SourceSignal::Connection { .. }
+                | SourceSignal::Bound(_) => {}
                 SourceSignal::Stream { .. } => {
                     panic!("unexpected stream report from the chat binding")
                 }
