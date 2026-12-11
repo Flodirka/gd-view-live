@@ -359,7 +359,10 @@ pub async fn start(
                             }
                             continue;
                         }
-                        if crate::stream::reserved_frame(&value) {
+                        if crate::stream::reserved_frame(&value)
+                            || value.get("event").and_then(Value::as_str)
+                                == Some(crate::overlay::SETTINGS_CHANGED)
+                        {
                             continue;
                         }
                         if let Some(handler) = &hub_handler {

@@ -751,10 +751,16 @@ async fn run(
                 let _ = reply.send(Ok(settings.get(&key)));
             }
             CoreCommand::SettingsSet { key, value, reply } => {
-                let result = settings
-                    .set(&key, value)
-                    .map(|()| events.send(CoreEvent::SettingsChanged { key: key.clone() }));
-                let _ = reply.send(result.map(|_| ()));
+                let result = settings.set(&key, value);
+                if result.is_ok() {
+                    if let (Some(server), Some(frame)) =
+                        (&relay, overlay::widget_settings_changed(&key))
+                    {
+                        let _ = server.publish(frame.to_string());
+                    }
+                    let _ = events.send(CoreEvent::SettingsChanged { key });
+                }
+                let _ = reply.send(result);
             }
             #[cfg(feature = "test-control")]
             CoreCommand::SettingsReset { snapshot, reply } => {

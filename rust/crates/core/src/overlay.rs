@@ -9,7 +9,7 @@ use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{CoreEvent, OverlayStatus};
 use crate::js::js_parse_int;
 use crate::media::{self, StoredMedia};
-use crate::settings::SettingsStore;
+use crate::settings::{SettingsStore, WIDGET_SETTINGS_KEY};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{
@@ -38,6 +38,7 @@ const TOKEN_KEY: &str = "localMediaLibrary.token";
 const PORT_KEY: &str = "localMediaLibrary.port";
 const MAX_RANGE_SIZE: u64 = 64 * 1024 * 1024;
 const MEDIA_CHUNK_SIZE: u64 = 64 * 1024;
+pub(crate) const SETTINGS_CHANGED: &str = "overlay_settings_changed";
 
 type OverlayBody = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -325,6 +326,34 @@ fn text(status: StatusCode, body: &str) -> Response<OverlayBody> {
         .expect("static response")
 }
 
+fn json_response(value: Value, head: bool) -> Response<OverlayBody> {
+    let bytes = Bytes::from(value.to_string());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(full(if head { Bytes::new() } else { bytes }))
+        .expect("overlay JSON response")
+}
+
+fn is_widget_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub(crate) fn widget_settings_changed(key: &str) -> Option<Value> {
+    let widget = if key == WIDGET_SETTINGS_KEY {
+        None
+    } else {
+        let nested = key.strip_prefix(WIDGET_SETTINGS_KEY)?.strip_prefix('.')?;
+        let widget = nested.split('.').next().filter(|id| is_widget_id(id))?;
+        Some(widget)
+    };
+    Some(json!({ "event": SETTINGS_CHANGED, "widget_id": widget, "out": 4 }))
+}
+
 async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<OverlayBody> {
     if request.method() != Method::GET && request.method() != Method::HEAD {
         let mut response = text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed.");
@@ -356,23 +385,23 @@ async fn serve(request: Request<Incoming>, shared: Arc<Shared>) -> Response<Over
             "host": shared.host.to_string(),
             "port": shared.port,
             "has_token": true,
-        })
-        .to_string();
-        let bytes = Bytes::from(body);
-        let response = Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, "application/json; charset=utf-8")
-            .header(CONTENT_LENGTH, bytes.len())
-            .body(if request.method() == Method::HEAD {
-                full(Bytes::new())
-            } else {
-                full(bytes)
-            })
-            .expect("health response");
-        return with_common_headers(response);
+        });
+        return with_common_headers(json_response(body, request.method() == Method::HEAD));
     }
 
     if let [category, id] = segments.as_slice() {
+        if category == "settings" {
+            if is_widget_id(id) {
+                let value = shared.settings.get(&format!("{WIDGET_SETTINGS_KEY}.{id}"));
+                if value.is_object() {
+                    return with_common_headers(json_response(
+                        value,
+                        request.method() == Method::HEAD,
+                    ));
+                }
+            }
+            return with_common_headers(text(StatusCode::NOT_FOUND, "Not found."));
+        }
         if category == "media" && id.starts_with(media::ID_PREFIX) {
             let response = match media::get(&shared.settings, id) {
                 Some(record) => {
@@ -557,6 +586,7 @@ fn with_common_headers(mut response: Response<OverlayBody>) -> Response<OverlayB
 mod tests {
     use super::*;
     use crate::media::MediaKind;
+    use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -592,6 +622,67 @@ mod tests {
     const IMAGE: &[u8] =
         br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#;
     const AUDIO: &[u8] = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00data\x04\x00\x00\x00\x80\x81\x82\x83";
+
+    #[tokio::test]
+    async fn widget_settings_are_scoped_and_changes_reach_the_overlay_feed() {
+        let dir = crate::settings::temp_profile("overlay-widget-settings");
+        let asset_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app");
+        let handle = crate::start(crate::CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(asset_root),
+            test_control_port: None,
+        })
+        .unwrap();
+        let overlay_port = handle.overlay_status().await.unwrap().port;
+        let overlay_key = handle.settings_get(TOKEN_KEY).await.unwrap();
+        let base = format!("/{}", overlay_key.as_str().unwrap());
+        let settings_path = format!("{base}/settings/test-widget");
+        assert_eq!(
+            get(overlay_port, &format!("{base}/overlay.html")).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get(overlay_port, &settings_path).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        let relay_port = handle.relay_status().await.unwrap().port;
+        let (mut viewer, _) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{relay_port}/join/test/4/3"))
+                .await
+                .unwrap();
+        let visual = json!({ "style": { "foreground": "#faf1cc" } });
+        handle
+            .settings_set("overlay_widgets.test-widget", visual.clone())
+            .await
+            .unwrap();
+        let update = tokio::time::timeout(std::time::Duration::from_secs(2), viewer.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(update.to_text().unwrap()).unwrap(),
+            json!({ "event": "overlay_settings_changed", "widget_id": "test-widget", "out": 4 })
+        );
+        let (status, body) = get(overlay_port, &settings_path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), visual);
+        assert_eq!(
+            get(overlay_port, "/settings/test-widget").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(overlay_port, &format!("{base}/settings/%2e%2e"))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn media_commands_persist_ids_and_serve_only_token_protected_files() {
@@ -693,6 +784,20 @@ mod tests {
         assert_eq!(status, StatusCode::PARTIAL_CONTENT);
         assert!(headers.contains(&format!("content-range: bytes 0-0/{}", IMAGE.len())));
         assert_eq!(body, IMAGE[..1]);
+
+        // The same endpoint also ranges video, independent of the media decoder.
+        let video_path = dir.join("video.mp4");
+        let video_mark = b"\x00\x00\x00\x18ftypisom";
+        std::fs::write(&video_path, video_mark).unwrap();
+        let video = handle.media_add(&video_path).await.unwrap();
+        assert_eq!(video.kind, MediaKind::Video);
+        let video_url = format!("/{token}/media/{}", video.id);
+        let (status, headers, body) =
+            request(port, "GET", &video_url, "Range: bytes=4-7\r\n").await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(headers.contains("content-type: video/mp4"));
+        assert!(headers.contains("content-range: bytes 4-7/12"));
+        assert_eq!(body, b"ftyp");
 
         assert_eq!(
             handle
