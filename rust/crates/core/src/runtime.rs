@@ -10,6 +10,7 @@ use crate::hub::{self, HubConfig, HubHandle};
 use crate::kit::Kit;
 use crate::logging;
 use crate::media;
+use crate::os;
 use crate::overlay::{self, OverlayConfig, OverlayHandle};
 use crate::registry::Registry;
 use crate::relay::{self, RelayConfig, RelayHandle};
@@ -72,6 +73,109 @@ fn stopped_overlay() -> OverlayStatus {
         port: 0,
         has_token: false,
     }
+}
+
+const RELAY_PORT_KEY: &str = "localWebSocket.port";
+const OVERLAY_PORT_KEY: &str = "localMediaLibrary.port";
+
+/// Validate explicit port writes, including a write to either parent object.
+/// A parent without a port restores the service's inherited default.
+fn requested_port(
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<Option<(&'static str, u16)>, CoreError> {
+    let (port_key, explicit, fallback) = match key {
+        RELAY_PORT_KEY => (RELAY_PORT_KEY, Some(value), relay::DEFAULT_PORT),
+        OVERLAY_PORT_KEY => (OVERLAY_PORT_KEY, Some(value), overlay::DEFAULT_PORT),
+        "localWebSocket" => (
+            RELAY_PORT_KEY,
+            value.get("port"),
+            relay::resolve_port(&serde_json::json!({ "localWebSocket": value }), None),
+        ),
+        "localMediaLibrary" => (OVERLAY_PORT_KEY, value.get("port"), overlay::DEFAULT_PORT),
+        _ => return Ok(None),
+    };
+    let port = match explicit {
+        Some(value) => value
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port >= 1024)
+            .ok_or_else(|| {
+                CoreError::with_data(
+                    CoreErrorCode::InvalidSetting,
+                    serde_json::json!({ "key": port_key }),
+                )
+            })?,
+        None => fallback,
+    };
+    Ok(Some((port_key, port)))
+}
+
+async fn port_restart_notice(
+    settings: &SettingsStore,
+    events: &broadcast::Sender<CoreEvent>,
+    relay: Option<&RelayHandle>,
+    overlay: Option<&OverlayHandle>,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<Option<CoreEvent>, CoreError> {
+    let Some((port_key, port)) = requested_port(key, value)? else {
+        return Ok(None);
+    };
+    let (active, other_saved, host) = if port_key == RELAY_PORT_KEY {
+        let active = match relay {
+            Some(server) => Some(server.status().await.port),
+            None => None,
+        };
+        (
+            active,
+            overlay::port_from_settings(settings),
+            relay::DEFAULT_HOST,
+        )
+    } else {
+        let active = match overlay {
+            Some(server) => Some(server.status().await.port),
+            None => None,
+        };
+        (
+            active,
+            relay::resolve_port(&settings.snapshot(), None),
+            overlay::DEFAULT_HOST,
+        )
+    };
+    if active == Some(port) {
+        return Ok(None);
+    }
+
+    // Detect a conflict now and keep the saved value. The next launch still
+    // checks the bind result because port availability can change in between.
+    let available = if port == other_saved {
+        Err(CoreError::new(CoreErrorCode::PortInUse))
+    } else {
+        std::net::TcpListener::bind((host, port))
+            .map(drop)
+            .map_err(CoreError::from)
+    };
+    if let Err(mut error) = available {
+        let event = if port_key == RELAY_PORT_KEY {
+            CoreEvent::RelayError {
+                code: error.code,
+                port,
+            }
+        } else {
+            CoreEvent::OverlayError {
+                code: error.code,
+                port,
+            }
+        };
+        let _ = events.send(event);
+        error.data["port"] = serde_json::json!(port);
+        return Err(error);
+    }
+    Ok(Some(CoreEvent::ServiceRestartRequired {
+        key: port_key.into(),
+        port,
+    }))
 }
 
 /// Start the core with no platform adapters.
@@ -751,10 +855,30 @@ async fn run(
                 let _ = reply.send(Ok(settings.get(&key)));
             }
             CoreCommand::SettingsSet { key, value, reply } => {
-                let result = settings
-                    .set(&key, value)
-                    .map(|()| events.send(CoreEvent::SettingsChanged { key: key.clone() }));
-                let _ = reply.send(result.map(|_| ()));
+                let result = port_restart_notice(
+                    &settings,
+                    &events,
+                    relay.as_ref(),
+                    overlay.as_ref(),
+                    &key,
+                    &value,
+                )
+                .await
+                .and_then(|notice| {
+                    settings.set(&key, value)?;
+                    let _ = events.send(CoreEvent::SettingsChanged { key });
+                    if let Some(notice) = notice {
+                        let _ = events.send(notice);
+                    }
+                    Ok(())
+                });
+                let _ = reply.send(result);
+            }
+            CoreCommand::LaunchAtLoginGet { reply } => {
+                let _ = reply.send(os::launch_at_login_get());
+            }
+            CoreCommand::LaunchAtLoginSet { enabled, reply } => {
+                let _ = reply.send(os::launch_at_login_set(enabled));
             }
             #[cfg(feature = "test-control")]
             CoreCommand::SettingsReset { snapshot, reply } => {
@@ -1366,6 +1490,95 @@ mod tests {
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].role, AccountRole::Main);
         handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn service_port_writes_validate_and_take_effect_on_restart() {
+        let dir = settings::temp_profile("runtime-service-ports");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = CoreConfig {
+            profile: Some(dir.clone()),
+            overlay_root: Some(dir.clone()),
+            ..CoreConfig::default()
+        };
+        let handle = start(CoreConfig {
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            ..config.clone()
+        })
+        .unwrap();
+        let original_relay = handle.relay_status().await.unwrap().port;
+        let original_overlay = handle.overlay_status().await.unwrap().port;
+        let mut events = handle.subscribe();
+        for value in [json!(1023), json!(65536), json!(3456.5), json!("3456")] {
+            let error = handle
+                .settings_set(RELAY_PORT_KEY, value)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, CoreErrorCode::InvalidSetting);
+        }
+        let error = handle
+            .settings_set("localMediaLibrary", json!({ "port": -1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::InvalidSetting);
+
+        let occupied = std::net::TcpListener::bind((relay::DEFAULT_HOST, 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        for key in [RELAY_PORT_KEY, OVERLAY_PORT_KEY] {
+            let error = handle.settings_set(key, json!(port)).await.unwrap_err();
+            assert_eq!(error.code, CoreErrorCode::PortInUse);
+            assert!(handle.settings_get(key).await.unwrap().is_null());
+        }
+        assert_eq!(
+            events.recv().await.unwrap(),
+            CoreEvent::RelayError {
+                code: CoreErrorCode::PortInUse,
+                port
+            }
+        );
+        assert_eq!(
+            events.recv().await.unwrap(),
+            CoreEvent::OverlayError {
+                code: CoreErrorCode::PortInUse,
+                port
+            }
+        );
+
+        let reserve_relay = std::net::TcpListener::bind((relay::DEFAULT_HOST, 0)).unwrap();
+        let reserve_overlay = std::net::TcpListener::bind((overlay::DEFAULT_HOST, 0)).unwrap();
+        let relay_port = reserve_relay.local_addr().unwrap().port();
+        let overlay_port = reserve_overlay.local_addr().unwrap().port();
+        drop((reserve_relay, reserve_overlay));
+        for (key, port) in [
+            (RELAY_PORT_KEY, relay_port),
+            (OVERLAY_PORT_KEY, overlay_port),
+        ] {
+            handle.settings_set(key, json!(port)).await.unwrap();
+            assert_eq!(
+                events.recv().await.unwrap(),
+                CoreEvent::SettingsChanged { key: key.into() }
+            );
+            assert_eq!(
+                events.recv().await.unwrap(),
+                CoreEvent::ServiceRestartRequired {
+                    key: key.into(),
+                    port
+                }
+            );
+        }
+        assert_eq!(handle.relay_status().await.unwrap().port, original_relay);
+        assert_eq!(
+            handle.overlay_status().await.unwrap().port,
+            original_overlay
+        );
+        handle.shutdown().await.unwrap();
+
+        let restarted = start(config).unwrap();
+        assert_eq!(restarted.relay_status().await.unwrap().port, relay_port);
+        assert_eq!(restarted.overlay_status().await.unwrap().port, overlay_port);
+        restarted.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

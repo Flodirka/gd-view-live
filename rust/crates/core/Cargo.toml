@@ -42,7 +42,7 @@ base64 = "0.23.1"
 [target.'cfg(windows)'.dependencies]
 # DPAPI for the token vault and the session store; ShellExecuteW for the
 # system browser.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # Validates serialized events against contract/schema/core-handle.schema.json.

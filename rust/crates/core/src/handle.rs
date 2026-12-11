@@ -85,6 +85,11 @@ pub enum CoreEvent {
     SettingsChanged {
         key: String,
     },
+    /// A saved loopback port takes effect on the next launch.
+    ServiceRestartRequired {
+        key: String,
+        port: u16,
+    },
     /// One source changed state: started, connected, switched engine or
     /// stopped with a code.
     SourceState {
@@ -298,6 +303,13 @@ pub enum CoreCommand {
         value: Value,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    LaunchAtLoginGet {
+        reply: oneshot::Sender<Result<bool, CoreError>>,
+    },
+    LaunchAtLoginSet {
+        enabled: bool,
+        reply: oneshot::Sender<Result<bool, CoreError>>,
+    },
     /// Replace the whole settings file. Test control only: it is not part of
     /// the shipped surface, so the variant, this method and the runtime arm
     /// exist only behind `test-control`.
@@ -322,6 +334,8 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "accounts_list",
     "adapters_list",
     "hub_frame",
+    "launch_at_login_get",
+    "launch_at_login_set",
     "log_tail",
     "media_add",
     "media_list",
@@ -360,6 +374,7 @@ pub const EVENT_CATALOG: &[&str] = &[
     "overlay_status",
     "relay_error",
     "relay_status",
+    "service_restart_required",
     "settings_changed",
     "shutdown",
     "signin_changed",
@@ -705,6 +720,16 @@ impl CoreHandle {
             .await
     }
 
+    pub async fn launch_at_login_get(&self) -> Result<bool, CoreError> {
+        self.request(|reply| CoreCommand::LaunchAtLoginGet { reply })
+            .await
+    }
+
+    pub async fn launch_at_login_set(&self, enabled: bool) -> Result<bool, CoreError> {
+        self.request(|reply| CoreCommand::LaunchAtLoginSet { enabled, reply })
+            .await
+    }
+
     /// Test control only. See [`CoreCommand::SettingsReset`].
     #[cfg(feature = "test-control")]
     pub async fn settings_reset(&self, snapshot: &Value) -> Result<(), CoreError> {
@@ -756,6 +781,8 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::MediaRemove { .. } => "media_remove",
         CoreCommand::SettingsGet { .. } => "settings_get",
         CoreCommand::SettingsSet { .. } => "settings_set",
+        CoreCommand::LaunchAtLoginGet { .. } => "launch_at_login_get",
+        CoreCommand::LaunchAtLoginSet { .. } => "launch_at_login_set",
         #[cfg(feature = "test-control")]
         CoreCommand::SettingsReset { .. } => "settings_reset",
         CoreCommand::LogTail { .. } => "log_tail",
@@ -771,6 +798,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::OverlayStatus { .. } => "overlay_status",
         CoreEvent::OverlayError { .. } => "overlay_error",
         CoreEvent::SettingsChanged { .. } => "settings_changed",
+        CoreEvent::ServiceRestartRequired { .. } => "service_restart_required",
         CoreEvent::SourceState { .. } => "source_state",
         CoreEvent::SourceConnection { .. } => "source_connection",
         CoreEvent::SourcesChanged => "sources_changed",
@@ -926,6 +954,13 @@ mod tests {
                 value: Value::Bool(true),
                 reply: oneshot::channel().0,
             },
+            "launch_at_login_get" => CoreCommand::LaunchAtLoginGet {
+                reply: oneshot::channel().0,
+            },
+            "launch_at_login_set" => CoreCommand::LaunchAtLoginSet {
+                enabled: true,
+                reply: oneshot::channel().0,
+            },
             #[cfg(feature = "test-control")]
             "settings_reset" => CoreCommand::SettingsReset {
                 snapshot: Value::Null,
@@ -970,6 +1005,10 @@ mod tests {
             },
             "settings_changed" => CoreEvent::SettingsChanged {
                 key: "probe".into(),
+            },
+            "service_restart_required" => CoreEvent::ServiceRestartRequired {
+                key: "localWebSocket.port".into(),
+                port: 3456,
             },
             "source_state" => CoreEvent::SourceState {
                 info: SourceInfo {

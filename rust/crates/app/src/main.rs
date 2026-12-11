@@ -2,6 +2,9 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod instance;
+
 use gdv_app::locale::Locale;
 use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
 use gdv_app::theme;
@@ -18,6 +21,17 @@ use std::sync::Arc;
 const DEFAULT_SIZE: (f64, f64) = (1280.0, 800.0);
 
 fn main() {
+    #[cfg(windows)]
+    let instance = match instance::Instance::acquire() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("single instance init failed: {error}");
+            std::process::exit(1);
+        }
+    };
+    let autostart =
+        cfg!(windows) && std::env::args_os().any(|arg| arg == gdv_core::os::AUTOSTART_ARG);
     let config = CoreConfig::from_env();
     let profile = config.profile.clone().unwrap_or_else(settings::profile_dir);
     if let Err(error) = gdv_core::logging::init(&profile) {
@@ -100,12 +114,47 @@ fn main() {
         if let Some(window) = weak.upgrade() {
             let _ = window.hide();
         }
+        let _ = slint::quit_event_loop();
+    });
+    window.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
     });
 
     // The winit window, and with it the monitor list, exists once the window shows.
-    window.show().expect("show window");
-    restore_bounds(&window, &saved);
-    slint::run_event_loop().expect("event loop");
+    if !autostart {
+        window.show().expect("show window");
+        restore_bounds(&window, &saved);
+    }
+    #[cfg(windows)]
+    let _activation = {
+        let weak = window.as_weak();
+        let saved = saved.clone();
+        match instance.on_activate(move || {
+            let saved = saved.clone();
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                if !window.window().is_visible() {
+                    if let Err(error) = window.show() {
+                        log::error!("show window: {error}");
+                        return;
+                    }
+                    restore_bounds(&window, &saved);
+                }
+                if window.window().is_minimized() {
+                    window.window().set_minimized(false);
+                }
+                window.window().with_winit_window(|w| w.focus_window());
+            });
+        }) {
+            Ok(activation) => activation,
+            Err(error) => {
+                log::error!("single instance activation failed: {error}");
+                shut_down(&runtime, &core);
+                std::process::exit(1);
+            }
+        }
+    };
+    slint::run_event_loop_until_quit().expect("event loop");
 
     let bounds = current_bounds(&window, &saved);
     let _ = runtime.block_on(core.settings_set("app_window", bounds));
