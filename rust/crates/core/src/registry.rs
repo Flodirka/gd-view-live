@@ -5,10 +5,37 @@
 //! capability.
 
 use crate::adapter::{
-    Adapter, Capabilities, Capability, Engine, SendCapabilities, SigninData, SiteProtocolModule,
-    SourceMode, WebsiteData,
+    AccountRole, Adapter, ApiClientField, Capabilities, Capability, Engine, InputKind,
+    SendCapabilities, SigninData, SiteProtocolModule, SourceMode, Support, WebsiteData,
 };
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+/// An adapter's Setup declaration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterInfo {
+    pub id: String,
+    pub support: Support,
+    pub input_kind: InputKind,
+    pub modes: Vec<AdapterModeInfo>,
+    pub api_client_fields: Vec<ApiClientField>,
+    pub redirect_address: Option<String>,
+    pub setup_choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterModeInfo {
+    pub mode: SourceMode,
+    pub channel_from_signin: bool,
+    pub engines: Vec<AdapterEngineInfo>,
+    pub signin_roles: Vec<AccountRole>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterEngineInfo {
+    pub engine: Engine,
+    pub capabilities: Capabilities,
+}
 
 /// The registered adapters of one core process.
 #[derive(Default)]
@@ -31,6 +58,55 @@ impl Registry {
     /// All registered adapters, in registration order.
     pub fn list(&self) -> Vec<Arc<dyn Adapter>> {
         self.adapters.clone()
+    }
+
+    pub(crate) fn catalog(&self) -> Vec<AdapterInfo> {
+        self.adapters
+            .iter()
+            .map(|adapter| {
+                let signin = adapter.signin();
+                let modes = adapter
+                    .modes()
+                    .iter()
+                    .map(|&mode| AdapterModeInfo {
+                        mode,
+                        channel_from_signin: adapter.channel_from_signin(mode),
+                        engines: adapter
+                            .engines(mode)
+                            .iter()
+                            .map(|&engine| AdapterEngineInfo {
+                                engine,
+                                capabilities: adapter.engine_capabilities(mode, engine),
+                            })
+                            .collect(),
+                        signin_roles: match mode {
+                            SourceMode::Api => signin.api_roles(),
+                            SourceMode::Website if signin.website.is_some() => {
+                                vec![AccountRole::Main]
+                            }
+                            SourceMode::Website => vec![],
+                        },
+                    })
+                    .collect();
+                AdapterInfo {
+                    id: adapter.id().into(),
+                    support: adapter.support(),
+                    input_kind: adapter.input_kind(),
+                    modes,
+                    api_client_fields: signin
+                        .api
+                        .map_or_else(Vec::new, |_| adapter.api_client_fields().to_vec()),
+                    redirect_address: signin
+                        .api
+                        .map(|api| api.loopback.redirect_address(api.loopback.port)),
+                    setup_choices: adapter
+                        .setup_choices()
+                        .iter()
+                        .map(|key| (*key).into())
+                        .collect(),
+                }
+            })
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<dyn Adapter>> {

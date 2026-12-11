@@ -11,7 +11,7 @@ use gdv_adapter_twitch::standin::{Answers, Standin};
 use gdv_adapter_twitch::Twitch;
 use gdv_adapter_youtube::standin::{Answer, Standin as YouTubeStandin};
 use gdv_adapter_youtube::YouTube;
-use gdv_core::adapter::{AccountRole, SourceInput, SourceMode};
+use gdv_core::adapter::{AccountRole, SourceMode};
 use gdv_core::credentials::ApiToken;
 use gdv_core::handle::CoreEvent;
 use gdv_core::runtime::start_with_control;
@@ -125,11 +125,7 @@ impl Host {
             Some(id) => id,
             None => {
                 let id = handle
-                    .source_add(
-                        ADAPTER,
-                        SourceMode::Api,
-                        SourceInput::Username(CHANNEL.into()),
-                    )
+                    .source_add(ADAPTER, SourceMode::Api, CHANNEL, true, true)
                     .await?;
                 *self.source.lock().unwrap() = Some(id);
                 id
@@ -225,12 +221,9 @@ impl Host {
         let id = match saved {
             Some(id) => id,
             None => {
-                let source = if input.contains("://") {
-                    SourceInput::Url(input.clone())
-                } else {
-                    SourceInput::Username(input.clone())
-                };
-                let id = handle.source_add(YOUTUBE, SourceMode::Api, source).await?;
+                let id = handle
+                    .source_add(YOUTUBE, SourceMode::Api, &input, true, true)
+                    .await?;
                 self.youtube_sources.lock().unwrap().insert(input, id);
                 id
             }

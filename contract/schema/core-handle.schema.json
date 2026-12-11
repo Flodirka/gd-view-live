@@ -84,6 +84,28 @@
           ],
           "properties": {
             "command": {
+              "const": "accounts_list"
+            }
+          },
+          "description": "Signed-in accounts of every adapter and role, read from the vault. No token or cookie value. Answer: array of account; or `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": {"const": "adapters_list"}
+          },
+          "description": "Read the Setup catalog in registration order. Answer: adapters_list_result."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
               "const": "relay_status"
             }
           },
@@ -327,7 +349,9 @@
               "required": [
                 "adapter_id",
                 "mode",
-                "input"
+                "input",
+                "enabled",
+                "send"
               ],
               "properties": {
                 "adapter_id": {
@@ -338,12 +362,19 @@
                   "$ref": "#/$defs/mode"
                 },
                 "input": {
-                  "$ref": "#/$defs/source_input"
+                  "type": "string",
+                  "description": "Raw source field text, parsed by the adapter."
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "send": {
+                  "type": "boolean"
                 }
               }
             }
           },
-          "description": "Save a new source in the profile; it is not started. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `settings_io`."
+          "description": "Save a new source and flags in the profile; it is not started. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `source_exists`, the adapter's input error (for example `input_not_a_channel`), or `settings_io`."
         },
         {
           "type": "object",
@@ -362,7 +393,9 @@
               "required": [
                 "id",
                 "mode",
-                "input"
+                "input",
+                "enabled",
+                "send"
               ],
               "properties": {
                 "id": {
@@ -372,12 +405,19 @@
                   "$ref": "#/$defs/mode"
                 },
                 "input": {
-                  "$ref": "#/$defs/source_input"
+                  "type": "string",
+                  "description": "Raw source field text, parsed by the adapter."
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "send": {
+                  "type": "boolean"
                 }
               }
             }
           },
-          "description": "Change the mode or the channel of a saved source; a running source restarts. Answer: null; errors `source_missing`, `engine_not_declared`, `settings_io`."
+          "description": "Update a saved source. A running source restarts when the mode or parsed input changes. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, `source_exists`, the adapter's input error (for example `input_not_a_channel`), `settings_io`, or a restart failure."
         },
         {
           "type": "object",
@@ -551,6 +591,23 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": {"const": "signin_client_status"},
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["adapter_id"],
+              "properties": {
+                "adapter_id": {"type": "string"}
+              }
+            }
+          },
+          "description": "Read the Platform apps status for an adapter. Answer: signin_client_status; errors `adapter_missing`, `signin_not_declared` or `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": [
             "command",
             "args"
@@ -582,19 +639,6 @@
             }
           },
           "description": "Sign out one mode and account role of an adapter and drop its stored credential; the other role stays signed in. Answer: null, and `signin_changed` with `signed_in` false when a credential was stored; or `credential_io`."
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "command"
-          ],
-          "properties": {
-            "command": {
-              "const": "accounts_list"
-            }
-          },
-          "description": "Signed-in accounts of every adapter and role, read from the vault. No token or cookie value. Answer: array of account; or `credential_io`."
         },
         {
           "type": "object",
@@ -846,7 +890,7 @@
               "const": "sources_changed"
             }
           },
-          "description": "The set of running sources changed; a screen reloads `source_list`."
+          "description": "The source list or a saved source's data changed; a screen reloads `source_list`."
         },
         {
           "type": "object",
@@ -989,6 +1033,115 @@
         "site_protocol"
       ]
     },
+    "adapters_list_result": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/adapter_info"}
+    },
+    "adapter_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "support", "input_kind", "modes", "api_client_fields", "redirect_address", "setup_choices"],
+      "properties": {
+        "id": {"type": "string"},
+        "support": {"enum": ["tested", "limited"]},
+        "input_kind": {"enum": ["handle", "url", "handle_or_url"]},
+        "modes": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/adapter_mode_info"}
+        },
+        "api_client_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["client_id", "client_secret"]}
+        },
+        "redirect_address": {
+          "type": ["string", "null"],
+          "description": "The main API loopback address, with {port} for an OAuth listener assigned a free port, or null without API sign-in."
+        },
+        "setup_choices": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string"},
+          "description": "Boolean setting keys declared by the adapter."
+        }
+      }
+    },
+    "adapter_mode_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "channel_from_signin", "engines", "signin_roles"],
+      "properties": {
+        "mode": {"$ref": "#/$defs/mode"},
+        "channel_from_signin": {"type": "boolean"},
+        "engines": {
+          "type": "array",
+          "description": "Engines in the adapter's order of preference for this mode.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["engine", "capabilities"],
+            "properties": {
+              "engine": {"$ref": "#/$defs/engine"},
+              "capabilities": {"$ref": "#/$defs/engine_capabilities"}
+            }
+          }
+        },
+        "signin_roles": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/role"}}
+      }
+    },
+    "engine_capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capture", "send", "signin"],
+      "properties": {
+        "capture": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "events", "user_id"],
+          "properties": {
+            "chat": {"type": "boolean"},
+            "events": {"type": "array", "items": {"type": "string"}},
+            "user_id": {"type": "array", "items": {"$ref": "#/$defs/mode"}}
+          }
+        },
+        "send": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["max_length"],
+          "properties": {
+            "max_length": {"type": ["integer", "null"], "minimum": 0},
+            "split": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kept_prefixes"],
+              "properties": {
+                "kept_prefixes": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          }
+        },
+        "signin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["website", "api"],
+          "properties": {
+            "website": {"type": "boolean"},
+            "api": {"type": "boolean"}
+          }
+        },
+        "stream": {"$ref": "#/$defs/stream_capabilities"}
+      }
+    },
+    "signin_client_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["client_id_set", "client_secret_set", "redirect_address"],
+      "properties": {
+        "client_id_set": {"type": "boolean"},
+        "client_secret_set": {"type": "boolean"},
+        "redirect_address": {"type": "string"}
+      }
+    },
     "error_code": {
       "description": "Every CoreErrorCode name. A test keeps this list equal to CoreErrorCode::ALL.",
       "enum": [
@@ -1097,7 +1250,10 @@
         "mode",
         "engine",
         "input",
-        "state"
+        "state",
+        "enabled",
+        "send",
+        "can_send"
       ],
       "properties": {
         "id": {
@@ -1125,6 +1281,18 @@
         },
         "state": {
           "$ref": "#/$defs/source_state"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Saved source preference; true when omitted in an older sources.json."
+        },
+        "send": {
+          "type": "boolean",
+          "description": "Saved send preference; true when omitted in an older sources.json."
+        },
+        "can_send": {
+          "type": "boolean",
+          "description": "The source is connected, its running engine declares send, and its send flag is on."
         }
       }
     },
@@ -1281,15 +1449,7 @@
       "properties": {
         "source_id": {"$ref": "#/$defs/source_id"},
         "adapter_id": {"type": "string"},
-        "stream": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["read", "edit"],
-          "properties": {
-            "read": {"type": "array", "uniqueItems": true, "items": {"enum": ["live", "title", "category", "viewers", "started_at"]}},
-            "edit": {"type": "array", "uniqueItems": true, "items": {"enum": ["title", "category"]}}
-          }
-        },
+        "stream": {"$ref": "#/$defs/stream_capabilities"},
         "fields": {
           "type": "object",
           "additionalProperties": false,
@@ -1302,6 +1462,15 @@
             "started_at": {"type": ["string", "null"], "format": "date-time"}
           }
         }
+      }
+    },
+    "stream_capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["read", "edit"],
+      "properties": {
+        "read": {"type": "array", "uniqueItems": true, "items": {"enum": ["live", "title", "category", "viewers", "started_at"]}},
+        "edit": {"type": "array", "uniqueItems": true, "items": {"enum": ["title", "category"]}}
       }
     },
     "capability": {
@@ -1327,6 +1496,16 @@
     }
   },
   "examples": [
+    {"command": "adapters_list"},
+    {"command": "signin_client_status", "args": {"adapter_id": "test"}},
+    {
+      "command": "source_add",
+      "args": {"adapter_id": "test", "mode": "website", "input": "test_channel", "enabled": true, "send": false}
+    },
+    {
+      "command": "source_edit",
+      "args": {"id": 0, "mode": "website", "input": "test_channel", "enabled": false, "send": true}
+    },
     {
       "command": "media_add",
       "args": { "path": "fixture.png" }
@@ -1373,6 +1552,9 @@
         "input": {
           "username": "example"
         },
+        "enabled": true,
+        "send": true,
+        "can_send": true,
         "state": {
           "state": "connected"
         }

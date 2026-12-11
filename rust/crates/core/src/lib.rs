@@ -46,11 +46,11 @@ pub use adapter::{
 pub use error::{CoreError, CoreErrorCode};
 pub use handle::{
     command_name, event_name, Account, CoreCommand, CoreEvent, CoreHandle, OverlayStatus,
-    RelayStatus, StreamSubscription, COMMAND_CATALOG, EVENT_CATALOG,
+    RelayStatus, SigninClientStatus, StreamSubscription, COMMAND_CATALOG, EVENT_CATALOG,
 };
 pub use hub::{HubEvent, HubHandle, HubMessage, SendResult};
 pub use kit::Kit;
-pub use registry::{declared_for_mode, Registry};
+pub use registry::{declared_for_mode, AdapterEngineInfo, AdapterInfo, AdapterModeInfo, Registry};
 pub use runner::{SavedSource, SourceStore};
 pub use runtime::{start, CoreConfig};
 pub use settings::{profile_dir, temp_profile, SettingsStore, SCHEMA_VERSION};

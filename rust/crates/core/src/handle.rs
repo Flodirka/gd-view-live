@@ -13,6 +13,7 @@ use crate::error::{CoreError, CoreErrorCode};
 use crate::hub::SendResult;
 use crate::logging::LogEntry;
 use crate::media::MediaAsset;
+use crate::registry::AdapterInfo;
 use crate::stream::{StreamConsumer, StreamEdit, StreamSnapshot};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,14 @@ pub struct Account {
     pub role: AccountRole,
     pub name: String,
     pub id: String,
+}
+
+/// Platform apps status from the vault and the adapter declaration.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SigninClientStatus {
+    pub client_id_set: bool,
+    pub client_secret_set: bool,
+    pub redirect_address: String,
 }
 
 /// Coded events. Payloads carry data, never sentences.
@@ -191,19 +200,26 @@ pub enum CoreCommand {
         id: SourceId,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// Save a new source in the profile. It is not started.
+    /// Setup declarations for all registered adapters.
+    AdaptersList {
+        reply: oneshot::Sender<Result<Vec<AdapterInfo>, CoreError>>,
+    },
+    /// Parse the field and save a new stopped source.
     SourceAdd {
         adapter_id: String,
         mode: SourceMode,
-        input: SourceInput,
+        input: String,
+        enabled: bool,
+        send: bool,
         reply: oneshot::Sender<Result<SourceId, CoreError>>,
     },
-    /// Change the mode or the channel of a saved source. A running source
-    /// restarts on the new values.
+    /// Parse the field and update a saved source's mode, channel and flags.
     SourceEdit {
         id: SourceId,
         mode: SourceMode,
-        input: SourceInput,
+        input: String,
+        enabled: bool,
+        send: bool,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
     /// Stop and delete a saved source.
@@ -241,6 +257,10 @@ pub enum CoreCommand {
         client_id: String,
         client_secret: Option<String>,
         reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    SigninClientStatus {
+        adapter_id: String,
+        reply: oneshot::Sender<Result<SigninClientStatus, CoreError>>,
     },
     /// Sign out one mode of an adapter and drop its stored credential.
     Signout {
@@ -300,6 +320,7 @@ pub enum CoreCommand {
 /// use. Sorted, no duplicates.
 pub const COMMAND_CATALOG: &[&str] = &[
     "accounts_list",
+    "adapters_list",
     "hub_frame",
     "log_tail",
     "media_add",
@@ -316,6 +337,7 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "shutdown",
     "signin_cancel",
     "signin_client_set",
+    "signin_client_status",
     "signin_start",
     "signout",
     "source_add",
@@ -464,7 +486,13 @@ impl CoreHandle {
             .await
     }
 
-    /// Every running source, with its adapter, mode, engine and state.
+    /// Setup declarations for all registered adapters, in registration order.
+    pub async fn adapters_list(&self) -> Result<Vec<AdapterInfo>, CoreError> {
+        self.request(|reply| CoreCommand::AdaptersList { reply })
+            .await
+    }
+
+    /// Every saved or running source, lowest id first.
     pub async fn sources(&self) -> Result<Vec<SourceInfo>, CoreError> {
         self.request(|reply| CoreCommand::Sources { reply }).await
     }
@@ -504,13 +532,18 @@ impl CoreHandle {
         &self,
         adapter_id: &str,
         mode: SourceMode,
-        input: SourceInput,
+        input: &str,
+        enabled: bool,
+        send: bool,
     ) -> Result<SourceId, CoreError> {
         let adapter_id = adapter_id.to_string();
+        let input = input.to_string();
         self.request(|reply| CoreCommand::SourceAdd {
             adapter_id,
             mode,
             input,
+            enabled,
+            send,
             reply,
         })
         .await
@@ -520,12 +553,17 @@ impl CoreHandle {
         &self,
         id: SourceId,
         mode: SourceMode,
-        input: SourceInput,
+        input: &str,
+        enabled: bool,
+        send: bool,
     ) -> Result<(), CoreError> {
+        let input = input.to_string();
         self.request(|reply| CoreCommand::SourceEdit {
             id,
             mode,
             input,
+            enabled,
+            send,
             reply,
         })
         .await
@@ -601,6 +639,15 @@ impl CoreHandle {
             reply,
         })
         .await
+    }
+
+    pub async fn signin_client_status(
+        &self,
+        adapter_id: &str,
+    ) -> Result<SigninClientStatus, CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::SigninClientStatus { adapter_id, reply })
+            .await
     }
 
     pub async fn signout(
@@ -692,6 +739,7 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::StreamEdit { .. } => "stream_edit",
         CoreCommand::StreamSnapshot { .. } => "stream_snapshot",
         CoreCommand::SourceRestart { .. } => "source_restart",
+        CoreCommand::AdaptersList { .. } => "adapters_list",
         CoreCommand::SourceAdd { .. } => "source_add",
         CoreCommand::SourceEdit { .. } => "source_edit",
         CoreCommand::SourceRemove { .. } => "source_remove",
@@ -699,6 +747,7 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::SigninStart { .. } => "signin_start",
         CoreCommand::SigninCancel { .. } => "signin_cancel",
         CoreCommand::SigninClientSet { .. } => "signin_client_set",
+        CoreCommand::SigninClientStatus { .. } => "signin_client_status",
         CoreCommand::Signout { .. } => "signout",
         CoreCommand::Accounts { .. } => "accounts_list",
         CoreCommand::MediaAdd { .. } => "media_add",
@@ -808,16 +857,23 @@ mod tests {
                 id: SourceId(1),
                 reply: oneshot::channel().0,
             },
+            "adapters_list" => CoreCommand::AdaptersList {
+                reply: oneshot::channel().0,
+            },
             "source_add" => CoreCommand::SourceAdd {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
-                input: SourceInput::Username("test".into()),
+                input: "test_channel".into(),
+                enabled: true,
+                send: true,
                 reply: oneshot::channel().0,
             },
             "source_edit" => CoreCommand::SourceEdit {
                 id: SourceId(1),
                 mode: SourceMode::Api,
-                input: SourceInput::Username("test".into()),
+                input: "test_channel".into(),
+                enabled: true,
+                send: true,
                 reply: oneshot::channel().0,
             },
             "source_remove" => CoreCommand::SourceRemove {
@@ -846,6 +902,10 @@ mod tests {
                 adapter_id: "test".into(),
                 client_id: String::new(),
                 client_secret: None,
+                reply: oneshot::channel().0,
+            },
+            "signin_client_status" => CoreCommand::SigninClientStatus {
+                adapter_id: "test".into(),
                 reply: oneshot::channel().0,
             },
             "signout" => CoreCommand::Signout {
@@ -919,6 +979,9 @@ mod tests {
                     engine: Some(crate::adapter::Engine::Api),
                     input: SourceInput::Username("test".into()),
                     state: SourceState::Connected,
+                    enabled: true,
+                    send: true,
+                    can_send: true,
                 },
             },
             "source_connection" => CoreEvent::SourceConnection {
@@ -1033,6 +1096,9 @@ mod tests {
                         engine: Some(crate::adapter::Engine::Page),
                         input: input.clone(),
                         state: state.clone(),
+                        enabled: true,
+                        send: false,
+                        can_send: false,
                     },
                 });
             }
@@ -1048,6 +1114,9 @@ mod tests {
                 state: SourceState::Error {
                     code: CoreErrorCode::AdapterMissing,
                 },
+                enabled: true,
+                send: true,
+                can_send: false,
             },
         });
         for event in events {

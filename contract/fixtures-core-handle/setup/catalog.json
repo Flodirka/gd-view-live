@@ -1,0 +1,68 @@
+[
+  {
+    "id": "twitch",
+    "support": "tested",
+    "input_kind": "handle",
+    "modes": [
+      {
+        "mode": "api",
+        "channel_from_signin": false,
+        "engines": [
+          {
+            "engine": "api",
+            "capabilities": {
+              "capture": {
+                "chat": true,
+                "events": ["new_follower", "new_subscriber", "resub", "subscription_gift", "cheer", "powerup", "reward", "raid", "host", "watch_streak", "user_banned", "stream_online", "stream_offline", "ad_break", "hype_train"],
+                "user_id": ["api"]
+              },
+              "send": {"max_length": 500, "split": {"kept_prefixes": ["/me "]}},
+              "signin": {"website": false, "api": true},
+              "stream": {
+                "read": ["live", "title", "category", "viewers", "started_at"],
+                "edit": ["title", "category"]
+              }
+            }
+          }
+        ],
+        "signin_roles": ["main", "bot"]
+      }
+    ],
+    "api_client_fields": ["client_id"],
+    "redirect_address": "http://localhost:17563/auth/twitch",
+    "setup_choices": []
+  },
+  {
+    "id": "youtube",
+    "support": "tested",
+    "input_kind": "handle_or_url",
+    "modes": [
+      {
+        "mode": "api",
+        "channel_from_signin": true,
+        "engines": [
+          {
+            "engine": "api",
+            "capabilities": {
+              "capture": {
+                "chat": true,
+                "events": ["superchat", "supersticker", "sponsorship", "giftpurchase", "giftredemption", "membermilestone", "user_banned"],
+                "user_id": ["api"]
+              },
+              "send": {"max_length": 200},
+              "signin": {"website": false, "api": true},
+              "stream": {
+                "read": ["live", "title", "category", "viewers", "started_at"],
+                "edit": ["title"]
+              }
+            }
+          }
+        ],
+        "signin_roles": ["main"]
+      }
+    ],
+    "api_client_fields": ["client_id", "client_secret"],
+    "redirect_address": "http://127.0.0.1:{port}/auth/google",
+    "setup_choices": ["youtube_sticker_images"]
+  }
+]

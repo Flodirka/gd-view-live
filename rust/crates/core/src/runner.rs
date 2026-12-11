@@ -52,6 +52,14 @@ pub struct SavedSource {
     pub adapter_id: String,
     pub mode: SourceMode,
     pub input: SourceInput,
+    #[serde(default = "flag_on")]
+    pub enabled: bool,
+    #[serde(default = "flag_on")]
+    pub send: bool,
+}
+
+fn flag_on() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -403,6 +411,9 @@ impl SourceRunner {
             engine,
             input: saved.input.clone(),
             state,
+            enabled: saved.enabled,
+            send: saved.send,
+            can_send: false,
         }
     }
 
@@ -444,7 +455,18 @@ impl SourceRunner {
     ) -> Result<SourceId, CoreError> {
         let adapter = self.adapter_for(adapter_id, mode)?;
         let id = SourceId(self.next_id);
-        let (source, info, launch) = self.launch(id, adapter.as_ref(), mode, input, 0, None)?;
+        let mut info = SourceInfo {
+            id,
+            adapter_id: adapter_id.into(),
+            mode,
+            engine: None,
+            input,
+            state: SourceState::Connecting,
+            enabled: true,
+            send: true,
+            can_send: false,
+        };
+        let (source, launch) = self.launch(&mut info, adapter.as_ref(), 0, None)?;
         self.next_id += 1;
         self.sources.insert(
             id,
@@ -478,12 +500,9 @@ impl SourceRunner {
         entry.switched_from = 0;
         entry.stream = StreamRun::default();
         entry.lost_at = None;
-        let (adapter_id, mode, input) = (
-            entry.info.adapter_id.clone(),
-            entry.info.mode,
-            entry.info.input.clone(),
-        );
-        let adapter = match self.adapter_for(&adapter_id, mode) {
+        entry.info.can_send = false;
+        let mut info = entry.info.clone();
+        let adapter = match self.adapter_for(&info.adapter_id, info.mode) {
             Ok(adapter) => adapter,
             Err(error) => {
                 let entry = self
@@ -497,24 +516,17 @@ impl SourceRunner {
             }
         };
         // `launch` reports a failure itself: state event and log line.
-        let result = self.launch(id, adapter.as_ref(), mode, input, 0, None);
+        let result = self.launch(&mut info, adapter.as_ref(), 0, None);
         let entry = self
             .sources
             .get_mut(&id)
             .ok_or_else(|| source_missing(id))?;
         entry.seen = SeenAcrossEngines::default();
-        match result {
-            Ok((source, info, launch)) => {
-                entry.source = Some(source);
-                entry.info = info;
-                entry.launch = launch;
-                Ok(())
-            }
-            Err(error) => {
-                entry.info.state = SourceState::Error { code: error.code };
-                Err(error)
-            }
-        }
+        entry.info = info;
+        let (source, launch) = result?;
+        entry.source = Some(source);
+        entry.launch = launch;
+        Ok(())
     }
 
     /// Restart every running source of an adapter and mode, after its
@@ -551,6 +563,7 @@ impl SourceRunner {
         entry.lost_at = None;
         if entry.saved {
             entry.info.state = SourceState::Stopped;
+            entry.info.can_send = false;
             let info = entry.info.clone();
             self.emit_state(&info);
         } else {
@@ -564,14 +577,20 @@ impl SourceRunner {
         &mut self,
         adapter_id: &str,
         mode: SourceMode,
-        input: SourceInput,
+        input: &str,
+        enabled: bool,
+        send: bool,
     ) -> Result<SourceId, CoreError> {
-        self.refuse_second(adapter_id, mode, None)?;
+        let adapter = self.adapter_for(adapter_id, mode)?;
+        self.refuse_second(adapter.as_ref(), mode, None)?;
+        let input = adapter.parse_input(input)?;
         let saved = SavedSource {
             id: SourceId(self.next_id),
             adapter_id: adapter_id.to_string(),
             mode,
             input,
+            enabled,
+            send,
         };
         self.store.put(saved.clone())?;
         self.next_id += 1;
@@ -594,16 +613,15 @@ impl SourceRunner {
         Ok(saved.id)
     }
 
-    /// Check the adapter and mode. When the mode reads the channel of the
-    /// signed-in account, refuse a second saved source of that adapter and
-    /// mode (`except` is the source being edited).
+    /// When a mode reads the signed-in channel, refuse a second saved source
+    /// of that adapter and mode (`except` is the source being edited).
     fn refuse_second(
         &self,
-        adapter_id: &str,
+        adapter: &dyn Adapter,
         mode: SourceMode,
         except: Option<SourceId>,
     ) -> Result<(), CoreError> {
-        let adapter = self.adapter_for(adapter_id, mode)?;
+        let adapter_id = adapter.id();
         let taken = adapter.channel_from_signin(mode)
             && self.store.list().iter().any(|saved| {
                 saved.adapter_id == adapter_id && saved.mode == mode && Some(saved.id) != except
@@ -617,24 +635,31 @@ impl SourceRunner {
         Ok(())
     }
 
-    /// Change the mode or the channel of a saved source. A running source
-    /// restarts on the new values.
+    /// Save the parsed field and flags. Restart a running source when its
+    /// mode or parsed input changes.
     pub fn edit(
         &mut self,
         id: SourceId,
         mode: SourceMode,
-        input: SourceInput,
+        input: &str,
+        enabled: bool,
+        send: bool,
     ) -> Result<(), CoreError> {
         let saved = self
             .store
             .get(id)
             .cloned()
             .ok_or_else(|| source_missing(id))?;
-        self.refuse_second(&saved.adapter_id, mode, Some(id))?;
+        let adapter = self.adapter_for(&saved.adapter_id, mode)?;
+        self.refuse_second(adapter.as_ref(), mode, Some(id))?;
+        let input = adapter.parse_input(input)?;
         let new_input = saved.input != input;
+        let new_connection = saved.mode != mode || new_input;
         let saved = SavedSource {
             mode,
             input,
+            enabled,
+            send,
             ..saved
         };
         self.store.put(saved.clone())?;
@@ -642,15 +667,21 @@ impl SourceRunner {
             .sources
             .get(&id)
             .is_some_and(|entry| entry.source.is_some());
-        let info = self.stopped_info(&saved);
+        let stopped = new_connection.then(|| self.stopped_info(&saved));
         if let Some(entry) = self.sources.get_mut(&id) {
-            entry.info = info;
+            if let Some(info) = stopped {
+                entry.info = info;
+            } else {
+                entry.info.enabled = enabled;
+                entry.info.send = send;
+                Self::update_can_send(&self.registry, &mut entry.info);
+            }
             if new_input {
                 entry.broadcast_live = None;
             }
         }
         self.emit_list();
-        if running {
+        if running && new_connection {
             self.restart(id)?;
         }
         Ok(())
@@ -707,6 +738,14 @@ impl SourceRunner {
             .collect();
         list.sort_by_key(|info| info.id.0);
         list
+    }
+
+    fn update_can_send(registry: &Registry, info: &mut SourceInfo) {
+        info.can_send = info.send
+            && info.state == SourceState::Connected
+            && info.engine.is_some_and(|engine| {
+                registry.can_on(&info.adapter_id, info.mode, engine, Capability::Send)
+            });
     }
 
     pub fn state(&self, id: SourceId) -> Result<SourceState, CoreError> {
@@ -901,6 +940,7 @@ impl SourceRunner {
                     return None;
                 }
                 entry.info.state = SourceState::Connected;
+                Self::update_can_send(&self.registry, &mut entry.info);
                 if let Some(lost_at) = entry.lost_at.take() {
                     log::info!(
                         "code=source_recovered source={} engine={} after_ms={}",
@@ -928,6 +968,7 @@ impl SourceRunner {
                     );
                 }
                 entry.info.state = SourceState::Reconnecting { code: error.code };
+                entry.info.can_send = false;
                 entry.stream = StreamRun::default();
                 let info = entry.info.clone();
                 self.emit_state(&info);
@@ -998,40 +1039,25 @@ impl SourceRunner {
         entry.switched_from = entry.launch;
         entry.launch = 0;
         entry.stream = StreamRun::default();
-        let (adapter_id, mode, input) = (
-            entry.info.adapter_id.clone(),
-            entry.info.mode,
-            entry.info.input.clone(),
-        );
-        let Some(adapter) = self.registry.get(&adapter_id) else {
+        entry.info.can_send = false;
+        let mut info = entry.info.clone();
+        let Some(adapter) = self.registry.get(&info.adapter_id) else {
             return;
         };
         let next = adapter
-            .engines(mode)
+            .engines(info.mode)
             .iter()
             .position(|engine| *engine == failed)
             .map_or(usize::MAX, |index| index + 1);
-        let result = self.launch(
-            id,
-            adapter.as_ref(),
-            mode,
-            input,
-            next,
-            Some((failed, error)),
-        );
+        let result = self.launch(&mut info, adapter.as_ref(), next, Some((failed, error)));
         let Some(entry) = self.sources.get_mut(&id) else {
             return;
         };
         entry.seen.switched();
-        match result {
-            Ok((source, info, launch)) => {
-                entry.source = Some(source);
-                entry.info = info;
-                entry.launch = launch;
-            }
-            Err(error) => {
-                entry.info.state = SourceState::Error { code: error.code };
-            }
+        entry.info = info;
+        if let Ok((source, launch)) = result {
+            entry.source = Some(source);
+            entry.launch = launch;
         }
     }
 
@@ -1041,21 +1067,14 @@ impl SourceRunner {
     /// the source stops with the last error and one log line.
     fn launch(
         &self,
-        id: SourceId,
+        info: &mut SourceInfo,
         adapter: &dyn Adapter,
-        mode: SourceMode,
-        input: SourceInput,
         first: usize,
         mut cause: Option<(Engine, CoreError)>,
-    ) -> Result<(Arc<dyn Source>, SourceInfo, u64), CoreError> {
-        let mut info = SourceInfo {
-            id,
-            adapter_id: adapter.id().to_string(),
-            mode,
-            engine: cause.as_ref().map(|(engine, _)| *engine),
-            input: input.clone(),
-            state: SourceState::Connecting,
-        };
+    ) -> Result<(Arc<dyn Source>, u64), CoreError> {
+        let id = info.id;
+        let mode = info.mode;
+        info.can_send = false;
         for &engine in adapter.engines(mode).iter().skip(first) {
             info.state = match &cause {
                 Some((from, error)) => {
@@ -1079,11 +1098,11 @@ impl SourceRunner {
                 None => SourceState::Connecting,
             };
             info.engine = Some(engine);
-            self.emit_state(&info);
+            self.emit_state(info);
             let launch = self.launches.fetch_add(1, Ordering::Relaxed) + 1;
             let sink = SourceSink::new(id, engine, launch, self.ingest_tx.clone());
-            match adapter.start(mode, engine, input.clone(), sink) {
-                Ok(source) => return Ok((Arc::from(source), info, launch)),
+            match adapter.start(mode, engine, info.input.clone(), sink) {
+                Ok(source) => return Ok((Arc::from(source), launch)),
                 Err(error) => cause = Some((engine, error)),
             }
         }
@@ -1106,7 +1125,7 @@ impl SourceRunner {
         );
         info.engine = engine;
         info.state = SourceState::Error { code: error.code };
-        self.emit_state(&info);
+        self.emit_state(info);
         Err(error)
     }
 }
@@ -1232,11 +1251,7 @@ mod tests {
         let mut bench = bench("runner-bind");
         let id = bench
             .runner
-            .add(
-                "test",
-                SourceMode::Api,
-                SourceInput::Username(String::new()),
-            )
+            .add("test", SourceMode::Api, "test_channel", true, true)
             .unwrap();
         bench.runner.restart(id).unwrap();
         while bench.events.try_recv().is_ok() {}
@@ -1275,41 +1290,25 @@ mod tests {
         let mut bench = bench_with("runner-one-signin", TestAdapter::with_signin_channel());
         let first = bench
             .runner
-            .add(
-                "test",
-                SourceMode::Api,
-                SourceInput::Username(String::new()),
-            )
+            .add("test", SourceMode::Api, "test_channel", true, true)
             .unwrap();
         let second = bench
             .runner
-            .add(
-                "test",
-                SourceMode::Api,
-                SourceInput::Username("other".into()),
-            )
+            .add("test", SourceMode::Api, "other", true, true)
             .unwrap_err();
         assert_eq!(second.code, CoreErrorCode::SourceExists);
         let website = bench
             .runner
-            .add(
-                "test",
-                SourceMode::Website,
-                SourceInput::Username("other".into()),
-            )
+            .add("test", SourceMode::Website, "other", true, true)
             .unwrap();
         let edited = bench
             .runner
-            .edit(
-                website,
-                SourceMode::Api,
-                SourceInput::Username("other".into()),
-            )
+            .edit(website, SourceMode::Api, "other", true, true)
             .unwrap_err();
         assert_eq!(edited.code, CoreErrorCode::SourceExists);
         bench
             .runner
-            .edit(first, SourceMode::Api, SourceInput::Username("own".into()))
+            .edit(first, SourceMode::Api, "own", true, true)
             .unwrap();
         assert_eq!(bench.runner.list().len(), 2);
     }
@@ -1532,6 +1531,8 @@ mod tests {
                 adapter_id: "missing".into(),
                 mode: SourceMode::Api,
                 input: SourceInput::Username("a".into()),
+                enabled: true,
+                send: true,
             })
             .unwrap();
         let (ingest_tx, _ingest) = mpsc::unbounded_channel();
