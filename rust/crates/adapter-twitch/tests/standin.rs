@@ -426,11 +426,7 @@ impl Core {
     async fn start_source(&mut self) -> SourceId {
         let id = self
             .handle
-            .source_add(
-                "twitch",
-                SourceMode::Api,
-                SourceInput::Username("test_channel".into()),
-            )
+            .source_add("twitch", SourceMode::Api, "test_channel", true, true)
             .await
             .unwrap();
         self.handle.source_restart(id).await.unwrap();

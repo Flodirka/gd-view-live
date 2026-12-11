@@ -389,6 +389,9 @@ mod tests {
             engine: None,
             input: SourceInput::Username("a".into()),
             state,
+            enabled: true,
+            send: true,
+            can_send: false,
         }
     }
 

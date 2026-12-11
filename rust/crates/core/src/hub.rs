@@ -194,29 +194,37 @@ impl HubHandle {
         &self,
         adapter_id: &str,
         mode: SourceMode,
-        input: SourceInput,
+        input: String,
+        enabled: bool,
+        send: bool,
     ) -> Result<SourceId, CoreError> {
         let adapter_id = adapter_id.to_string();
         self.ask(|reply| HubCommand::AddSource {
             adapter_id,
             mode,
             input,
+            enabled,
+            send,
             reply,
         })
         .await
     }
 
-    /// Change a saved source; a running one restarts.
+    /// Change a saved source's mode, channel or flags.
     pub async fn edit_source(
         &self,
         id: SourceId,
         mode: SourceMode,
-        input: SourceInput,
+        input: String,
+        enabled: bool,
+        send: bool,
     ) -> Result<(), CoreError> {
         self.ask(|reply| HubCommand::EditSource {
             id,
             mode,
             input,
+            enabled,
+            send,
             reply,
         })
         .await
@@ -340,13 +348,17 @@ enum HubCommand {
     AddSource {
         adapter_id: String,
         mode: SourceMode,
-        input: SourceInput,
+        input: String,
+        enabled: bool,
+        send: bool,
         reply: oneshot::Sender<Result<SourceId, CoreError>>,
     },
     EditSource {
         id: SourceId,
         mode: SourceMode,
-        input: SourceInput,
+        input: String,
+        enabled: bool,
+        send: bool,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
     RemoveSource {
@@ -1267,11 +1279,11 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }
-                        HubCommand::AddSource { adapter_id, mode, input, reply } => {
-                            let _ = reply.send(runtime.runner.add(&adapter_id, mode, input));
+                        HubCommand::AddSource { adapter_id, mode, input, enabled, send, reply } => {
+                            let _ = reply.send(runtime.runner.add(&adapter_id, mode, &input, enabled, send));
                         }
-                        HubCommand::EditSource { id, mode, input, reply } => {
-                            let result = runtime.runner.edit(id, mode, input);
+                        HubCommand::EditSource { id, mode, input, enabled, send, reply } => {
+                            let result = runtime.runner.edit(id, mode, &input, enabled, send);
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }

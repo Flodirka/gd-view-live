@@ -3,7 +3,9 @@
 use crate::adapter::{AccountRole, Adapter, SigninData, SourceMode};
 use crate::credentials::{oauth, OAuthClient};
 use crate::error::{CoreError, CoreErrorCode};
-use crate::handle::{CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus};
+use crate::handle::{
+    CoreCommand, CoreEvent, CoreHandle, OverlayStatus, RelayStatus, SigninClientStatus,
+};
 use crate::hub::{self, HubConfig, HubHandle};
 use crate::kit::Kit;
 use crate::logging;
@@ -231,6 +233,25 @@ fn set_signin_client(
         client_secret: client_secret.filter(|secret| !secret.trim().is_empty()),
     };
     kit.credentials.set_oauth_client(adapter_id, &client)
+}
+
+fn signin_client_status(
+    kit: &Kit,
+    registry: &Registry,
+    adapter_id: &str,
+) -> Result<SigninClientStatus, CoreError> {
+    let api = adapter_signin(registry, adapter_id)?
+        .api
+        .ok_or_else(|| signin_not_declared(adapter_id, SourceMode::Api, AccountRole::Main))?;
+    let client = kit
+        .credentials
+        .oauth_client(adapter_id)?
+        .unwrap_or_default();
+    Ok(SigninClientStatus {
+        client_id_set: !client.client_id.trim().is_empty(),
+        client_secret_set: client.secret().is_some(),
+        redirect_address: api.loopback.redirect_address(api.loopback.port),
+    })
 }
 
 async fn sign_in(
@@ -544,14 +565,22 @@ async fn run(
                     None => reply.send(Err(no_hub())),
                 };
             }
+            CoreCommand::AdaptersList { reply } => {
+                let _ = reply.send(Ok(registry.catalog()));
+            }
             CoreCommand::SourceAdd {
                 adapter_id,
                 mode,
                 input,
+                enabled,
+                send,
                 reply,
             } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.add_source(&adapter_id, mode, input).await),
+                    Some(hub) => reply.send(
+                        hub.add_source(&adapter_id, mode, input, enabled, send)
+                            .await,
+                    ),
                     None => reply.send(Err(no_hub())),
                 };
             }
@@ -559,10 +588,12 @@ async fn run(
                 id,
                 mode,
                 input,
+                enabled,
+                send,
                 reply,
             } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.edit_source(id, mode, input).await),
+                    Some(hub) => reply.send(hub.edit_source(id, mode, input, enabled, send).await),
                     None => reply.send(Err(no_hub())),
                 };
             }
@@ -672,6 +703,9 @@ async fn run(
                 }
                 let _ = reply.send(result);
             }
+            CoreCommand::SigninClientStatus { adapter_id, reply } => {
+                let _ = reply.send(signin_client_status(&kit, &registry, &adapter_id));
+            }
             CoreCommand::Signout {
                 adapter_id,
                 mode,
@@ -755,6 +789,9 @@ async fn run(
     }
     let _ = events.send(CoreEvent::Shutdown);
 }
+
+#[cfg(test)]
+mod setup_tests;
 
 #[cfg(test)]
 mod stream_tests;
@@ -841,19 +878,19 @@ mod tests {
         events: &mut broadcast::Receiver<CoreEvent>,
         id: crate::adapter::SourceId,
         state: &SourceState,
-    ) {
+    ) -> crate::SourceInfo {
         let deadline = std::time::Duration::from_secs(2);
         tokio::time::timeout(deadline, async {
             loop {
                 if let Ok(CoreEvent::SourceState { info }) = events.recv().await {
                     if info.id == id && &info.state == state {
-                        return;
+                        return info;
                     }
                 }
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("no {state:?} for source {}", id.0));
+        .unwrap_or_else(|_| panic!("no {state:?} for source {}", id.0))
     }
 
     /// A sign-out restarts the running sources of that adapter and mode, so
@@ -924,20 +961,12 @@ mod tests {
         let adapter = Arc::new(TestAdapter::default());
         let handle = start_with_adapters(config.clone(), vec![adapter.clone()]).unwrap();
         let id = handle
-            .source_add(
-                "test",
-                SourceMode::Api,
-                SourceInput::Username("chan".into()),
-            )
+            .source_add("test", SourceMode::Api, "chan", true, true)
             .await
             .unwrap();
         assert_eq!(handle.source_state(id).await.unwrap(), SourceState::Stopped);
         let error = handle
-            .source_add(
-                "missing",
-                SourceMode::Api,
-                SourceInput::Username("x".into()),
-            )
+            .source_add("missing", SourceMode::Api, "x", true, true)
             .await
             .unwrap_err();
         assert_eq!(error.code, CoreErrorCode::AdapterMissing);
@@ -956,11 +985,7 @@ mod tests {
 
         // An edit of a running source restarts it on the new mode.
         handle
-            .source_edit(
-                id,
-                SourceMode::Website,
-                SourceInput::Username("other".into()),
-            )
+            .source_edit(id, SourceMode::Website, "other", true, true)
             .await
             .unwrap();
         wait_for_state(&mut events, id, &SourceState::Connected).await;

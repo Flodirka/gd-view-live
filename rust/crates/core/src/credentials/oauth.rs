@@ -94,7 +94,7 @@ pub async fn begin(
         .await
         .map_err(CoreError::from)?;
     let port = listener.local_addr().map_err(CoreError::from)?.port();
-    let redirect_uri = format!("http://{}:{port}{}", loopback.host, loopback.path);
+    let redirect_uri = loopback.redirect_address(port);
     let state = random_text();
     let verifier = random_text();
     let mut url = url::Url::parse(signin.authorize_address)

@@ -49,6 +49,8 @@ pub struct TestAdapter {
     stream: Option<StreamProbe>,
     /// API sources read the channel of the signed-in account.
     signin_channel: bool,
+    #[cfg(test)]
+    page_read_only: bool,
 }
 
 impl Default for TestAdapter {
@@ -62,6 +64,8 @@ impl Default for TestAdapter {
             session: Arc::new(Mutex::new(Some(WebsiteSession::default()))),
             stream: None,
             signin_channel: false,
+            #[cfg(test)]
+            page_read_only: false,
         }
     }
 }
@@ -95,6 +99,14 @@ impl TestAdapter {
     pub(crate) fn with_signin_channel() -> Self {
         Self {
             signin_channel: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_read_only_page() -> Self {
+        Self {
+            page_read_only: true,
             ..Self::default()
         }
     }
@@ -350,6 +362,10 @@ impl Adapter for TestAdapter {
         let mut declared = self.capabilities(mode);
         if mode == SourceMode::Website && engine == Engine::SiteProtocol {
             declared.capture.user_id = vec![SourceMode::Website];
+        }
+        #[cfg(test)]
+        if self.page_read_only && engine == Engine::Page {
+            declared.send = None;
         }
         declared
     }

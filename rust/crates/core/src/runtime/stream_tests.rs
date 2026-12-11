@@ -404,9 +404,9 @@ async fn online_and_offline_report_broadcast_changes_not_reconnects() {
 async fn a_mode_edit_for_the_same_input_keeps_the_broadcast_state() {
     let (core, adapter, _) = start_test("stream-mode-edit");
     let mut events = core.subscribe_stream();
-    let input = SourceInput::Username("mode-edit".into());
+    let input = "mode-edit";
     let id = core
-        .source_add("test", SourceMode::Api, input.clone())
+        .source_add("test", SourceMode::Api, input, true, true)
         .await
         .unwrap();
     let mut alerts = core.subscribe();
@@ -417,7 +417,7 @@ async fn a_mode_edit_for_the_same_input_keeps_the_broadcast_state() {
 
     for mode in [SourceMode::Website, SourceMode::Api] {
         let mut states = core.subscribe();
-        core.source_edit(id, mode, input.clone()).await.unwrap();
+        core.source_edit(id, mode, input, true, true).await.unwrap();
         connected(&mut states, id).await;
     }
     adapter.report_stream(id, live(Some(7))).unwrap();

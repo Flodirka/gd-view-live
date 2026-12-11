@@ -15,9 +15,9 @@ pub mod stream;
 
 use api::Endpoints;
 use gdv_core::adapter::{
-    engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,
-    Loopback, OAuthGrant, SendCapabilities, SigninCapabilities, SigninData, Source, SourceInput,
-    SourceMode, SourceSink, Support,
+    engine_not_declared, Adapter, ApiClientField, ApiSignin, Capabilities, CaptureCapabilities,
+    Engine, InputKind, Loopback, OAuthGrant, SendCapabilities, SigninCapabilities, SigninData,
+    Source, SourceInput, SourceMode, SourceSink, Support,
 };
 use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
@@ -149,6 +149,14 @@ impl Adapter for YouTube {
             api: Some(api_signin()),
             api_bot: None,
         }
+    }
+
+    fn api_client_fields(&self) -> &[ApiClientField] {
+        &[ApiClientField::ClientId, ApiClientField::ClientSecret]
+    }
+
+    fn setup_choices(&self) -> &[&str] {
+        &[stickers::SETTING]
     }
 
     /// An API source reads the channel of the Google sign-in. A development

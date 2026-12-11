@@ -222,6 +222,18 @@ pub struct Loopback {
     pub path: &'static str,
 }
 
+impl Loopback {
+    /// Use the bound port when known, or a template for an unbound dynamic port.
+    pub(crate) fn redirect_address(self, port: u16) -> String {
+        let port = if port == 0 {
+            "{port}".into()
+        } else {
+            port.to_string()
+        };
+        format!("http://{}:{port}{}", self.host, self.path)
+    }
+}
+
 /// API sign-in data for the OAuth loopback kit. The client id and secret are
 /// not here: the user stores them, and the kit reads them from the vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +299,15 @@ impl SigninData {
     }
 }
 
+string_enum! {
+    /// A field the adapter exposes in Platform apps.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ApiClientField {
+        ClientId = "client_id",
+        ClientSecret = "client_secret",
+    }
+}
+
 /// What travels with an outgoing message beside its text.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SendFlags {
@@ -327,7 +348,7 @@ pub enum SourceState {
     Stopped,
 }
 
-/// One running source as `CoreHandle` reports it.
+/// One saved or running source as `CoreHandle` reports it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceInfo {
     pub id: SourceId,
@@ -338,6 +359,9 @@ pub struct SourceInfo {
     pub engine: Option<Engine>,
     pub input: SourceInput,
     pub state: SourceState,
+    pub enabled: bool,
+    pub send: bool,
+    pub can_send: bool,
 }
 
 /// What an engine reports through its sink.
@@ -750,6 +774,16 @@ pub trait Adapter: Send + Sync {
     /// Sign-in data per mode, when the adapter offers sign-in.
     fn signin(&self) -> SigninData {
         SigninData::default()
+    }
+
+    /// Platform apps fields for an adapter that declares API sign-in.
+    fn api_client_fields(&self) -> &[ApiClientField] {
+        &[ApiClientField::ClientId]
+    }
+
+    /// Boolean setting keys that Setup can expose for this adapter.
+    fn setup_choices(&self) -> &[&str] {
+        &[]
     }
 
     /// True when a source of the mode reads the channel of the signed-in
