@@ -69,6 +69,7 @@
 			socket.onopen = function () {
 				retry = 1;
 				socket.send(JSON.stringify({ join: room, out: 3, in: 4 }));
+				// A change before the first join or during a disconnect has no frame.
 				refresh();
 			};
 			socket.onmessage = function (event) {
