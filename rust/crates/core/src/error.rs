@@ -76,6 +76,8 @@ string_enum! {
         /// An API sign-in needs the client id of the user's app at the
         /// provider, and the vault holds none.
         ClientIdMissing = "client_id_missing",
+        /// The adapter requires a client secret and none was supplied or saved.
+        ClientSecretMissing = "client_secret_missing",
         /// The credential store could not read, write or decrypt an entry.
         CredentialIo = "credential_io",
         /// A URL was refused by the upstream guard.
