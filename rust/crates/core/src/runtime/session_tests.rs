@@ -252,6 +252,14 @@ async fn an_async_source_failure_does_not_stop_the_session_or_its_other_sources(
     assert!(restarted.failures.is_empty());
     handle.source_stop(api).await.unwrap();
     assert_eq!(handle.session_state().await.unwrap().source_ids, [website]);
+    handle
+        .source_edit(api, SourceMode::Api, "test_channel", true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.session_state().await.unwrap().source_ids,
+        [api, website]
+    );
     handle.session_stop().await.unwrap();
     handle.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

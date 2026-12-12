@@ -775,7 +775,7 @@ impl SourceRunner {
                 return Ok(());
             }
             self.emit_list();
-            if enabled && (!was_enabled || new_connection) {
+            if enabled && (!running || new_connection) {
                 let _ = self.restart(id);
             }
         } else {
