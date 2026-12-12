@@ -567,6 +567,11 @@ async fn run(
     #[cfg(not(feature = "test-control"))]
     let _ = hook;
 
+    #[cfg(feature = "diagnostics")]
+    let recorder = hub
+        .as_ref()
+        .and_then(|hub| crate::diagnostics::start(&profile, &events, hub));
+
     let mut signins: std::collections::HashMap<
         (String, SourceMode, AccountRole),
         tokio::sync::oneshot::Sender<()>,
@@ -963,6 +968,11 @@ async fn run(
                 }
             }
             CoreCommand::Shutdown { reply } => {
+                #[cfg(feature = "diagnostics")]
+                if let Some((stop, task)) = recorder {
+                    let _ = stop.send(());
+                    let _ = task.await;
+                }
                 let _ = reply.send(Ok(()));
                 if let Some(server) = relay.take() {
                     server.stop();
