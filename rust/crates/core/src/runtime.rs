@@ -77,13 +77,43 @@ fn stopped_overlay() -> OverlayStatus {
 
 const RELAY_PORT_KEY: &str = "localWebSocket.port";
 const OVERLAY_PORT_KEY: &str = "localMediaLibrary.port";
+const LEGACY_KEY: &str = "localWebSocket.legacyEnabled";
 
-/// Validate explicit port writes, including a write to either parent object.
+fn port_parent(key: &str) -> Option<&'static str> {
+    match key {
+        RELAY_PORT_KEY | LEGACY_KEY => Some("localWebSocket"),
+        OVERLAY_PORT_KEY => Some("localMediaLibrary"),
+        _ => None,
+    }
+}
+
+/// Validate explicit and inherited port changes, including parent writes.
 /// A parent without a port restores the service's inherited default.
 fn requested_port(
+    settings: &SettingsStore,
     key: &str,
     value: &serde_json::Value,
 ) -> Result<Option<(&'static str, u16)>, CoreError> {
+    let invalid = |key: &str| {
+        CoreError::with_data(
+            CoreErrorCode::InvalidSetting,
+            serde_json::json!({ "key": key }),
+        )
+    };
+    if let Some(parent) = port_parent(key) {
+        let mut saved = settings.snapshot();
+        if saved.get(parent).is_some_and(|entry| !entry.is_object()) {
+            return Err(invalid(parent));
+        }
+        if key == LEGACY_KEY {
+            let before = relay::resolve_port(&saved, None);
+            saved[parent]["legacyEnabled"] = value.clone();
+            let after = relay::resolve_port(&saved, None);
+            return Ok((before != after).then_some((RELAY_PORT_KEY, after)));
+        }
+    } else if matches!(key, "localWebSocket" | "localMediaLibrary") && !value.is_object() {
+        return Err(invalid(key));
+    }
     let (port_key, explicit, fallback) = match key {
         RELAY_PORT_KEY => (RELAY_PORT_KEY, Some(value), relay::DEFAULT_PORT),
         OVERLAY_PORT_KEY => (OVERLAY_PORT_KEY, Some(value), overlay::DEFAULT_PORT),
@@ -100,12 +130,7 @@ fn requested_port(
             .as_u64()
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port >= 1024)
-            .ok_or_else(|| {
-                CoreError::with_data(
-                    CoreErrorCode::InvalidSetting,
-                    serde_json::json!({ "key": port_key }),
-                )
-            })?,
+            .ok_or_else(|| invalid(port_key))?,
         None => fallback,
     };
     Ok(Some((port_key, port)))
@@ -119,7 +144,7 @@ async fn port_restart_notice(
     key: &str,
     value: &serde_json::Value,
 ) -> Result<Option<CoreEvent>, CoreError> {
-    let Some((port_key, port)) = requested_port(key, value)? else {
+    let Some((port_key, port)) = requested_port(settings, key, value)? else {
         return Ok(None);
     };
     let (active, other_saved, host) = if port_key == RELAY_PORT_KEY {
@@ -866,6 +891,7 @@ async fn run(
                 .await
                 .and_then(|notice| {
                     settings.set(&key, value)?;
+                    let key = port_parent(&key).map(String::from).unwrap_or(key);
                     let _ = events.send(CoreEvent::SettingsChanged { key });
                     if let Some(notice) = notice {
                         let _ = events.send(notice);
@@ -1494,6 +1520,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn service_port_legacy_switch_must_not_collide_with_saved_overlay() {
+        let dir = settings::temp_profile("runtime-legacy-port");
+        SettingsStore::open(&dir)
+            .unwrap()
+            .set(OVERLAY_PORT_KEY, json!(relay::LEGACY_PORT))
+            .unwrap();
+        let handle = start(CoreConfig {
+            profile: Some(dir.clone()),
+            overlay_root: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            ..CoreConfig::default()
+        })
+        .unwrap();
+        let key = "localWebSocket.legacyEnabled";
+        let error = handle.settings_set(key, json!(true)).await.unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::PortInUse);
+        assert!(handle.settings_get(key).await.unwrap().is_null());
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn service_port_writes_reject_non_object_parents() {
+        let dir = settings::temp_profile("runtime-invalid-parent");
+        let store = SettingsStore::open(&dir).unwrap();
+        store.set("localWebSocket", json!(null)).unwrap();
+        store.set("localMediaLibrary", json!(false)).unwrap();
+        let handle = start(CoreConfig {
+            profile: Some(dir.clone()),
+            overlay_root: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            ..CoreConfig::default()
+        })
+        .unwrap();
+        handle.relay_status().await.unwrap();
+        let mut events = handle.subscribe();
+        for (key, value) in [
+            (RELAY_PORT_KEY, json!(3104)),
+            (OVERLAY_PORT_KEY, json!(3105)),
+            ("localWebSocket", json!(false)),
+            ("localMediaLibrary", json!(null)),
+        ] {
+            let error = handle.settings_set(key, value).await.unwrap_err();
+            assert_eq!(error.code, CoreErrorCode::InvalidSetting, "{key}");
+        }
+        assert!(events.try_recv().is_err());
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn service_port_writes_validate_and_take_effect_on_restart() {
         let dir = settings::temp_profile("runtime-service-ports");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1554,14 +1633,14 @@ mod tests {
         let relay_port = reserve_relay.local_addr().unwrap().port();
         let overlay_port = reserve_overlay.local_addr().unwrap().port();
         drop((reserve_relay, reserve_overlay));
-        for (key, port) in [
-            (RELAY_PORT_KEY, relay_port),
-            (OVERLAY_PORT_KEY, overlay_port),
+        for (key, parent, port) in [
+            (RELAY_PORT_KEY, "localWebSocket", relay_port),
+            (OVERLAY_PORT_KEY, "localMediaLibrary", overlay_port),
         ] {
             handle.settings_set(key, json!(port)).await.unwrap();
             assert_eq!(
                 events.recv().await.unwrap(),
-                CoreEvent::SettingsChanged { key: key.into() }
+                CoreEvent::SettingsChanged { key: parent.into() }
             );
             assert_eq!(
                 events.recv().await.unwrap(),

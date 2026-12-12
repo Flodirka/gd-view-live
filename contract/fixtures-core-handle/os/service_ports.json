@@ -33,7 +33,7 @@
     "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": 23457 } },
     "answer": null,
     "events": [
-      { "event": "settings_changed", "key": "localWebSocket.port" },
+      { "event": "settings_changed", "key": "localWebSocket" },
       { "event": "service_restart_required", "key": "localWebSocket.port", "port": 23457 }
     ]
   },
@@ -41,7 +41,7 @@
     "request": { "command": "settings_set", "args": { "key": "localMediaLibrary.port", "value": 23458 } },
     "answer": null,
     "events": [
-      { "event": "settings_changed", "key": "localMediaLibrary.port" },
+      { "event": "settings_changed", "key": "localMediaLibrary" },
       { "event": "service_restart_required", "key": "localMediaLibrary.port", "port": 23458 }
     ]
   }
