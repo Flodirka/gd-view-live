@@ -321,6 +321,10 @@ impl Credentials {
         write(&self.vault, &client_namespace(adapter_id), client)
     }
 
+    pub(crate) fn remove_oauth_client(&self, adapter_id: &str) -> Result<(), CoreError> {
+        self.vault.remove(&client_namespace(adapter_id)).map(|_| ())
+    }
+
     /// Write cookies the website renewed back into the stored session: a
     /// cookie with the same name, domain and path is replaced, a new one is
     /// added. Without a stored session this answers `session_missing`.

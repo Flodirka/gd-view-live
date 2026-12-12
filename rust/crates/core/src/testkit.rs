@@ -10,10 +10,10 @@
 //! build contains it.
 
 use crate::adapter::{
-    engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,
-    InsertInto, Loopback, OAuthGrant, SendCapabilities, SendFlags, SigninCapabilities, SigninData,
-    SiteProtocolModule, Source, SourceHandle, SourceInput, SourceMode, SourceSink, Submit, Support,
-    WebsiteChat, WebsiteData, WebsiteSignin,
+    engine_not_declared, Adapter, ApiClientField, ApiSignin, Capabilities, CaptureCapabilities,
+    Engine, InputKind, InsertInto, Loopback, OAuthGrant, SendCapabilities, SendFlags,
+    SigninCapabilities, SigninData, SiteProtocolModule, Source, SourceHandle, SourceInput,
+    SourceMode, SourceSink, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
 };
 use crate::credentials::{WebsiteSession, WebsiteSigninFlow};
 use crate::error::{CoreError, CoreErrorCode};
@@ -49,6 +49,7 @@ pub struct TestAdapter {
     stream: Option<StreamProbe>,
     /// API sources read the channel of the signed-in account.
     signin_channel: bool,
+    client_fields: Option<&'static [ApiClientField]>,
     #[cfg(test)]
     page_read_only: bool,
 }
@@ -64,6 +65,7 @@ impl Default for TestAdapter {
             session: Arc::new(Mutex::new(Some(WebsiteSession::default()))),
             stream: None,
             signin_channel: false,
+            client_fields: Some(&[ApiClientField::ClientId]),
             #[cfg(test)]
             page_read_only: false,
         }
@@ -99,6 +101,14 @@ impl TestAdapter {
     pub(crate) fn with_signin_channel() -> Self {
         Self {
             signin_channel: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_client_fields(client_fields: Option<&'static [ApiClientField]>) -> Self {
+        Self {
+            client_fields,
             ..Self::default()
         }
     }
@@ -383,6 +393,10 @@ impl Adapter for TestAdapter {
         })
     }
 
+    fn api_client_fields(&self) -> &[ApiClientField] {
+        self.client_fields.unwrap_or_default()
+    }
+
     fn signin(&self) -> SigninData {
         SigninData {
             website: Some(WebsiteSignin {
@@ -390,7 +404,7 @@ impl Adapter for TestAdapter {
                 cookie_domain: "test.invalid",
                 account_check: "https://chat.test.invalid/api/me",
             }),
-            api: Some(ApiSignin {
+            api: self.client_fields.map(|_| ApiSignin {
                 grant: OAuthGrant::CodePkce,
                 loopback: Loopback {
                     host: "127.0.0.1",
@@ -402,7 +416,7 @@ impl Adapter for TestAdapter {
                 scopes: &["chat:read", "chat:write"],
                 authorize_params: &[],
             }),
-            api_bot: Some(ApiSignin {
+            api_bot: self.client_fields.map(|_| ApiSignin {
                 grant: OAuthGrant::CodePkce,
                 loopback: Loopback {
                     host: "127.0.0.1",

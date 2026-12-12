@@ -291,6 +291,10 @@ pub enum CoreCommand {
         role: AccountRole,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    SigninClientRemove {
+        adapter_id: String,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
     /// Store the user's API client (id and optional secret) of an adapter in
     /// the vault. The Settings screen calls it; nothing else writes the client.
     SigninClientSet {
@@ -389,6 +393,7 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "settings_set",
     "shutdown",
     "signin_cancel",
+    "signin_client_remove",
     "signin_client_set",
     "signin_client_status",
     "signin_start",
@@ -695,6 +700,12 @@ impl CoreHandle {
         .await
     }
 
+    pub async fn signin_client_remove(&self, adapter_id: &str) -> Result<(), CoreError> {
+        let adapter_id = adapter_id.to_string();
+        self.request(|reply| CoreCommand::SigninClientRemove { adapter_id, reply })
+            .await
+    }
+
     pub async fn signin_client_set(
         &self,
         adapter_id: &str,
@@ -831,6 +842,7 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::Send { .. } => "send",
         CoreCommand::SigninStart { .. } => "signin_start",
         CoreCommand::SigninCancel { .. } => "signin_cancel",
+        CoreCommand::SigninClientRemove { .. } => "signin_client_remove",
         CoreCommand::SigninClientSet { .. } => "signin_client_set",
         CoreCommand::SigninClientStatus { .. } => "signin_client_status",
         CoreCommand::Signout { .. } => "signout",
@@ -994,6 +1006,10 @@ mod tests {
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
                 role: AccountRole::Main,
+                reply: oneshot::channel().0,
+            },
+            "signin_client_remove" => CoreCommand::SigninClientRemove {
+                adapter_id: "test".into(),
                 reply: oneshot::channel().0,
             },
             "signin_client_set" => CoreCommand::SigninClientSet {

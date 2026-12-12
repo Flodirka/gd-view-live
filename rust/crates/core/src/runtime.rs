@@ -1,6 +1,6 @@
 //! Core runtime: one current-thread Tokio runtime on one background thread.
 
-use crate::adapter::{AccountRole, Adapter, SigninData, SourceMode};
+use crate::adapter::{AccountRole, Adapter, ApiClientField, ApiSignin, SourceMode};
 use crate::credentials::{oauth, OAuthClient};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::handle::{
@@ -317,18 +317,13 @@ fn no_hub() -> CoreError {
     CoreError::new(CoreErrorCode::NotRunning)
 }
 
-/// Run one sign-in: the OAuth loopback kit in the system browser for API
-/// mode, the kit's Website sign-in flow for Website mode. The credential is
-/// stored on success.
-/// The sign-in data of a registered adapter, or `adapter_missing`.
-fn adapter_signin(registry: &Registry, adapter_id: &str) -> Result<SigninData, CoreError> {
-    if registry.get(adapter_id).is_none() {
-        return Err(CoreError::with_data(
+fn signin_adapter(registry: &Registry, adapter_id: &str) -> Result<Arc<dyn Adapter>, CoreError> {
+    registry.get(adapter_id).ok_or_else(|| {
+        CoreError::with_data(
             CoreErrorCode::AdapterMissing,
             serde_json::json!({ "adapter": adapter_id }),
-        ));
-    }
-    Ok(registry.signin(adapter_id))
+        )
+    })
 }
 
 fn signin_not_declared(adapter_id: &str, mode: SourceMode, role: AccountRole) -> CoreError {
@@ -338,8 +333,18 @@ fn signin_not_declared(adapter_id: &str, mode: SourceMode, role: AccountRole) ->
     )
 }
 
-/// Store the user's API client of an adapter that declares API sign-in. A
-/// blank client id answers `client_id_missing`; a blank secret stores none.
+fn client_api(registry: &Registry, adapter_id: &str) -> Result<(ApiSignin, bool), CoreError> {
+    let adapter = signin_adapter(registry, adapter_id)?;
+    let api = adapter
+        .signin()
+        .api
+        .ok_or_else(|| signin_not_declared(adapter_id, SourceMode::Api, AccountRole::Main))?;
+    let needs_secret = adapter
+        .api_client_fields()
+        .contains(&ApiClientField::ClientSecret);
+    Ok((api, needs_secret))
+}
+
 fn set_signin_client(
     kit: &Kit,
     registry: &Registry,
@@ -347,21 +352,25 @@ fn set_signin_client(
     client_id: &str,
     client_secret: Option<String>,
 ) -> Result<(), CoreError> {
-    if adapter_signin(registry, adapter_id)?.api.is_none() {
-        return Err(signin_not_declared(
-            adapter_id,
-            SourceMode::Api,
-            AccountRole::Main,
-        ));
-    }
+    let (_, needs_secret) = client_api(registry, adapter_id)?;
     let client_id = client_id.trim();
     if client_id.is_empty() {
         return Err(CoreError::new(CoreErrorCode::ClientIdMissing));
     }
+    let client_secret = match client_secret.filter(|secret| !secret.trim().is_empty()) {
+        Some(secret) => Some(secret),
+        None => kit
+            .credentials
+            .oauth_client(adapter_id)?
+            .and_then(|client| client.client_secret),
+    };
     let client = OAuthClient {
         client_id: client_id.to_string(),
-        client_secret: client_secret.filter(|secret| !secret.trim().is_empty()),
+        client_secret,
     };
+    if needs_secret && client.secret().is_none() {
+        return Err(CoreError::new(CoreErrorCode::ClientSecretMissing));
+    }
     kit.credentials.set_oauth_client(adapter_id, &client)
 }
 
@@ -370,9 +379,7 @@ fn signin_client_status(
     registry: &Registry,
     adapter_id: &str,
 ) -> Result<SigninClientStatus, CoreError> {
-    let api = adapter_signin(registry, adapter_id)?
-        .api
-        .ok_or_else(|| signin_not_declared(adapter_id, SourceMode::Api, AccountRole::Main))?;
+    let (api, _) = client_api(registry, adapter_id)?;
     let client = kit
         .credentials
         .oauth_client(adapter_id)?
@@ -392,7 +399,7 @@ async fn sign_in(
     mode: SourceMode,
     role: AccountRole,
 ) -> Result<Option<CoreErrorCode>, CoreError> {
-    let data = adapter_signin(&registry, &adapter_id)?;
+    let data = signin_adapter(&registry, &adapter_id)?.signin();
     let not_declared = || signin_not_declared(&adapter_id, mode, role);
     match mode {
         SourceMode::Api => {
@@ -834,6 +841,11 @@ async fn run(
                     let _ = cancel.send(());
                 }
                 let _ = reply.send(Ok(()));
+            }
+            CoreCommand::SigninClientRemove { adapter_id, reply } => {
+                let result = client_api(&registry, &adapter_id)
+                    .and_then(|_| kit.credentials.remove_oauth_client(&adapter_id));
+                let _ = reply.send(result);
             }
             CoreCommand::SigninClientSet {
                 adapter_id,
@@ -1278,6 +1290,15 @@ mod tests {
             .unwrap();
         let client = kit.credentials.oauth_client("test").unwrap().unwrap();
         assert_eq!(client.secret(), Some("test-secret"));
+        handle
+            .signin_client_set("test", "client-two", None)
+            .await
+            .unwrap();
+        let client = kit.credentials.oauth_client("test").unwrap().unwrap();
+        assert_eq!(client.client_id, "client-two");
+        assert!(client.secret() == Some("test-secret"));
+        handle.signin_client_remove("test").await.unwrap();
+        assert_eq!(handle.accounts().await.unwrap(), accounts);
 
         handle
             .signout("test", SourceMode::Website, AccountRole::Main)

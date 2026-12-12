@@ -1,0 +1,18 @@
+{
+  "commands": [
+    { "command": "signin_client_set", "args": { "adapter_id": "test", "client_id": "client-one", "client_secret": "fixture-one" } },
+    { "command": "signin_client_set", "args": { "adapter_id": "test", "client_id": "client-two" } },
+    { "command": "signin_client_set", "args": { "adapter_id": "test", "client_id": "client-two", "client_secret": "fixture-two" } },
+    { "command": "signin_client_remove", "args": { "adapter_id": "test" } },
+    { "command": "signin_client_status", "args": { "adapter_id": "test" } }
+  ],
+  "configured": { "client_id_set": true, "client_secret_set": true, "redirect_address": "http://127.0.0.1:{port}/auth/test" },
+  "removed": { "client_id_set": false, "client_secret_set": false, "redirect_address": "http://127.0.0.1:{port}/auth/test" },
+  "errors": {
+    "blank_id": "client_id_missing",
+    "missing_secret": "client_secret_missing",
+    "unknown": "adapter_missing",
+    "no_api": "signin_not_declared",
+    "vault": "credential_io"
+  }
+}

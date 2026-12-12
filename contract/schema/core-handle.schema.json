@@ -608,12 +608,29 @@
                     "string",
                     "null"
                   ],
-                  "description": "Client secret, for a provider that asks for one. Blank or null stores none."
+                  "description": "A nonblank secret replaces the saved one. Omitted, null or blank keeps the saved secret."
                 }
               }
             }
           },
-          "description": "Store the user's API client of an adapter in the vault record `client.<adapter>`. The Settings screen calls it. Answer: null; or `adapter_missing`, `signin_not_declared` (the adapter declares no API sign-in), `client_id_missing` (blank client id), `credential_io`."
+          "description": "Store the user's API client in the vault record `client.<adapter>`. Answer: null; or `adapter_missing`, `signin_not_declared`, `client_id_missing`, `client_secret_missing` (the adapter declares client_secret and none was supplied or saved), `credential_io`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": {"const": "signin_client_remove"},
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["adapter_id"],
+              "properties": {
+                "adapter_id": {"type": "string"}
+              }
+            }
+          },
+          "description": "Remove the saved client ID and secret without signing out. Answer: null even if absent; or `adapter_missing`, `signin_not_declared`, `credential_io`."
         },
         {
           "type": "object",
@@ -1249,6 +1266,7 @@
         "signin_refused",
         "signin_partial",
         "client_id_missing",
+        "client_secret_missing",
         "credential_io",
         "upstream_blocked",
         "not_running",
