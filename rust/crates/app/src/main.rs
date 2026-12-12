@@ -87,7 +87,20 @@ fn main() {
             show_place(&window, &shell, place);
         }
     });
-    window.on_session_clicked(|| log::info!("code=session_clicked"));
+    let weak = window.as_weak();
+    gdv_app::session::follow(core.clone(), move |button| {
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            window.set_session_running(button.running);
+            window.set_session_ready(button.ready);
+        });
+    });
+    // The core answers on the toggle thread; the window stays responsive.
+    match gdv_app::session::Toggle::spawn(core.clone()) {
+        Ok(toggle) => window.on_session_clicked(move || {
+            toggle.click();
+        }),
+        Err(error) => log::error!("code=session_toggle data={error}"),
+    }
     window.on_session_options_clicked(|| log::info!("code=session_options_clicked"));
     let weak = window.as_weak();
     window.on_drag_window(move || {
@@ -120,6 +133,8 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_tab_overlays(locale.t("shell.tab.overlays").into());
     strings.set_tab_automation(locale.t("auto.automation").into());
     strings.set_start_session(locale.t("shell.start_session").into());
+    strings.set_stop_session(locale.t("shell.stop_session").into());
+    strings.set_add_a_platform_first(locale.t("shell.add_a_platform_first").into());
     strings.set_session_options(locale.t("panels.session_options").into());
     strings.set_settings(locale.t("shell.settings").into());
 }

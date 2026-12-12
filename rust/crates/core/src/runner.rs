@@ -13,7 +13,7 @@ use crate::adapter::{
     SourceSignal, SourceSink, SourceState,
 };
 use crate::error::{CoreError, CoreErrorCode};
-use crate::handle::CoreEvent;
+use crate::handle::{CoreEvent, SessionFailure, SessionState, SessionStatus};
 use crate::registry::{declared_for_mode, Registry};
 use crate::settings::write_atomic;
 use crate::stream::{
@@ -315,6 +315,7 @@ pub struct SourceRunner {
     /// The last start number given to a sink.
     launches: AtomicU64,
     sources: HashMap<SourceId, Entry>,
+    session: SessionStatus,
 }
 
 fn source_missing(id: SourceId) -> CoreError {
@@ -371,6 +372,7 @@ impl SourceRunner {
             next_id,
             launches: AtomicU64::new(0),
             sources: HashMap::new(),
+            session: SessionStatus::default(),
         };
         for saved in runner.store.list().to_vec() {
             let info = runner.stopped_info(&saved);
@@ -425,6 +427,89 @@ impl SourceRunner {
 
     fn emit_list(&self) {
         let _ = self.core_events.send(CoreEvent::SourcesChanged);
+    }
+
+    pub(crate) fn session_state(&self) -> SessionStatus {
+        self.session.clone()
+    }
+
+    pub(crate) fn session_running(&self) -> bool {
+        self.session.state == SessionState::Running
+    }
+
+    pub(crate) fn start_session(&mut self) -> Result<SessionStatus, CoreError> {
+        if self.session_running() {
+            return Ok(self.session_state());
+        }
+        let mut enabled: Vec<_> = self
+            .enabled_saved_sources()
+            .map(|entry| entry.info.id)
+            .collect();
+        if enabled.is_empty() {
+            return Err(CoreError::new(CoreErrorCode::SessionNoSource));
+        }
+        enabled.sort_by_key(|id| id.0);
+        for id in enabled {
+            if self.sources[&id].source.is_none() {
+                let _ = self.restart(id);
+            }
+        }
+        self.set_session_state(SessionState::Running);
+        Ok(self.session_state())
+    }
+
+    /// Stop every running saved source, as 0.2.7 `stop()`: also a disabled
+    /// one started with `source_restart`. Ad hoc sources keep running.
+    /// Return the stopped ids so the hub also clears their reply tracking.
+    pub(crate) fn stop_session(&mut self) -> Vec<SourceId> {
+        let ids: Vec<SourceId> = self
+            .running_ids()
+            .into_iter()
+            .filter(|id| self.sources[id].saved)
+            .collect();
+        for &id in &ids {
+            self.stop(id);
+        }
+        self.set_session_state(SessionState::Idle);
+        ids
+    }
+
+    fn enabled_saved_sources(&self) -> impl Iterator<Item = &Entry> {
+        self.sources
+            .values()
+            .filter(|entry| entry.saved && entry.info.enabled)
+    }
+
+    pub(crate) fn refresh_session(&mut self) {
+        if self.session_running() {
+            self.set_session_state(SessionState::Running);
+        }
+    }
+
+    fn set_session_state(&mut self, state: SessionState) {
+        let mut status = SessionStatus {
+            state,
+            ..SessionStatus::default()
+        };
+        if state == SessionState::Running {
+            for entry in self.enabled_saved_sources() {
+                let id = entry.info.id;
+                if entry.source.is_some() {
+                    status.source_ids.push(id);
+                } else if let SourceState::Error { code } = entry.info.state {
+                    status.failures.push(SessionFailure {
+                        source_id: id,
+                        code,
+                    });
+                }
+            }
+            status.source_ids.sort_by_key(|id| id.0);
+            status.failures.sort_by_key(|failure| failure.source_id.0);
+        }
+        if status != self.session {
+            self.session = status.clone();
+            let _ = self.core_events.send(CoreEvent::SessionChanged { status });
+        }
     }
 
     /// Check that the adapter is registered and runs the mode.
@@ -572,7 +657,7 @@ impl SourceRunner {
         self.emit_list();
     }
 
-    /// Save a new source. It is not started.
+    /// Save a new source. An enabled source joins a running session.
     pub fn add(
         &mut self,
         adapter_id: &str,
@@ -610,6 +695,9 @@ impl SourceRunner {
             },
         );
         self.emit_list();
+        if enabled && self.session_running() {
+            let _ = self.restart(saved.id);
+        }
         Ok(saved.id)
     }
 
@@ -635,8 +723,8 @@ impl SourceRunner {
         Ok(())
     }
 
-    /// Save the parsed field and flags. Restart a running source when its
-    /// mode or parsed input changes.
+    /// Save the parsed field and flags. A running session follows enablement.
+    /// A running source restarts when its mode or parsed input changes.
     pub fn edit(
         &mut self,
         id: SourceId,
@@ -653,6 +741,7 @@ impl SourceRunner {
         let adapter = self.adapter_for(&saved.adapter_id, mode)?;
         self.refuse_second(adapter.as_ref(), mode, Some(id))?;
         let input = adapter.parse_input(input)?;
+        let was_enabled = saved.enabled;
         let new_input = saved.input != input;
         let new_connection = saved.mode != mode || new_input;
         let saved = SavedSource {
@@ -680,9 +769,20 @@ impl SourceRunner {
                 entry.broadcast_live = None;
             }
         }
-        self.emit_list();
-        if running && new_connection {
-            self.restart(id)?;
+        if self.session_running() {
+            if !enabled && (was_enabled || running) {
+                self.stop(id);
+                return Ok(());
+            }
+            self.emit_list();
+            if enabled && (!running || new_connection) {
+                let _ = self.restart(id);
+            }
+        } else {
+            self.emit_list();
+            if running && new_connection {
+                self.restart(id)?;
+            }
         }
         Ok(())
     }
@@ -1017,6 +1117,7 @@ impl SourceRunner {
             }
             SourceSignal::Failed(error) => {
                 self.fail_over(source_id, engine, error);
+                self.refresh_session();
                 Some(Delivery::StreamChanged)
             }
         }

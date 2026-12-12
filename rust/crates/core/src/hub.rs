@@ -9,7 +9,7 @@ use crate::adapter::{
     Capability, Ingest, SendFlags, SourceId, SourceInfo, SourceInput, SourceMode, SourceState,
 };
 use crate::error::{CoreError, CoreErrorCode};
-use crate::handle::CoreEvent;
+use crate::handle::{CoreEvent, SessionStatus};
 use crate::htmltag::{get_attrs, parse_attr, scan, TagSink};
 use crate::js::{truthy, JS_SPACE};
 use crate::registry::Registry;
@@ -131,6 +131,18 @@ pub enum HubEvent {
 }
 
 impl HubHandle {
+    pub(crate) async fn start_session(&self) -> Result<SessionStatus, CoreError> {
+        self.ask(|reply| HubCommand::StartSession { reply }).await
+    }
+
+    pub(crate) async fn session_state(&self) -> Result<SessionStatus, CoreError> {
+        self.ask(|reply| HubCommand::SessionState { reply }).await
+    }
+
+    pub(crate) async fn stop_session(&self) -> Result<SessionStatus, CoreError> {
+        self.ask(|reply| HubCommand::StopSession { reply }).await
+    }
+
     pub(crate) async fn stream_snapshot(&self) -> Result<crate::StreamSnapshot, CoreError> {
         self.ask(|reply| HubCommand::StreamSnapshot { reply }).await
     }
@@ -189,7 +201,7 @@ impl HubHandle {
         .await
     }
 
-    /// Save a new source without starting it.
+    /// Save a new source, and start it if enabled during a running session.
     pub async fn add_source(
         &self,
         adapter_id: &str,
@@ -326,6 +338,15 @@ impl HubHandle {
 }
 
 enum HubCommand {
+    StartSession {
+        reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
+    },
+    SessionState {
+        reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
+    },
+    StopSession {
+        reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
+    },
     StartSource {
         adapter_id: String,
         mode: SourceMode,
@@ -1259,6 +1280,21 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 }
                 Some(command) = command_rx.recv() => {
                     match command {
+                        HubCommand::StartSession { reply } => {
+                            let result = runtime.runner.start_session();
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            let _ = reply.send(result);
+                        }
+                        HubCommand::SessionState { reply } => {
+                            let _ = reply.send(Ok(runtime.runner.session_state()));
+                        }
+                        HubCommand::StopSession { reply } => {
+                            for id in runtime.runner.stop_session() {
+                                runtime.own_replies.forget(id.0);
+                            }
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            let _ = reply.send(Ok(runtime.runner.session_state()));
+                        }
                         HubCommand::StartSource { adapter_id, mode, input, reply } => {
                             let result = runtime.runner.start(&adapter_id, mode, input);
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
@@ -1266,30 +1302,41 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                         }
                         HubCommand::StopSource { id, reply } => {
                             runtime.stop_source(id);
+                            runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(Ok(()));
                         }
                         HubCommand::RestartSignedIn { adapter_id, mode, reply } => {
                             runtime.runner.restart_signed_in(&adapter_id, mode);
+                            runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(Ok(()));
                         }
                         HubCommand::RestartSource { id, reply } => {
                             let result = runtime.runner.restart(id);
+                            runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }
                         HubCommand::AddSource { adapter_id, mode, input, enabled, send, reply } => {
-                            let _ = reply.send(runtime.runner.add(&adapter_id, mode, &input, enabled, send));
+                            let result = runtime.runner.add(&adapter_id, mode, &input, enabled, send);
+                            runtime.runner.refresh_session();
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            let _ = reply.send(result);
                         }
                         HubCommand::EditSource { id, mode, input, enabled, send, reply } => {
                             let result = runtime.runner.edit(id, mode, &input, enabled, send);
+                            if result.is_ok() && !enabled && runtime.runner.session_running() {
+                                runtime.own_replies.forget(id.0);
+                            }
+                            runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }
                         HubCommand::RemoveSource { id, reply } => {
                             let result = runtime.runner.remove(id);
                             runtime.own_replies.forget(id.0);
+                            runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }

@@ -41,6 +41,9 @@ export component Button {
     in property <length> radius-right: Tokens.radius-md;
     // False when the button stands in a group that draws the border for it.
     in property <bool> outlined: true;
+    // As the 0.2.7 `title`: shown under the button while the pointer rests on
+    // it, also on a disabled button. Empty shows none.
+    in property <string> tooltip;
     callback clicked;
 
     property <bool> hover: touch.has-hover && root.enabled;
@@ -96,9 +99,60 @@ export component Button {
         }
     }
 
+    // Enabled also on a disabled button, so the pointer still shows the tooltip.
     touch := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    property <bool> tip-wanted: touch.has-hover && root.tooltip != "";
+    property <bool> tip-open;
+    changed tip-wanted => {
+        if !self.tip-wanted && self.tip-open {
+            self.tip-open = false;
+            tip.close();
+        }
+    }
+    // The browser shows a `title` after the pointer rests about half a second.
+    Timer {
+        interval: Tokens.duration-slower;
+        running: root.tip-wanted && !root.tip-open;
+        triggered => {
+            root.tip-open = true;
+            tip.show();
+        }
+    }
+
+    tip := PopupWindow {
+        x: 0;
+        y: root.height + Tokens.space-1;
+        close-policy: no-auto-close;
+        Rectangle {
+            border-radius: Tokens.radius-md;
+            border-width: Tokens.shadow-anchored.ring-width;
+            border-color: Tokens.shadow-anchored.ring-color;
+            background: Tokens.surface-overlay;
+            drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
+            drop-shadow-blur: Tokens.shadow-anchored.blur;
+            drop-shadow-color: Tokens.shadow-anchored.color;
+            HorizontalLayout {
+                padding-top: Tokens.space-1;
+                padding-bottom: Tokens.space-1;
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
+                Text {
+                    text: root.tooltip;
+                    color: Tokens.text-body;
+                    font-size: Tokens.font-size-caption;
+                    font-weight: Tokens.font-weight-caption;
+                    min-height: Tokens.line-height-caption;
+                    vertical-alignment: center;
+                }
+            }
+        }
     }
 }
 

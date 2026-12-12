@@ -1,0 +1,42 @@
+{
+  "commands": [
+    { "command": "session_state" },
+    { "command": "session_start" },
+    { "command": "session_stop" }
+  ],
+  "empty_start_error": "session_no_source",
+  "idle": { "state": "idle", "source_ids": [], "failures": [] },
+  "saved": {
+    "version": 1,
+    "sources": [
+      {
+        "id": 101,
+        "adapter_id": "test",
+        "mode": "website",
+        "input": { "username": "test_channel" }
+      },
+      {
+        "id": 102,
+        "adapter_id": "test",
+        "mode": "api",
+        "input": { "username": "test_channel" },
+        "enabled": true
+      },
+      {
+        "id": 103,
+        "adapter_id": "test",
+        "mode": "website",
+        "input": { "username": "disabled_channel" },
+        "enabled": false
+      }
+    ]
+  },
+  "partial_start": {
+    "event": "session_changed",
+    "status": {
+      "state": "running",
+      "source_ids": [101],
+      "failures": [{ "source_id": 102, "code": "connect_failed" }]
+    }
+  }
+}
