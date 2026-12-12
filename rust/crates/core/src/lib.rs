@@ -18,6 +18,7 @@ pub(crate) mod js;
 pub mod kit;
 pub mod logging;
 pub mod media;
+pub mod os;
 pub mod overlay;
 pub mod registry;
 pub mod relay;

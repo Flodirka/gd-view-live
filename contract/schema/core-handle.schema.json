@@ -719,7 +719,31 @@
               }
             }
           },
-          "description": "Write a settings value by dotted key. Answer: null."
+          "description": "Write a settings value by dotted key. Relay and overlay ports are integers from 1024 through 65535. A saved port that differs from the active listener emits service_restart_required. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": { "const": "launch_at_login_get" }
+          },
+          "description": "Read the Windows per-user launch-at-login entry. True only when it starts this copy of the app. Answer: boolean."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": { "const": "launch_at_login_set" },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": { "enabled": { "type": "boolean" } }
+            }
+          },
+          "description": "Set or clear the Windows per-user launch-at-login entry. Answer: boolean."
         },
         {
           "type": "object",
@@ -876,6 +900,17 @@
             }
           },
           "description": "A settings value changed; `key` is the top-level key of the written path. A listener matches the key or any of its parents."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["event", "key", "port"],
+          "properties": {
+            "event": { "const": "service_restart_required" },
+            "key": { "enum": ["localWebSocket.port", "localMediaLibrary.port"] },
+            "port": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+          },
+          "description": "A saved loopback port takes effect on the next launch."
         },
         {
           "type": "object",
@@ -1187,6 +1222,7 @@
         "settings_io",
         "settings_format",
         "invalid_setting",
+        "launch_at_login_io",
         "input_not_a_channel",
         "adapter_missing",
         "source_missing",

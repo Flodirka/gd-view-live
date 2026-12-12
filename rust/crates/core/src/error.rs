@@ -18,6 +18,8 @@ string_enum! {
         SettingsFormat = "settings_format",
         /// A setting key was unknown or the value had the wrong type.
         InvalidSetting = "invalid_setting",
+        /// The Windows launch-at-login entry could not be read or changed.
+        LaunchAtLoginIo = "launch_at_login_io",
         /// The source field is not a channel this adapter accepts
         /// (`docs/PLATFORMS.md`, Adapter contract).
         InputNotAChannel = "input_not_a_channel",

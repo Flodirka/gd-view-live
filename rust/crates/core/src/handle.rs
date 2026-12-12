@@ -108,6 +108,11 @@ pub enum CoreEvent {
     SettingsChanged {
         key: String,
     },
+    /// A saved loopback port takes effect on the next launch.
+    ServiceRestartRequired {
+        key: String,
+        port: u16,
+    },
     SessionChanged {
         status: SessionStatus,
     },
@@ -334,6 +339,13 @@ pub enum CoreCommand {
         value: Value,
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
+    LaunchAtLoginGet {
+        reply: oneshot::Sender<Result<bool, CoreError>>,
+    },
+    LaunchAtLoginSet {
+        enabled: bool,
+        reply: oneshot::Sender<Result<bool, CoreError>>,
+    },
     /// Replace the whole settings file. Test control only: it is not part of
     /// the shipped surface, so the variant, this method and the runtime arm
     /// exist only behind `test-control`.
@@ -358,6 +370,8 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "accounts_list",
     "adapters_list",
     "hub_frame",
+    "launch_at_login_get",
+    "launch_at_login_set",
     "log_tail",
     "media_add",
     "media_list",
@@ -399,6 +413,7 @@ pub const EVENT_CATALOG: &[&str] = &[
     "overlay_status",
     "relay_error",
     "relay_status",
+    "service_restart_required",
     "session_changed",
     "settings_changed",
     "shutdown",
@@ -762,6 +777,16 @@ impl CoreHandle {
             .await
     }
 
+    pub async fn launch_at_login_get(&self) -> Result<bool, CoreError> {
+        self.request(|reply| CoreCommand::LaunchAtLoginGet { reply })
+            .await
+    }
+
+    pub async fn launch_at_login_set(&self, enabled: bool) -> Result<bool, CoreError> {
+        self.request(|reply| CoreCommand::LaunchAtLoginSet { enabled, reply })
+            .await
+    }
+
     /// Test control only. See [`CoreCommand::SettingsReset`].
     #[cfg(feature = "test-control")]
     pub async fn settings_reset(&self, snapshot: &Value) -> Result<(), CoreError> {
@@ -816,6 +841,8 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::MediaRemove { .. } => "media_remove",
         CoreCommand::SettingsGet { .. } => "settings_get",
         CoreCommand::SettingsSet { .. } => "settings_set",
+        CoreCommand::LaunchAtLoginGet { .. } => "launch_at_login_get",
+        CoreCommand::LaunchAtLoginSet { .. } => "launch_at_login_set",
         #[cfg(feature = "test-control")]
         CoreCommand::SettingsReset { .. } => "settings_reset",
         CoreCommand::LogTail { .. } => "log_tail",
@@ -831,6 +858,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::OverlayStatus { .. } => "overlay_status",
         CoreEvent::OverlayError { .. } => "overlay_error",
         CoreEvent::SettingsChanged { .. } => "settings_changed",
+        CoreEvent::ServiceRestartRequired { .. } => "service_restart_required",
         CoreEvent::SessionChanged { .. } => "session_changed",
         CoreEvent::SourceState { .. } => "source_state",
         CoreEvent::SourceConnection { .. } => "source_connection",
@@ -996,6 +1024,13 @@ mod tests {
                 value: Value::Bool(true),
                 reply: oneshot::channel().0,
             },
+            "launch_at_login_get" => CoreCommand::LaunchAtLoginGet {
+                reply: oneshot::channel().0,
+            },
+            "launch_at_login_set" => CoreCommand::LaunchAtLoginSet {
+                enabled: true,
+                reply: oneshot::channel().0,
+            },
             #[cfg(feature = "test-control")]
             "settings_reset" => CoreCommand::SettingsReset {
                 snapshot: Value::Null,
@@ -1040,6 +1075,10 @@ mod tests {
             },
             "settings_changed" => CoreEvent::SettingsChanged {
                 key: "probe".into(),
+            },
+            "service_restart_required" => CoreEvent::ServiceRestartRequired {
+                key: "localWebSocket.port".into(),
+                port: 3456,
             },
             "session_changed" => CoreEvent::SessionChanged {
                 status: SessionStatus::default(),
@@ -1203,6 +1242,54 @@ mod tests {
                 "{wire} is not valid: {}",
                 errors.join("; ")
             );
+        }
+    }
+
+    /// The launch-at-login and service-port fixtures speak the schema:
+    /// requests are commands, events are events, errors are error codes.
+    #[test]
+    fn os_fixtures_are_valid_under_the_schema() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contract/schema/core-handle.schema.json"
+        ))
+        .expect("core-handle.schema.json parses");
+        let validator_for = |name: &str| {
+            jsonschema::validator_for(&serde_json::json!({
+                "$schema": schema["$schema"],
+                "$defs": schema["$defs"],
+                "$ref": format!("#/$defs/{name}"),
+            }))
+            .expect("schema compiles")
+        };
+        let (command, event, code) = (
+            validator_for("command"),
+            validator_for("event"),
+            validator_for("error_code"),
+        );
+        let fixtures = [
+            include_str!("../../../../contract/fixtures-core-handle/os/launch_at_login.json"),
+            include_str!("../../../../contract/fixtures-core-handle/os/service_ports.json"),
+        ];
+        let mut events = Vec::new();
+        for fixture in fixtures {
+            let steps: Vec<Value> = serde_json::from_str(fixture).expect("fixture parses");
+            for step in &steps {
+                assert!(command.is_valid(&step["request"]), "{step}");
+                let name = step["request"]["command"].as_str().unwrap();
+                match (step.get("answer"), step.get("error")) {
+                    (Some(answer), None) if name == "settings_set" => assert!(answer.is_null()),
+                    (Some(answer), None) => assert!(answer.is_boolean(), "{step}"),
+                    (None, Some(error)) => assert!(code.is_valid(&error["code"]), "{step}"),
+                    _ => panic!("one answer or one error: {step}"),
+                }
+                for item in step["events"].as_array().into_iter().flatten() {
+                    assert!(event.is_valid(item), "{item}");
+                    events.push(item["event"].as_str().unwrap().to_string());
+                }
+            }
+        }
+        for name in ["service_restart_required", "relay_error", "overlay_error"] {
+            assert!(events.iter().any(|event| event == name), "{name}");
         }
     }
 

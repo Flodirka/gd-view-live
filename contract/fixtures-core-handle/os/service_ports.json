@@ -1,0 +1,48 @@
+[
+  {
+    "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": 1023 } },
+    "error": { "code": "invalid_setting" }
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": 65536 } },
+    "error": { "code": "invalid_setting" }
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": 3456.5 } },
+    "error": { "code": "invalid_setting" }
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": "3456" } },
+    "error": { "code": "invalid_setting" }
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localMediaLibrary", "value": { "port": -1 } } },
+    "error": { "code": "invalid_setting" }
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": 23456 } },
+    "error": { "code": "port_in_use", "data": { "port": 23456 } },
+    "events": [{ "event": "relay_error", "code": "port_in_use", "port": 23456 }]
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localMediaLibrary.port", "value": 23456 } },
+    "error": { "code": "port_in_use", "data": { "port": 23456 } },
+    "events": [{ "event": "overlay_error", "code": "port_in_use", "port": 23456 }]
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localWebSocket.port", "value": 23457 } },
+    "answer": null,
+    "events": [
+      { "event": "settings_changed", "key": "localWebSocket" },
+      { "event": "service_restart_required", "key": "localWebSocket.port", "port": 23457 }
+    ]
+  },
+  {
+    "request": { "command": "settings_set", "args": { "key": "localMediaLibrary.port", "value": 23458 } },
+    "answer": null,
+    "events": [
+      { "event": "settings_changed", "key": "localMediaLibrary" },
+      { "event": "service_restart_required", "key": "localMediaLibrary.port", "port": 23458 }
+    ]
+  }
+]

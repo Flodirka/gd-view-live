@@ -1,0 +1,11 @@
+[
+  { "request": { "command": "launch_at_login_get" }, "answer": false },
+  { "request": { "command": "launch_at_login_set", "args": { "enabled": true } }, "answer": true },
+  { "request": { "command": "launch_at_login_get" }, "answer": true },
+  { "request": { "command": "launch_at_login_set", "args": { "enabled": false } }, "answer": false },
+  { "request": { "command": "launch_at_login_set", "args": { "enabled": false } }, "answer": false },
+  {
+    "request": { "command": "launch_at_login_set", "args": { "enabled": true } },
+    "error": { "code": "launch_at_login_io", "data": { "reason": "command_too_long" } }
+  }
+]
