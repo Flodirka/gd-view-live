@@ -192,6 +192,38 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["command", "args"],
+          "properties": {
+            "command": { "const": "obs_configure" },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["config"],
+              "properties": {
+                "config": { "$ref": "#/$defs/obs_config" },
+                "password": { "type": ["string", "null"] }
+              }
+            }
+          },
+          "description": "Save OBS configuration and optional password in the encrypted vault. An absent, null, or empty password keeps the previous value. After authentication fails, enter a new password to resume connection attempts. Null config removes both settings and password. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": { "command": { "const": "obs_status" } },
+          "description": "Read the current OBS connection and notice. Answer: obs_status."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": { "command": { "const": "obs_dismiss_notice" } },
+          "description": "Dismiss the current automatic session notice. Answer: null."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["command"],
           "properties": {
             "command": { "const": "session_start" }
@@ -934,6 +966,15 @@
           "additionalProperties": false,
           "required": ["event", "status"],
           "properties": {
+            "event": { "const": "obs_changed" },
+            "status": { "$ref": "#/$defs/obs_status" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["event", "status"],
+          "properties": {
             "event": { "const": "session_changed" },
             "status": { "$ref": "#/$defs/session_status" }
           },
@@ -1252,6 +1293,11 @@
         "session_missing",
         "session_expired",
         "session_no_source",
+        "obs_unreachable",
+        "obs_auth_failed",
+        "obs_loopback_used",
+        "auto_start_no_source",
+        "auto_start_source_failed",
         "protocol_error",
         "http_status",
         "rate_limited",
@@ -1282,6 +1328,30 @@
     "source_id": {
       "type": "integer",
       "minimum": 0
+    },
+    "obs_config": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["host", "port", "auto_start", "auto_stop"],
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "default": "127.0.0.1" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 4455 },
+        "auto_start": { "type": "boolean" },
+        "auto_stop": { "type": "boolean" }
+      }
+    },
+    "obs_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["config", "state", "reason", "connected_host", "output_active", "notice"],
+      "properties": {
+        "config": { "$ref": "#/$defs/obs_config" },
+        "state": { "enum": ["off", "waiting", "armed"] },
+        "reason": { "enum": [null, "obs_unreachable", "obs_auth_failed", "obs_loopback_used", "credential_io"] },
+        "connected_host": { "type": ["string", "null"] },
+        "output_active": { "type": "boolean", "description": "Last confirmed output state. While waiting, OBS cannot confirm that this value is current." },
+        "notice": { "enum": [null, "auto_start_no_source", "auto_start_source_failed"] }
+      }
     },
     "session_status": {
       "type": "object",

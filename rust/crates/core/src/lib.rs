@@ -18,6 +18,8 @@ pub(crate) mod js;
 pub mod kit;
 pub mod logging;
 pub mod media;
+mod obs;
+pub use obs::{ObsConfig, ObsState, ObsStatus};
 pub mod os;
 pub mod overlay;
 pub mod registry;

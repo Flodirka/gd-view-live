@@ -1,0 +1,15 @@
+{
+  "commands": [
+    { "command": "obs_status" },
+    { "command": "obs_configure", "args": { "config": { "host": "127.0.0.1", "port": 4455, "auto_start": true, "auto_stop": true }, "password": "fixture-password" } },
+    { "command": "obs_dismiss_notice" },
+    { "command": "obs_configure", "args": { "config": null } }
+  ],
+  "off": { "event": "obs_changed", "status": { "config": null, "state": "off", "reason": null, "connected_host": null, "output_active": false, "notice": null } },
+  "hello": { "op": 0, "d": { "obsWebSocketVersion": "5.0.0", "rpcVersion": 1, "authentication": { "salt": "fixture-salt", "challenge": "fixture-challenge" } } },
+  "authentication": "c2JC/0iz1OnAFlxoRN7VPCl01BBUOZN+YaBU0/FEYwM=",
+  "identified": { "op": 2, "d": { "negotiatedRpcVersion": 1 } },
+  "started": { "op": 5, "d": { "eventType": "StreamStateChanged", "eventIntent": 64, "eventData": { "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED" } } },
+  "reconnecting": { "op": 5, "d": { "eventType": "StreamStateChanged", "eventIntent": 64, "eventData": { "outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_RECONNECTING" } } },
+  "stopped": { "op": 5, "d": { "eventType": "StreamStateChanged", "eventIntent": 64, "eventData": { "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED" } } }
+}

@@ -579,7 +579,18 @@ async fn run(
         let _ = ctrl_handle.shutdown().await;
     });
 
-    while let Some(command) = commands.recv().await {
+    let mut obs = crate::obs::Service::open(&profile, events.clone());
+    loop {
+        let command = tokio::select! {
+            command = commands.recv() => match command {
+                Some(command) => command,
+                None => break,
+            },
+            signal = obs.next() => {
+                obs.update(signal, hub.as_ref()).await;
+                continue;
+            }
+        };
         match command {
             CoreCommand::RelayStatus { reply } => {
                 let status = match &relay {
@@ -631,6 +642,16 @@ async fn run(
                     Some(hub) => reply.send(hub.frame(frame).await),
                     None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
                 };
+            }
+            CoreCommand::ObsStatus { reply } => {
+                let _ = reply.send(Ok(obs.status.clone()));
+            }
+            CoreCommand::ObsConfigure { settings, reply } => {
+                let _ = reply.send(obs.configure(settings).await);
+            }
+            CoreCommand::ObsDismissNotice { reply } => {
+                obs.dismiss();
+                let _ = reply.send(Ok(()));
             }
             CoreCommand::SessionStart { reply } => {
                 let _ = match &hub {
@@ -963,6 +984,7 @@ async fn run(
                 }
             }
             CoreCommand::Shutdown { reply } => {
+                obs.stop_listening().await;
                 let _ = reply.send(Ok(()));
                 if let Some(server) = relay.take() {
                     server.stop();
@@ -982,6 +1004,9 @@ async fn run(
     }
     let _ = events.send(CoreEvent::Shutdown);
 }
+
+#[cfg(test)]
+mod obs_tests;
 
 #[cfg(test)]
 mod session_tests;
