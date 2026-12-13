@@ -240,8 +240,12 @@
 		line.style.backgroundClip = 'padding-box';
 	}
 
+	function accepts(visual, payload) {
+		return !!(payload && (payload.chatmessage || payload.chatname) && passes(visual, payload));
+	}
+
 	function row(visual, payload, seed) {
-		if (!payload || (!payload.chatmessage && !payload.chatname) || !passes(visual, payload)) return null;
+		if (!accepts(visual, payload)) return null;
 		var chat = visual.chat, images = visual.images, platform = platformOf(payload.type);
 		var colors = visual.messageStyles[messageKind(payload)];
 		var line = document.createElement('div');
@@ -322,7 +326,7 @@
 		return layer;
 	}
 
-	root.GDVRender = { css: css, row: row, background: background, layout: function (id, value) {
+	root.GDVRender = { css: css, accepts: accepts, row: row, background: background, layout: function (id, value) {
 		if (value) layouts[id] = value;
 		return layouts[id];
 	} };

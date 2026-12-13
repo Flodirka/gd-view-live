@@ -11,34 +11,37 @@
 		function limit() { return Math.max(1, visual.chat.limit); }
 		function place(item) {
 			item.node = draw.row(visual, item.payload, item.seed);
-			if (!item.node) return;
+			if (!item.node) return false;
 			list.appendChild(item.node);
 			var showtime = visual.chat.showtime;
 			if (showtime > 0) item.timer = setTimeout(function () { remove(item); }, showtime);
+			return true;
 		}
 		function remove(item, now) {
 			var i = items.indexOf(item);
 			if (i !== -1) items.splice(i, 1);
 			clearTimeout(item.timer);
-			if (!item.node) return;
 			var node = item.node;
 			if (now) { if (node.parentNode) node.parentNode.removeChild(node); return; }
 			node.classList.add('gdv-out');
 			setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 400);
 		}
-		function shown() { return items.filter(function (x) { return x.node; }); }
 		// Remove oldest: rows that do not fit leave at once. Scroll: the canvas scrolls to the newest row.
 		function follow(smooth) {
-			var rows = shown();
 			if (visual.chat.overflow === 'Remove oldest') {
-				while (rows.length > 1 && container.scrollHeight > container.clientHeight + 1) remove(rows.shift(), true);
+				while (items.length > 1 && container.scrollHeight > container.clientHeight + 1) remove(items[0], true);
 			}
 			var top = container.scrollHeight - container.clientHeight;
 			if (top <= 0) return;
 			if (smooth && container.scrollTo) container.scrollTo({ top: top, behavior: 'smooth' });
 			else container.scrollTop = top;
 		}
-		function trim() { var rows = shown(); while (rows.length > limit()) remove(rows.shift()); }
+		function trim() { while (items.length > limit()) remove(items[0]); }
+		function clear() {
+			items.forEach(function (item) { clearTimeout(item.timer); });
+			items = [];
+			list.innerHTML = '';
+		}
 		function setVisual(next) {
 			visual = root.GDVOverlaySchema.normalize(next);
 			style.textContent = draw.css(visual);
@@ -47,22 +50,27 @@
 			var bg = draw.background(visual);
 			if (bg) container.appendChild(bg);
 			container.appendChild(list);
-			items.forEach(function (item) { clearTimeout(item.timer); place(item); });
+			items = items.filter(function (item) { clearTimeout(item.timer); return place(item); });
 			trim();
 			follow(false);
 		}
 		setVisual(initial);
 		return {
+			accepts: function (payload) { return draw.accepts(visual, payload); },
 			add: function (payload) {
 				var item = { payload: payload, seed: Math.random() };
+				if (!place(item)) return;
 				items.push(item);
-				place(item);
 				trim();
 				follow(true);
 				// Images load after the row is placed and change its height.
-				if (item.node) [].forEach.call(item.node.querySelectorAll('img'), function (img) { if (!img.complete) img.addEventListener('load', function () { follow(true); }); });
+				var node = item.node;
+				[].forEach.call(node.querySelectorAll('img'), function (img) {
+					if (!img.complete) img.addEventListener('load', function () { if (node.parentNode === list) follow(true); });
+				});
 			},
-			setVisual: setVisual
+			setVisual: setVisual,
+			clear: clear
 		};
 	}
 

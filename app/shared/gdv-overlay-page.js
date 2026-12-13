@@ -19,11 +19,35 @@
 		return visual;
 	}
 
+	function isObject(value) {
+		return value !== null && typeof value === 'object' && !Array.isArray(value);
+	}
+
+	function validSettings(settings) {
+		if (!isObject(settings)) return false;
+		var fields = root.GDVOverlaySchema.fields;
+		if (Object.keys(fields).some(function (group) {
+			return group !== 'root' && group in settings && !isObject(settings[group]);
+		})) return false;
+		var chat = settings.chat || {};
+		if ('source' in chat && typeof chat.source !== 'string') return false;
+		if ('content' in chat && ['All', 'Chat only', 'Alerts only'].indexOf(chat.content) === -1) return false;
+		var filters = settings.filters || {};
+		return Object.keys(fields.filters).every(function (key) {
+			if (!(key in filters)) return true;
+			var value = filters[key], type = fields.filters[key][0];
+			if (type === 'list') return Array.isArray(value) && value.every(function (entry) { return typeof entry === 'string'; });
+			if (type === 'number') return Number.isFinite(value) && value >= fields.filters[key][2];
+			return typeof value === type;
+		});
+	}
+
 	function start(container, legacy) {
 		var params = new URLSearchParams(root.location.search);
 		var room = params.get('session') || (legacy ? params.get('s') || params.get('id') : '') || '';
 		var widget = params.get('widget') || '';
-		var settingsUrl = !legacy && /^[A-Za-z0-9_-]{1,64}$/.test(widget) ? 'settings/' + widget : '';
+		var scoped = !legacy && params.has('widget');
+		var settingsUrl = scoped && /^[A-Za-z0-9_-]{1,64}$/.test(widget) ? 'settings/' + widget : '';
 		var visual = {};
 		if (legacy && params.has('gdvvisual')) {
 			try { visual = legacyVisual(JSON.parse(decodeURIComponent(atob(params.get('gdvvisual'))))); } catch (error) {}
@@ -32,16 +56,34 @@
 		if (!layout) return;
 		var overlay = layout.create(container, visual);
 		var pending = 0;
+		var ready = !scoped;
+		var hasSettings = false;
+		var pendingMessages = settingsUrl ? [] : null;
+		var pendingLimit = root.GDVOverlaySchema.fields.chat.limit[3];
+
+		function suspend(version) {
+			if (version !== pending) return;
+			pendingMessages = null;
+			hasSettings = false;
+			overlay.clear();
+		}
 
 		function refresh() {
 			if (!settingsUrl) return;
 			var version = ++pending;
+			if (ready) pendingMessages = [];
+			ready = false;
 			fetch(settingsUrl).then(function (response) {
-				if (response.status === 404) return {};
 				return response.ok ? response.json() : null;
 			}).then(function (settings) {
-				if (version === pending && settings) overlay.setVisual(settings);
-			}).catch(function () {});
+				if (version !== pending) return;
+				if (!validSettings(settings)) { suspend(version); return; }
+				overlay.setVisual(settings);
+				if (pendingMessages) pendingMessages.forEach(function (message) { overlay.add(message); });
+				pendingMessages = null;
+				hasSettings = true;
+				ready = true;
+			}).catch(function () { suspend(version); });
 		}
 
 		function receive(data) {
@@ -51,7 +93,12 @@
 				return;
 			}
 			if (data.overlayNinja && typeof data.overlayNinja === 'object') data = data.overlayNinja;
-			overlay.add(data);
+			if (ready) overlay.add(data);
+			// During refresh, keep only messages that pass the last known filters.
+			else if (pendingMessages && (hasSettings ? overlay.accepts(data) : data.chatmessage || data.chatname)) {
+				pendingMessages.push(data);
+				if (pendingMessages.length > pendingLimit) pendingMessages.shift();
+			}
 		}
 
 		if (root.parent !== root) {
