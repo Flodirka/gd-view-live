@@ -3,8 +3,9 @@
 import { Tokens, Theme } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
+import { SettingsPage, SettingsStrings, PlatformAppView } from "settings.slint";
 
-export { Theme, IconName }
+export { Theme, IconName, SettingsStrings, PlatformAppView }
 
 export enum Place { stream, setup, overlays, automation, settings }
 
@@ -32,6 +33,19 @@ export global Strings {
 export component AppWindow inherits Window {
     in-out property <Place> place;
     in property <PlaceView> view;
+    in-out property <Place> workspace-place: Place.stream;
+    in property <[PlatformAppView]> platform-apps;
+    in property <bool> platform-apps-busy;
+    in property <bool> platform-apps-loaded;
+    in-out property <string> platform-app-notice;
+    in property <bool> platform-app-error;
+    in-out property <string> platform-app-editor;
+    property <bool> platform-dialog-open: root.platform-app-editor != "";
+    pure callback matches-settings-topic(string) -> bool;
+    callback platform-apps-reload();
+    callback platform-app-save(string, string, string);
+    callback platform-app-remove(string);
+
     in property <bool> session-ready;
     in property <bool> session-running;
     callback place-selected(Place);
@@ -85,24 +99,28 @@ export component AppWindow inherits Window {
                         text: Strings.tab-stream;
                         icon: IconName.radio;
                         selected: root.place == Place.stream;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.stream); }
                     }
                     Tab {
                         text: Strings.tab-setup;
                         icon: IconName.plug;
                         selected: root.place == Place.setup;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.setup); }
                     }
                     Tab {
                         text: Strings.tab-overlays;
                         icon: IconName.monitor;
                         selected: root.place == Place.overlays;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.overlays); }
                     }
                     Tab {
                         text: Strings.tab-automation;
                         icon: IconName.bot;
                         selected: root.place == Place.automation;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.automation); }
                     }
                 }
@@ -129,7 +147,7 @@ export component AppWindow inherits Window {
                                     text: root.session-running ? Strings.stop-session : Strings.start-session;
                                     icon: root.session-running ? IconName.square : IconName.play;
                                     kind: root.session-running ? ButtonKind.normal : ButtonKind.primary;
-                                    enabled: root.session-ready;
+                                    enabled: root.session-ready && !root.platform-dialog-open;
                                     tooltip: root.session-ready ? "" : Strings.add-a-platform-first;
                                     radius-right: 0;
                                     clicked => { root.session-clicked(); }
@@ -144,6 +162,7 @@ export component AppWindow inherits Window {
                                         icon: IconName.ellipsis;
                                         icon-only: true;
                                         outlined: false;
+                                        enabled: !root.platform-dialog-open;
                                         radius-left: 0;
                                         text: Strings.session-options;
                                         clicked => { root.session-options-clicked(); }
@@ -163,6 +182,8 @@ export component AppWindow inherits Window {
                             width: Tokens.control-height;
                             icon: IconName.settings;
                             kind: ButtonKind.ghost;
+                            focusable: true;
+                            enabled: !root.platform-dialog-open;
                             icon-only: true;
                             pressed-state: root.place == Place.settings;
                             text: Strings.settings;
@@ -201,7 +222,24 @@ export component AppWindow inherits Window {
             }
         }
 
-        Rectangle {
+        if root.place == Place.settings: SettingsPage {
+            vertical-stretch: 1;
+            page-title: root.view.title;
+            page-help: root.view.text;
+            apps: root.platform-apps;
+            busy: root.platform-apps-busy;
+            loaded: root.platform-apps-loaded;
+            notice <=> root.platform-app-notice;
+            action-error: root.platform-app-error;
+            editor <=> root.platform-app-editor;
+            matches-topic(query) => { return root.matches-settings-topic(query); }
+            back => { root.place-selected(root.workspace-place); }
+            reload => { root.platform-apps-reload(); }
+            save(adapter, id, value) => { root.platform-app-save(adapter, id, value); }
+            remove(adapter) => { root.platform-app-remove(adapter); }
+        }
+
+        if root.place != Place.settings: Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Tokens.space-5;

@@ -38,11 +38,13 @@ impl Locale {
     }
 
     pub fn t(&self, key: &str) -> String {
+        self.lookup(key).unwrap_or(key).to_string()
+    }
+
+    pub(crate) fn lookup(&self, key: &str) -> Option<&str> {
         [&self.chosen, &self.english]
             .iter()
             .find_map(|catalog| catalog.get(key).and_then(Value::as_str))
-            .unwrap_or(key)
-            .to_string()
     }
 }
 

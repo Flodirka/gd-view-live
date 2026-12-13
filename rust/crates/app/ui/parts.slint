@@ -37,6 +37,9 @@ export component Button {
     in property <bool> enabled: true;
     in property <bool> pressed-state;
     in property <bool> icon-only;
+    in property <bool> show-icon: true;
+    in property <bool> focusable;
+    forward-focus: control-focus;
     in property <length> radius-left: Tokens.radius-md;
     in property <length> radius-right: Tokens.radius-md;
     // False when the button stands in a group that draws the border for it.
@@ -58,7 +61,7 @@ export component Button {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     height: Tokens.control-height;
     min-width: root.icon-only ? Tokens.control-height : 0;
     opacity: root.enabled ? 1 : 0.42;
@@ -68,8 +71,10 @@ export component Button {
         border-bottom-left-radius: root.radius-left;
         border-top-right-radius: root.radius-right;
         border-bottom-right-radius: root.radius-right;
-        border-width: Tokens.line-hairline;
-        border-color: root.kind == ButtonKind.normal && root.outlined ? Tokens.line-control : root.clear;
+        border-width: control-focus.has-focus ? Tokens.line-indicator : Tokens.line-hairline;
+        border-color: control-focus.has-focus
+            ? (root.kind == ButtonKind.primary ? Tokens.text-on-accent : Tokens.focus-ring)
+            : root.kind == ButtonKind.normal && root.outlined ? Tokens.line-control : root.clear;
         background: root.kind == ButtonKind.primary
             ? (root.hover ? Tokens.accent.mix(Tokens.surface-base, 0.9) : Tokens.accent)
             : root.pressed-state ? Tokens.surface-hover
@@ -85,7 +90,7 @@ export component Button {
         padding-right: root.icon-only ? 0 : Tokens.space-3;
         spacing: Tokens.button-gap;
         alignment: center;
-        Icon {
+        if root.show-icon: Icon {
             name: root.icon;
             color: root.ink;
             y: (parent.height - self.height) / 2;
@@ -99,10 +104,22 @@ export component Button {
         }
     }
 
+    control-focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     // Enabled also on a disabled button, so the pointer still shows the tooltip.
     touch := TouchArea {
         clicked => {
             if root.enabled {
+                if root.focusable { control-focus.focus(); }
                 root.clicked();
             }
         }
@@ -161,13 +178,15 @@ export component Tab {
     in property <string> text;
     in property <IconName> icon;
     in property <bool> selected;
+    in property <bool> enabled: true;
     callback clicked;
 
     horizontal-stretch: 0;
     accessible-role: tab;
     accessible-label: root.text;
     accessible-item-selected: root.selected;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
 
     HorizontalLayout {
         padding-left: Tokens.space-1;
@@ -197,7 +216,7 @@ export component Tab {
     }
 
     TouchArea {
-        clicked => { root.clicked(); }
+        clicked => { if root.enabled { root.clicked(); } }
     }
 }
 

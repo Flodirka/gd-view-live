@@ -6,6 +6,7 @@
 mod instance;
 
 use gdv_app::locale::Locale;
+use gdv_app::platform_apps::SettingsScreen;
 use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
 use gdv_app::theme;
 use gdv_app::{AppWindow, Place, PlaceView, Strings, Theme};
@@ -92,9 +93,12 @@ fn main() {
         });
     });
     for place in PLACES {
-        shell
-            .register(place, Box::new(TestScreen::for_place(place)))
-            .expect("one screen per place");
+        let screen: Box<dyn gdv_app::shell::Screen> = if place == Place::Settings {
+            Box::new(SettingsScreen(window.as_weak()))
+        } else {
+            Box::new(TestScreen::for_place(place))
+        };
+        shell.register(place, screen).expect("one screen per place");
     }
     let place = saved
         .get("place")
@@ -207,9 +211,16 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
 }
 
 fn show_place(window: &AppWindow, shell: &Shell, place: Place) {
+    if place != Place::Settings {
+        window.set_platform_app_editor("".into());
+        window.set_workspace_place(place);
+    }
     window.set_place(place);
     if let Some(view) = shell.view(place) {
         window.set_view(place_view(&view));
+    }
+    if place == Place::Settings {
+        window.invoke_platform_apps_reload();
     }
 }
 
