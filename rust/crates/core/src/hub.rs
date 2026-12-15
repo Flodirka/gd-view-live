@@ -944,11 +944,18 @@ impl HubRuntime {
     ) {
         // A send to a source the hub neither lists nor measured takes no diagnostic source slot.
         #[cfg(feature = "diagnostics")]
-        let listed = self.runner.info(SourceId(id)).is_some()
-            || self.measurements.as_ref().is_some_and(|m| m.contains(id));
+        let send_mode = self.runner.info(SourceId(id)).map(|info| info.mode);
+        #[cfg(feature = "diagnostics")]
+        let listed =
+            send_mode.is_some() || self.measurements.as_ref().is_some_and(|m| m.contains(id));
         #[cfg(feature = "diagnostics")]
         if let (true, Some(measurements)) = (listed, &self.measurements) {
-            measurements.update(id, |row| row.attempted_sends += 1);
+            measurements.update(id, |row| {
+                row.attempted_sends += 1;
+                if let Some(mode) = send_mode {
+                    row.observe_send_mode(mode);
+                }
+            });
         }
         let refuse = |events: &broadcast::Sender<HubEvent>,
                       reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,

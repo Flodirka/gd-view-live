@@ -134,6 +134,15 @@ struct Source {
 }
 
 impl Source {
+    fn attribute_send_mode(&mut self, first: SourceMode, mixed: bool) {
+        if mixed || self.mode.is_some_and(|mode| mode != first) {
+            self.mode_attribution = ModeAttribution::Mixed;
+        } else if self.mode_attribution == ModeAttribution::Unknown {
+            self.mode_attribution = ModeAttribution::SingleObservedMode;
+        }
+        self.mode.get_or_insert(first);
+    }
+
     fn error(&mut self, code: crate::CoreErrorCode) {
         self.last_error = Some(code);
         let name = code.as_str();
@@ -281,7 +290,22 @@ pub(crate) struct HubSourceCounts {
     pub(crate) accepted_parts: u64,
     pub(crate) failed_parts: u64,
     #[serde(skip)]
+    first_send_mode: Option<SourceMode>,
+    #[serde(skip)]
+    mixed_send_modes: bool,
+    #[serde(skip)]
     pub(crate) departed: bool,
+}
+
+impl HubSourceCounts {
+    pub(crate) fn observe_send_mode(&mut self, mode: SourceMode) {
+        let first = self.first_send_mode.get_or_insert(mode);
+        self.mixed_send_modes |= *first != mode;
+    }
+
+    fn send_mode(&self) -> Option<(SourceMode, bool)> {
+        Some((self.first_send_mode?, self.mixed_send_modes))
+    }
 }
 
 fn enabled() -> bool {
@@ -335,6 +359,12 @@ impl HubMeasurements {
     pub(crate) fn contains(&self, id: u64) -> bool {
         let counts = self.0.lock().unwrap();
         counts.sources.iter().any(|(source, _)| *source == id)
+    }
+
+    fn send_mode(&self, id: u64) -> Option<(SourceMode, bool)> {
+        let counts = self.0.lock().unwrap();
+        let (_, row) = counts.sources.iter().find(|(source, _)| *source == id)?;
+        row.send_mode()
     }
 
     /// A refused send to a source the hub does not list. It takes no source slot.
@@ -395,7 +425,7 @@ impl Counts {
         }
     }
 
-    fn hub(&mut self, event: HubEvent) {
+    fn hub(&mut self, event: HubEvent, measurements: &HubMeasurements) {
         match event {
             HubEvent::Published { message } => {
                 if let Some(row) = message.source_tid.and_then(|id| self.source(id)) {
@@ -408,12 +438,15 @@ impl Counts {
                 }
             }
             HubEvent::SendRefused { source_id, code } => {
-                match self.sources.iter_mut().find(|row| row.id == source_id) {
-                    Some(row) => {
-                        row.rejected_sends += 1;
-                        row.error(code);
+                let observed_mode = measurements.send_mode(source_id);
+                if observed_mode.is_none() && !self.sources.iter().any(|row| row.id == source_id) {
+                    self.unknown_source_refusals += 1;
+                } else if let Some(row) = self.source(source_id) {
+                    if let Some((first, mixed)) = observed_mode {
+                        row.attribute_send_mode(first, mixed);
                     }
-                    None => self.unknown_source_refusals += 1,
+                    row.rejected_sends += 1;
+                    row.error(code);
                 }
             }
         }
@@ -432,6 +465,26 @@ impl Counts {
 
     fn hub_lagged(&mut self, n: u64) {
         self.missed_hub_events += n;
+    }
+
+    fn merge_hub_sources(&mut self, sources: Vec<(u64, HubSourceCounts)>) -> u64 {
+        let mut omitted = 0;
+        for (id, measurement) in sources {
+            if self.sources.len() == 64 && !self.sources.iter().any(|row| row.id == id) {
+                omitted += 1;
+                continue;
+            }
+            let row = self.source(id).expect("existing or available source row");
+            if let Some((first, mixed)) = measurement.send_mode() {
+                row.attribute_send_mode(first, mixed);
+            }
+            if measurement.departed {
+                row.reset_state();
+                row.state = Some(ConnectionState::Stopped);
+            }
+            row.hub = measurement;
+        }
+        omitted
     }
 }
 
@@ -521,7 +574,7 @@ pub(super) fn start(
 fn drain<T: Clone>(
     rx: &mut broadcast::Receiver<T>,
     counts: &mut Counts,
-    apply: fn(&mut Counts, T),
+    mut apply: impl FnMut(&mut Counts, T),
     lagged: fn(&mut Counts, u64),
 ) {
     let mut remaining = rx.len();
@@ -603,7 +656,7 @@ async fn record_with_measurements(
                     None => std::future::pending().await,
                 }
             } => match event {
-                Ok(event) => { counts.hub(event); Ok(true) }
+                Ok(event) => { counts.hub(event, &measurements); Ok(true) }
                 Err(RecvError::Lagged(n)) => { counts.hub_lagged(n); Ok(true) }
                 Err(RecvError::Closed) => Err(RecvError::Closed),
             },
@@ -613,7 +666,7 @@ async fn record_with_measurements(
             Ok(true) => continue,
             Ok(false) => {
                 ticks += 1;
-                if (ticks - 1) % stride != 0 {
+                if !(ticks - 1).is_multiple_of(stride) {
                     continue;
                 }
                 false
@@ -621,25 +674,18 @@ async fn record_with_measurements(
             Err(_) => {
                 drain(&mut core, &mut counts, Counts::core, Counts::core_lagged);
                 if let Some(hub) = &mut hub {
-                    drain(hub, &mut counts, Counts::hub, Counts::hub_lagged);
+                    drain(
+                        hub,
+                        &mut counts,
+                        |counts, event| counts.hub(event, &measurements),
+                        Counts::hub_lagged,
+                    );
                 }
                 true
             }
         };
         let hub = measurements.snapshot();
-        let mut hub_rows_omitted = 0;
-        for (id, measurement) in hub.sources {
-            if counts.sources.len() < 64 || counts.sources.iter().any(|row| row.id == id) {
-                let row = counts.source(id).expect("existing or available source row");
-                if measurement.departed {
-                    row.reset_state();
-                    row.state = Some(ConnectionState::Stopped);
-                }
-                row.hub = measurement;
-            } else {
-                hub_rows_omitted += 1;
-            }
-        }
+        let hub_rows_omitted = counts.merge_hub_sources(hub.sources);
         #[cfg(windows)]
         let current_process = windows::current_process();
         #[cfg(not(windows))]

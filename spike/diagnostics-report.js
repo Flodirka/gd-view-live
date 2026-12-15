@@ -95,13 +95,59 @@ function report(samples) {
     return lines.join('\n');
 }
 
+const relayFaults = ['lost', 'duplicates', 'reordered', 'wrong_fields', 'unexpected'];
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+
+function validRelay(relay) {
+    return relay && [relay.expected, relay.received, ...relayFaults.map(key => relay[key])].every(isCount) &&
+        typeof relay.end_seen === 'boolean' &&
+        (relay.first_mismatch === null || (isCount(relay.first_mismatch?.expected_id) &&
+            isCount(relay.first_mismatch?.received_id)));
+}
+
+function cleanRelay(relay, expectedCount) {
+    return relay.expected === expectedCount && relay.received === expectedCount && relay.end_seen &&
+        relay.first_mismatch === null && relayFaults.every(key => relay[key] === 0);
+}
+
+function validLatency(latency) {
+    if (!isCount(latency?.count)) return false;
+    const percentiles = [latency.p50, latency.p95, latency.p99];
+    if (latency.count === 0) return percentiles.every(value => value === null);
+    return percentiles.every(isCount) && latency.p50 <= latency.p95 && latency.p95 <= latency.p99;
+}
+
+function relayDetails(relay, latency) {
+    const lines = [
+        'Relay   received ' + relay.received + ' of ' + relay.expected + ', lost ' + relay.lost +
+            ', duplicates ' + relay.duplicates + ', reordered ' + relay.reordered +
+            ', wrong fields ' + relay.wrong_fields + ', unexpected ' + relay.unexpected +
+            ', end marker ' + (relay.end_seen ? 'received' : 'missing'),
+        'Capture to relay receipt (us)   ' + latency.count + ' samples, p50 ' +
+            (latency.p50 ?? 'unavailable') + ', p95 ' + (latency.p95 ?? 'unavailable') + ', p99 ' +
+            (latency.p99 ?? 'unavailable')
+    ];
+    if (relay.first_mismatch) {
+        lines.push('First mismatch   expected ID ' + relay.first_mismatch.expected_id +
+            ', received ID ' + relay.first_mismatch.received_id);
+    }
+    return lines;
+}
+
 function sustainedDelivery(rows, expected) {
     const [run, process] = rows;
     const latency = run.relay_latency_us;
-    if (rows.length !== 2 || typeof run.diagnostics_enabled !== 'boolean' ||
+    const relay = run.relay_delivery;
+    if (rows.length !== 2 || typeof run.build !== 'string' || !run.build ||
+        typeof run.diagnostics_enabled !== 'boolean' ||
+        !Number.isFinite(run.elapsed_ms) || run.elapsed_ms <= 0 ||
+        !Number.isFinite(run.messages_per_second) || run.messages_per_second <= 0 ||
         !Array.isArray(process?.process_samples) ||
-        !Number.isSafeInteger(run.recorder_samples) || !Number.isSafeInteger(latency.count) ||
-        latency.count < 1 || ![latency.p50, latency.p95, latency.p99].every(value => Number.isFinite(value) && value >= 0)) {
+        process.process_samples.some(sample => !isCount(sample?.elapsed_ms) ||
+            !(sample.current_process === null ||
+                sample.current_process?.private_bytes === null ||
+                isCount(sample.current_process?.private_bytes))) ||
+        !isCount(run.recorder_samples) || !validLatency(latency) || !validRelay(relay)) {
         throw new Error('Invalid sustained relay samples');
     }
 
@@ -114,8 +160,7 @@ function sustainedDelivery(rows, expected) {
         'Diagnostics ' + (recording ? 'enabled' : 'disabled'),
         'Workload   2 sources, ' + expected + ' messages expected per source, ' +
             run.elapsed_ms + ' ms, ' + run.messages_per_second + ' messages/s',
-        'Capture to relay receipt (us)   ' + latency.count + ' samples, p50 ' +
-            latency.p50 + ', p95 ' + latency.p95 + ', p99 ' + latency.p99,
+        ...relayDetails(relay, latency),
         'Expected relay samples   ' + expectedCount,
         'Recorder process samples   ' + processCount + ', declared ' + run.recorder_samples +
             (processCountOk ? '' : ', expected matching counts ' + (recording ? 'above zero' : 'of zero'))
@@ -139,7 +184,7 @@ function sustainedDelivery(rows, expected) {
         lines.push(...sourceDetails(source));
     }
     return {
-        ok: latency.count === expectedCount && processCountOk,
+        ok: cleanRelay(relay, expectedCount) && latency.count === expectedCount && processCountOk,
         summary: lines.join('\n')
     };
 }
@@ -147,6 +192,14 @@ function sustainedDelivery(rows, expected) {
 // Read the numbered two-source fixture's raw rows or sustained summary.
 function delivery(rows, expected) {
     if (!Number.isSafeInteger(expected) || expected < 1) throw new Error('Expected messages per source required');
+    if (rows[0]?.status === 'delivery_failed') {
+        const {relay_delivery: relay, relay_latency_us: latency} = rows[0];
+        if (rows.length !== 1 || !validRelay(relay) || !validLatency(latency) ||
+            relay.expected !== 2 * expected || cleanRelay(relay, 2 * expected)) {
+            throw new Error('Invalid failed relay samples');
+        }
+        return {ok: false, summary: relayDetails(relay, latency).join('\n')};
+    }
     if (rows[0]?.relay_latency_us && typeof rows[0].relay_latency_us === 'object') {
         return sustainedDelivery(rows, expected);
     }

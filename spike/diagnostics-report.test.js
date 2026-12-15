@@ -50,13 +50,18 @@ test('relay command reads mixed fixture output and signals a delivery mismatch',
 function runSustainedRelay(expected, summary, processSamples) {
     const script = path.join(__dirname, 'diagnostics-report.js');
     return spawnSync(process.execPath, [script, '--relay', String(expected)], {
-        input: ['running 1 test', JSON.stringify(summary),
+        input: ['running 1 test', JSON.stringify({ relay_delivery: cleanRelay, ...summary }),
             JSON.stringify({ process_samples: processSamples }),
             'test diagnostics::regression::two_source_capture_sustained ... ok',
             'test result: ok'].join('\r\n'),
         encoding: 'utf8'
     });
 }
+
+const cleanRelay = {
+    expected: 30000, received: 30000, lost: 0, duplicates: 0, reordered: 0,
+    wrong_fields: 0, unexpected: 0, end_seen: true, first_mismatch: null
+};
 
 test('relay command summarizes the sustained fixture and checks its sample count', () => {
     const summary = {
@@ -75,10 +80,49 @@ test('relay command summarizes the sustained fixture and checks its sample count
     assert.equal(clean.status, 0, clean.stderr);
     assert.match(clean.stdout, /30000[^\n]*samples|samples[^\n]*30000/i);
     assert.match(clean.stdout, /p50 18, p95 45, p99 80/);
-    assert.doesNotMatch(clean.stdout, /\b(?:lost|duplicates|reordered)\s+\d+/i);
+    assert.match(clean.stdout, /lost 0, duplicates 0, reordered 0/);
     assert.equal(mismatch.status, 1, mismatch.stderr);
     assert.match(mismatch.stdout + mismatch.stderr, /30002/);
-    assert.doesNotMatch(mismatch.stdout + mismatch.stderr, /\b(?:lost|duplicates|reordered)\s+\d+/i);
+});
+
+test('sustained relay rejects malformed evidence and recorded delivery faults', () => {
+    const summary = {
+        build: '0.3.0', diagnostics_enabled: true, elapsed_ms: 600000, messages_per_second: 50,
+        relay_latency_us: { count: 30000, p50: 18, p95: 45, p99: 80 }, recorder_samples: 1
+    };
+    const samples = [{ elapsed_ms: 0, current_process: { private_bytes: 10485760 } }];
+    const fault = runSustainedRelay(15000, {
+        ...summary, relay_delivery: { ...cleanRelay, lost: 1, duplicates: 1, reordered: 1 }
+    }, samples);
+    assert.equal(fault.status, 1, fault.stdout);
+    assert.match(fault.stdout, /lost 1, duplicates 1, reordered 1/);
+    for (const result of [
+        runSustainedRelay(15000, { ...summary, relay_delivery: undefined }, samples),
+        runSustainedRelay(15000, { ...summary, relay_latency_us: { ...summary.relay_latency_us, p50: 81 } }, samples),
+        runSustainedRelay(15000, summary, [{}])
+    ]) {
+        assert.equal(result.status, 1, result.stdout);
+        assert.match(result.stderr, /Invalid sustained relay samples/);
+    }
+});
+
+test('relay command reports the failed fixture distribution and exits unsuccessfully', () => {
+    const script = path.join(__dirname, 'diagnostics-report.js');
+    const row = {
+        status: 'delivery_failed',
+        relay_delivery: {
+            ...cleanRelay, received: 29999, lost: 1,
+            first_mismatch: { expected_id: 19999, received_id: 20000 }
+        },
+        relay_latency_us: { count: 29999, p50: 18, p95: 45, p99: 80 }
+    };
+    const result = spawnSync(process.execPath, [script, '--relay', '15000'], {
+        input: JSON.stringify(row), encoding: 'utf8'
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /29999 of 30000, lost 1/);
+    assert.match(result.stdout, /first mismatch.*19999.*20000/i);
 });
 
 test('relay command requires recorder samples only when diagnostics are enabled', () => {

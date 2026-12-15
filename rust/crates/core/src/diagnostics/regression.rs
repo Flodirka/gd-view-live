@@ -218,23 +218,67 @@ fn refused_send_to_an_unknown_source_takes_no_source_slot() {
         SourceMode::Api,
         SourceState::Connected,
     ));
-    for source_id in [SOURCE_ID, SOURCE_ID + 1, SOURCE_ID + 2] {
-        counts.hub(HubEvent::SendRefused {
-            source_id,
-            code: CoreErrorCode::SourceMissing,
-        });
+    let hub = HubMeasurements::default();
+    hub.update(SOURCE_ID + 1, |row| {
+        row.observe_send_mode(SourceMode::Api);
+        row.observe_send_mode(SourceMode::Website);
+    });
+    for source_id in [SOURCE_ID, SOURCE_ID + 1, SOURCE_ID + 2, SOURCE_ID + 3] {
+        counts.hub(
+            HubEvent::SendRefused {
+                source_id,
+                code: CoreErrorCode::SourceMissing,
+            },
+            &hub,
+        );
     }
     let snapshot = serde_json::to_value(&counts).unwrap();
-    assert_eq!(snapshot["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["sources"].as_array().unwrap().len(), 2);
     assert_eq!(snapshot["sources"][0]["rejected_sends"], 1);
+    let first_observed_in_send = &snapshot["sources"][1];
+    assert_eq!(first_observed_in_send["mode"], "api");
+    assert_eq!(first_observed_in_send["mode_attribution"], "mixed");
+    assert_eq!(
+        first_observed_in_send["errors_by_code"]["source_missing"],
+        1
+    );
     assert_eq!(snapshot["unknown_source_refusals"], 2);
     assert_eq!(snapshot["source_limit_events"], 0);
 
-    let hub = HubMeasurements::default();
     hub.refused_unknown();
     let hub = hub.snapshot();
-    assert!(hub.sources.is_empty());
+    assert_eq!(hub.sources.len(), 1);
     assert_eq!(hub.unknown_source_refusals, 1);
+}
+
+#[test]
+fn hub_samples_preserve_mixed_send_modes_without_refusal_events() {
+    let hub = HubMeasurements::default();
+    for mode in [SourceMode::Api, SourceMode::Website] {
+        hub.update(SOURCE_ID, |row| {
+            row.observe_send_mode(mode);
+            row.attempted_sends += 1;
+            row.failed_sends += 1;
+        });
+    }
+
+    for missed in [0, 2] {
+        let mut counts = Counts::default();
+        counts.core(source_state(
+            SOURCE_ID,
+            SourceMode::Api,
+            SourceState::Stopped,
+        ));
+        counts.hub_lagged(missed);
+        assert_eq!(counts.merge_hub_sources(hub.snapshot().sources), 0);
+        let report = serde_json::to_value(&counts).unwrap();
+        let row = &report["sources"][0];
+        assert_eq!(row["mode_attribution"], "mixed");
+        assert_eq!(row["hub"]["attempted_sends"], 2);
+        assert_eq!(row["hub"]["failed_sends"], 2);
+        assert_eq!(row["rejected_sends"], 0);
+        assert_eq!(report["missed_hub_events"], missed);
+    }
 }
 
 #[test]
@@ -300,24 +344,31 @@ async fn wait_for_source_state(
 
 #[tokio::test]
 async fn two_source_capture_matches_relay_and_recorder() {
-    run_two_source_capture(false, false).await;
+    assert_clean_relay(run_two_source_capture(false, Faults::None).await);
 }
 
 #[tokio::test]
 #[ignore = "runs the 600-second loopback workload"]
 async fn two_source_capture_sustained() {
-    run_two_source_capture(true, false).await;
+    assert_clean_relay(run_two_source_capture(true, Faults::None).await);
+}
+
+fn assert_clean_relay(result: Result<(), Value>) {
+    if let Err(report) = result {
+        println!("{report}");
+        panic!("relay delivery failed");
+    }
 }
 
 #[tokio::test]
 async fn two_source_capture_reports_injected_delivery_faults() {
-    let task = tokio::spawn(run_two_source_capture(false, true));
-    let error = tokio::time::timeout(Duration::from_secs(8), task)
-        .await
-        .expect("fixture must finish with the last frame missing")
-        .expect_err("fixture must reject broken delivery");
-    let panic = error.into_panic();
-    let report: Value = serde_json::from_str(panic.downcast_ref::<String>().unwrap()).unwrap();
+    let report = tokio::time::timeout(
+        Duration::from_secs(8),
+        run_two_source_capture(false, Faults::GapsAndReorder),
+    )
+    .await
+    .expect("fixture must finish with the last frame missing")
+    .expect_err("fixture must reject broken delivery");
     assert_eq!(report["relay_delivery"]["lost"], 2);
     assert_eq!(report["relay_delivery"]["duplicates"], 1);
     assert_eq!(report["relay_delivery"]["reordered"], 1);
@@ -329,18 +380,140 @@ async fn two_source_capture_reports_injected_delivery_faults() {
     assert!(report["relay_latency_us"]["p99"].is_number());
 }
 
-async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
+#[tokio::test]
+async fn two_source_capture_reports_a_trailing_duplicate() {
+    let report = run_two_source_capture(false, Faults::TrailingDuplicate)
+        .await
+        .expect_err("fixture must reject a duplicate after all expected IDs");
+    assert_eq!(report["relay_delivery"]["lost"], 0);
+    assert_eq!(report["relay_delivery"]["duplicates"], 1);
+    assert_eq!(report["relay_delivery"]["received"], 17);
+    assert_eq!(report["relay_delivery"]["end_seen"], true);
+    println!("{report}");
+}
+
+#[tokio::test]
+async fn two_source_capture_waits_for_a_slow_producer() {
+    assert_clean_relay(run_two_source_capture(false, Faults::DelayedArrival).await);
+}
+
+/// Relay arrivals of numbered messages: every expected id is `1..=expected`.
+#[derive(Default)]
+struct Delivery {
+    position: u64,
+    highest: u64,
+    seen: std::collections::HashSet<u64>,
+    duplicates: u64,
+    reordered: u64,
+    wrong_fields: u64,
+    unexpected: u64,
+    first_mismatch: Option<(u64, u64)>,
+    end_seen: bool,
+}
+
+impl Delivery {
+    /// Record one arrival; true when the id arrives for the first time.
+    fn observe(&mut self, id: u64, fields_match: bool, expected: u64) -> bool {
+        self.position += 1;
+        if self.first_mismatch.is_none() && (id != self.position || !fields_match) {
+            self.first_mismatch = Some((self.position, id));
+        }
+        self.wrong_fields += u64::from(!fields_match);
+        if !(1..=expected).contains(&id) {
+            self.unexpected += 1;
+            return false;
+        }
+        if !self.seen.insert(id) {
+            self.duplicates += 1;
+            return false;
+        }
+        self.reordered += u64::from(id < self.highest);
+        self.highest = self.highest.max(id);
+        true
+    }
+
+    fn complete(&self, expected: u64) -> bool {
+        self.seen.len() as u64 == expected
+    }
+
+    fn report(&self, expected: u64) -> Value {
+        json!({
+            "expected": expected,
+            "received": self.position,
+            "lost": expected - self.seen.len() as u64,
+            "duplicates": self.duplicates,
+            "reordered": self.reordered,
+            "wrong_fields": self.wrong_fields,
+            "unexpected": self.unexpected,
+            "end_seen": self.end_seen,
+            "first_mismatch": self.first_mismatch.map(|(expected_id, received_id)| {
+                json!({ "expected_id": expected_id, "received_id": received_id })
+            }),
+        })
+    }
+
+    fn clean(&self, expected: u64) -> bool {
+        self.end_seen && self.complete(expected) && self.first_mismatch.is_none()
+    }
+}
+
+fn latency_summary(latencies: &mut [u128]) -> Value {
+    latencies.sort_unstable();
+    let percentile = |p: usize| {
+        latencies
+            .len()
+            .checked_sub(1)
+            .map(|_| latencies[(latencies.len() * p).div_ceil(100) - 1])
+    };
+    json!({
+        "count": latencies.len(), "p50": percentile(50), "p95": percentile(95), "p99": percentile(99)
+    })
+}
+
+#[test]
+fn delivery_keeps_counting_after_loss_duplication_and_reordering() {
+    let mut delivery = Delivery::default();
+    for (id, fields_match) in [
+        (1, true),
+        (3, true),
+        (2, true),
+        (3, true),
+        (5, false),
+        (9, true),
+    ] {
+        delivery.observe(id, fields_match, 6);
+    }
+    assert!(!delivery.clean(6));
+    assert_eq!(
+        delivery.report(6),
+        json!({
+            "expected": 6, "received": 6, "lost": 2, "duplicates": 1, "reordered": 1,
+            "wrong_fields": 1, "unexpected": 1, "end_seen": false,
+            "first_mismatch": { "expected_id": 2, "received_id": 3 }
+        })
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Faults {
+    None,
+    GapsAndReorder,
+    TrailingDuplicate,
+    DelayedArrival,
+}
+
+async fn run_two_source_capture(sustained: bool, faults: Faults) -> Result<(), Value> {
     use crate::{
         runtime::start_with_adapters, testkit::TestAdapter, CoreConfig, Engine, SettingsStore,
     };
     use futures_util::{SinkExt, StreamExt};
-    use tokio::time::{sleep_until, timeout};
+    use tokio::time::{sleep_until, timeout, timeout_at};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
 
     // Use the real runtime switch without changing the environment of other tests.
     let recording = enabled();
     let explicitly_disabled = std::env::var("GDV_DIAGNOSTICS").as_deref() == Ok("0");
-    if !(recording || sustained && explicitly_disabled || inject_faults) {
+    if !(recording || sustained && explicitly_disabled || faults != Faults::None) {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.env("GDV_DIAGNOSTICS", "1");
         command.args(["--exact", "--nocapture"]);
@@ -361,19 +534,27 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
         );
         assert!(stdout.contains("\"relay_latency_us\""), "{stdout}");
         print!("{stdout}");
-        return;
+        return Ok(());
     }
 
     const PAIR_INTERVAL: Duration = Duration::from_millis(40);
     const SUSTAINED_PAIRS: u32 = 600 * 25;
     const ROOM: &str = "diagnostics-test";
+    const END_MARKER: u64 = 1;
     let pairs = if sustained { SUSTAINED_PAIRS } else { 8 };
     let duration = if sustained {
         PAIR_INTERVAL * pairs
     } else {
         Duration::ZERO
     };
-    let dir = crate::temp_profile("diagnostic-two-source");
+    let profile_tag = match faults {
+        Faults::GapsAndReorder => "diagnostic-two-source-gaps",
+        Faults::TrailingDuplicate => "diagnostic-two-source-duplicate",
+        Faults::DelayedArrival => "diagnostic-two-source-delay",
+        Faults::None if sustained => "diagnostic-two-source-sustained",
+        Faults::None => "diagnostic-two-source",
+    };
+    let dir = crate::temp_profile(profile_tag);
     SettingsStore::open(&dir)
         .unwrap()
         .set("streamID", json!(ROOM))
@@ -397,6 +578,10 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
             .source_add("test", SourceMode::Api, "fixture_private_first", true, true)
             .await
             .unwrap();
+        if !sustained {
+            let error = core.send_text(first, REPLY, false).await.unwrap_err();
+            assert_eq!(error.code, CoreErrorCode::SourceMissing);
+        }
         core.source_restart(first).await.unwrap();
         wait_for_source_state(&mut events, first, SourceState::Connected).await;
         let second = core
@@ -427,8 +612,12 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
         let sources = [first, second];
         let reconnect_at = pairs / 2 + 1;
         const REPLY: &str = "fixture_private_reply";
-        let (sent, mut timestamps) = tokio::sync::mpsc::unbounded_channel();
+        let sent_at = Mutex::new(std::collections::HashMap::new());
+        let (injected, mut injection_done) = oneshot::channel();
         let inject = async {
+            if faults == Faults::DelayedArrival {
+                tokio::time::sleep(Duration::from_millis(5100)).await;
+            }
             for sequence in 1..=pairs {
                 if sustained {
                     sleep_until((begin + PAIR_INTERVAL * (sequence - 1)).into()).await;
@@ -443,15 +632,21 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
                     wait_for_source_state(&mut events, second, SourceState::Connected).await;
                 }
                 let pair = [(sequence - 1) * 2 + 1, sequence * 2];
-                let ids: &[u32] = match (inject_faults, sequence) {
-                    (true, 1 | 8) => &pair[..1],
-                    (true, 2) => &[3, 2, 3],
+                let ids: &[u32] = match (faults, sequence) {
+                    (Faults::GapsAndReorder, 1 | 8) => &pair[..1],
+                    (Faults::GapsAndReorder, 2) => &[3, 2, 3],
+                    (Faults::TrailingDuplicate, 8) => &[15, 16, 16],
                     _ => &pair,
                 };
                 for &id in ids {
                     let index = (id - 1) as usize % 2;
                     let sequence = (id - 1) / 2 + 1;
                     let sent_us = begin.elapsed().as_micros();
+                    sent_at
+                        .lock()
+                        .unwrap()
+                        .entry(u64::from(id))
+                        .or_insert(sent_us);
                     adapter
                         .capture_from_start(
                             index,
@@ -464,47 +659,71 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
                             }),
                         )
                         .unwrap_or_else(|error| panic!("adapter rejected message {id}: {error:?}"));
-                    sent.send(sent_us).unwrap();
                 }
             }
             if sustained {
                 sleep_until((begin + duration).into()).await;
             }
-            drop(sent);
+            // The delete traverses the same ingest and relay queues after the numbered payloads.
+            adapter.delete(json!({ "id": END_MARKER })).unwrap();
+            let _ = injected.send(());
         };
         let receive = async {
+            let expected = u64::from(pairs) * 2;
+            let reply_after = u64::from(reconnect_at) * 2;
+            let mut delivery = Delivery::default();
             let mut samples = Vec::new();
-            let mut latencies = Vec::with_capacity(pairs as usize * 2);
-            for sequence in 1..=pairs {
-                for (index, source_id) in sources.into_iter().enumerate() {
-                    let expected_id = (sequence - 1) as usize * 2 + index + 1;
-                    let sent_us = timestamps.recv().await.expect("adapter capture timestamp");
-                    let frame = timeout(Duration::from_secs(5), relay.next())
-                        .await
-                        .unwrap_or_else(|_| {
-                            panic!("relay timed out waiting for message {expected_id}")
-                        })
-                        .unwrap_or_else(|| panic!("relay closed before message {expected_id}"))
-                        .unwrap();
-                    let received_us = begin.elapsed().as_micros();
-                    let payload: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-                    assert_eq!(
-                        (&payload["id"], &payload["sequence"], &payload["tid"]),
-                        (&json!(expected_id), &json!(sequence), &json!(source_id.0)),
-                        "first relay mismatch at message {expected_id}, pair {sequence}, source {}",
-                        index + 1
-                    );
-                    let latency = received_us - sent_us;
-                    if sustained {
+            let mut latencies = Vec::with_capacity(expected as usize);
+            let mut replied = false;
+            let mut tail_deadline = None;
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    _ = &mut injection_done, if tail_deadline.is_none() => {
+                        tail_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                        continue;
+                    }
+                    frame = async {
+                        match tail_deadline {
+                            Some(deadline) => timeout_at(deadline, relay.next()).await.ok().flatten(),
+                            None => relay.next().await,
+                        }
+                    } => frame,
+                };
+                let Some(frame) = result else {
+                    break;
+                };
+                let received_us = begin.elapsed().as_micros();
+                let payload: Value =
+                    serde_json::from_str(frame.unwrap().to_text().unwrap()).unwrap();
+                if payload["delete"]["id"] == json!(END_MARKER) {
+                    delivery.end_seen = true;
+                    break;
+                }
+                let id = payload["id"].as_u64().unwrap_or(0);
+                let index = id.saturating_sub(1) as usize % 2;
+                let sequence = id.saturating_sub(1) / 2 + 1;
+                let fields_match = payload["sequence"] == json!(sequence)
+                    && payload["tid"] == json!(sources[index].0);
+                if delivery.observe(id, fields_match, expected) {
+                    if let Some(sent_us) = sent_at.lock().unwrap().get(&id).copied() {
+                        let latency = received_us - sent_us;
                         latencies.push(latency);
+                        if !sustained {
+                            samples.push(json!({
+                                "source": index + 1, "sequence": sequence, "sent_us": sent_us,
+                                "received_us": received_us, "relay_latency_us": latency
+                            }));
+                        }
                     } else {
-                        samples.push(json!({
-                            "source": index + 1, "sequence": sequence, "sent_us": sent_us,
-                            "received_us": received_us, "relay_latency_us": latency
-                        }));
+                        delivery.unexpected += 1;
+                        delivery
+                            .first_mismatch
+                            .get_or_insert((delivery.position, id));
                     }
                 }
-                if sequence == reconnect_at {
+                if !replied && id >= reply_after {
+                    replied = true;
                     relay
                         .send(Message::Text(
                             json!({ "response": REPLY, "tid": second.0 })
@@ -515,10 +734,21 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
                         .unwrap();
                 }
             }
-            (samples, latencies)
+            (samples, latencies, delivery)
         };
-        let (_, (samples, latencies)) = tokio::join!(inject, receive);
+        let (_, (samples, mut latencies, delivery)) = tokio::join!(inject, receive);
         let workload_elapsed = begin.elapsed();
+        let expected = u64::from(pairs) * 2;
+        if !delivery.clean(expected) {
+            // The final distribution survives the failure.
+            core.shutdown().await.unwrap();
+            return Err(json!({
+                "status": "delivery_failed",
+                "relay_delivery": delivery.report(expected),
+                "relay_latency_us": latency_summary(&mut latencies),
+            }));
+        }
+        let delivery = delivery.report(expected);
 
         assert_eq!(
             adapter.take_sends().await,
@@ -534,24 +764,19 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
             .unwrap_err();
         assert_eq!(error.code, CoreErrorCode::SourceMissing);
 
-        // The relay sends the initial stream snapshot behind any queued chat frames.
-        relay
-            .send(Message::Text(r#"{"stream_subscribe":true}"#.into()))
-            .await
-            .unwrap();
-        let frame = relay.next().await.unwrap().unwrap();
-        let payload: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-        assert_eq!(
-            payload["event"], "stream_snapshot",
-            "unexpected extra frame"
-        );
         core.shutdown().await.unwrap();
-        (samples, latencies, workload_elapsed)
+        Ok((samples, latencies, workload_elapsed, delivery))
     };
-    let (observations, mut latencies, workload_elapsed) =
-        timeout(duration + Duration::from_secs(10), run)
-            .await
-            .expect("two-source capture, relay receipt and shutdown");
+    let result = timeout(duration + Duration::from_secs(10), run)
+        .await
+        .expect("two-source capture, relay receipt and shutdown");
+    let (observations, mut latencies, workload_elapsed, delivery) = match result {
+        Ok(run) => run,
+        Err(report) => {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return Err(report);
+        }
+    };
     let diagnostics = dir.join("diagnostics");
     let data = if recording {
         Some(latest_run(&dir))
@@ -610,6 +835,12 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
             );
         }
         assert_eq!(rows[0]["disconnects"], 0);
+        if !sustained {
+            assert_eq!(last["counts"]["unknown_source_refusals"], 0);
+            assert_eq!(rows[0]["rejected_sends"], 1);
+            assert_eq!(rows[0]["errors_by_code"]["source_missing"], 1);
+            assert_eq!(rows[0]["hub"]["failed_sends"], 1);
+        }
         assert_eq!(rows[1]["disconnects"], 1);
         assert_eq!(rows[1]["recovery"]["count"], 1);
         assert_eq!(rows[1]["rejected_sends"], 1);
@@ -653,6 +884,7 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
                 "diagnostics_enabled": recording,
                 "elapsed_ms": workload_elapsed.as_millis(),
                 "messages_per_second": latencies.len() as f64 / workload_elapsed.as_secs_f64(),
+                "relay_delivery": delivery,
                 "relay_latency_us": {
                     "count": latencies.len(), "p50": percentile(50), "p95": percentile(95), "p99": percentile(99)
                 },
@@ -662,4 +894,5 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
         );
         println!("{}", json!({ "process_samples": process_samples }));
     }
+    Ok(())
 }
