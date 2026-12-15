@@ -10,8 +10,22 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 
-const MAX_SAMPLES: usize = 6 * 60 * 4;
 const MAX_RUNS: usize = 16;
+
+/// Disk bounds of one run. Periodic lines stop at `file_bytes`; the final line is always written.
+#[derive(Clone, Copy)]
+struct Limits {
+    period: Duration,
+    /// Periodic lines at one period before the period doubles, so a long run keeps its whole span.
+    lines_per_period: u64,
+    file_bytes: u64,
+}
+
+const LIMITS: Limits = Limits {
+    period: Duration::from_secs(15),
+    lines_per_period: 240,
+    file_bytes: 4 << 20,
+};
 
 #[cfg(windows)]
 mod windows;
@@ -420,6 +434,7 @@ pub(super) fn start(
             done,
             measurements,
             relay_start_error,
+            LIMITS,
         )
         .await
         {
@@ -466,6 +481,7 @@ async fn record(
         done,
         HubMeasurements::default(),
         None,
+        LIMITS,
     )
     .await
 }
@@ -477,10 +493,11 @@ async fn record_with_measurements(
     mut done: oneshot::Receiver<()>,
     measurements: HubMeasurements,
     relay_start_error: Option<CoreErrorCode>,
+    limits: Limits,
 ) -> io::Result<()> {
     use broadcast::error::RecvError;
     let start = Instant::now();
-    let mut timer = tokio::time::interval(Duration::from_secs(15));
+    let mut timer = tokio::time::interval(limits.period);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut counts = Counts {
         session: Some(SessionState::default()),
@@ -493,7 +510,10 @@ async fn record_with_measurements(
     let installed_ram_bytes = windows::installed_ram_bytes();
     #[cfg(not(windows))]
     let installed_ram_bytes: Option<u64> = None;
-    let mut samples = 0;
+    let mut ticks = 0u64;
+    let mut periodic_lines = 0u64;
+    let mut written_bytes = 0u64;
+    let mut limited = false;
     let hub_available = hub.is_some();
     loop {
         let result = tokio::select! {
@@ -515,9 +535,16 @@ async fn record_with_measurements(
                 Err(RecvError::Closed) => Err(RecvError::Closed),
             },
         };
+        let stride = 1u64 << (periodic_lines / limits.lines_per_period).min(32);
         let finish = match result {
             Ok(true) => continue,
-            Ok(false) => false,
+            Ok(false) => {
+                ticks += 1;
+                if (ticks - 1) % stride != 0 {
+                    continue;
+                }
+                false
+            }
             Err(_) => {
                 drain(&mut core, &mut counts, Counts::core, Counts::core_lagged);
                 if let Some(hub) = &mut hub {
@@ -526,7 +553,6 @@ async fn record_with_measurements(
                 true
             }
         };
-        samples += 1;
         let hub = measurements.snapshot();
         let mut hub_rows_omitted = 0;
         for (id, measurement) in hub.sources {
@@ -548,7 +574,8 @@ async fn record_with_measurements(
         let sample = serde_json::json!({
             "version": 2, "build": env!("CARGO_PKG_VERSION"), "revision": revision,
             "elapsed_ms": start.elapsed().as_millis(), "finished": finish,
-            "limit": samples == MAX_SAMPLES,
+            "limit": limited,
+            "sample_period_ms": limits.period.as_millis() * u128::from(stride),
             "machine": { "available_logical_cpus": logical_cpus, "installed_ram_bytes": installed_ram_bytes },
             "current_process": current_process,
             "hub_available": hub_available,
@@ -559,11 +586,17 @@ async fn record_with_measurements(
         });
         let mut line = serde_json::to_vec(&sample)?;
         line.push(b'\n');
+        if !finish && written_bytes + line.len() as u64 > limits.file_bytes {
+            limited = true;
+            continue;
+        }
         file.write_all(&line).await?;
         file.flush().await?;
-        if finish || samples == MAX_SAMPLES {
+        written_bytes += line.len() as u64;
+        if finish {
             return Ok(());
         }
+        periodic_lines += 1;
     }
 }
 
@@ -619,6 +652,96 @@ mod tests {
         assert_eq!(last["counts"]["session"], "idle");
         #[cfg(windows)]
         assert!(last["current_process"]["private_bytes"].as_u64().unwrap() > 0);
+    }
+
+    async fn record_for(name: &str, limits: Limits, run_for: Duration) -> Vec<serde_json::Value> {
+        let dir = crate::temp_profile(name);
+        let file = tokio::fs::File::from_std(output(&dir).unwrap());
+        let (events, core) = broadcast::channel(16);
+        let (stop, done) = oneshot::channel();
+        let recorder = tokio::spawn(record_with_measurements(
+            file,
+            core,
+            None,
+            done,
+            HubMeasurements::default(),
+            None,
+            limits,
+        ));
+        tokio::time::sleep(run_for).await;
+        events
+            .send(CoreEvent::SessionChanged {
+                status: SessionStatus {
+                    state: SessionState::Running,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        stop.send(()).unwrap();
+        recorder.await.unwrap().unwrap();
+        let data = latest_run(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+        data.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn periodic_samples_are_written_before_shutdown() {
+        let lines = record_for(
+            "diagnostic-periodic",
+            Limits {
+                period: Duration::from_millis(10),
+                ..LIMITS
+            },
+            Duration::from_millis(80),
+        )
+        .await;
+        let (last, periodic) = lines.split_last().unwrap();
+        assert!(periodic.len() >= 3, "{} periodic lines", periodic.len());
+        assert!(periodic.iter().all(|line| line["finished"] == false));
+        assert_eq!(periodic[0]["sample_period_ms"], 10);
+        assert_eq!(last["finished"], true);
+        assert_eq!(last["limit"], false);
+    }
+
+    #[tokio::test]
+    async fn sample_limit_keeps_the_final_summary() {
+        let lines = record_for(
+            "diagnostic-sample-limit",
+            Limits {
+                period: Duration::from_millis(2),
+                lines_per_period: 2,
+                file_bytes: 1,
+            },
+            Duration::from_millis(40),
+        )
+        .await;
+        // No periodic line fits in one byte; the final summary is still written.
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["finished"], true);
+        assert_eq!(lines[0]["limit"], true);
+        assert_eq!(lines[0]["counts"]["session"], "running");
+    }
+
+    #[tokio::test]
+    async fn long_runs_double_the_sample_period() {
+        let lines = record_for(
+            "diagnostic-period-doubling",
+            Limits {
+                period: Duration::from_millis(2),
+                lines_per_period: 2,
+                file_bytes: LIMITS.file_bytes,
+            },
+            Duration::from_millis(60),
+        )
+        .await;
+        let periods: Vec<u64> = lines
+            .iter()
+            .map(|line| line["sample_period_ms"].as_u64().unwrap())
+            .collect();
+        assert_eq!(&periods[..4], [2, 2, 4, 4]);
+        assert!(periods.windows(2).all(|pair| pair[0] <= pair[1]));
     }
 
     #[test]
