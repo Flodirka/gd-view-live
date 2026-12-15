@@ -164,6 +164,15 @@ test('memory growth uses time order and missing samples stay unavailable', () =>
     assert.throws(() => report([]));
 });
 
+test('a connected source can publish while the session is idle', () => {
+    const result = report([{
+        version: 2, build: 'test', elapsed_ms: 15000, current_process: { private_bytes: 1048576 },
+        counts: { session: 'idle', sources: [{ ...sourceWithFailures, state: 'connected' }] }
+    }]);
+    assert.match(result, /App \(session idle\) private MiB/);
+    assert.doesNotMatch(result, /App \(idle\)/);
+});
+
 test('report keeps overall memory totals and groups only observed session states', () => {
     const sample = (session, mib) => ({
         version: 2, build: 'test', elapsed_ms: 0, counts: { session, sources: [] },

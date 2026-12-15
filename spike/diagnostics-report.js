@@ -75,7 +75,7 @@ function report(samples) {
     ];
     for (const state of ['idle', 'running']) {
         const observed = samples.filter(sample => sample.counts.session === state);
-        if (observed.length) lines.push(privateMemory(observed, 'App (' + state + ')'));
+        if (observed.length) lines.push(privateMemory(observed, 'App (session ' + state + ')'));
     }
     for (const s of c.sources) {
         const h = s.hub;
