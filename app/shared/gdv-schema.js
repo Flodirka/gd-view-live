@@ -4,7 +4,7 @@
 	// Values use the same groups and keys in the editor and every layout.
 	var fields = {
 		root: {
-			size: ['number', 18, 10, 72], customCss: ['string', '']
+			size: ['number', 18, 10, 72], customCss: ['string', ''], platforms: ['platformColors', {}]
 		},
 		style: {
 			font: ['string', 'Inter / system'], fontFamily: ['string', ''],
@@ -22,13 +22,22 @@
 		},
 		canvas: {
 			canvasColor: ['color', '#000000'], bgOpacity: ['number', 0, 0, 100], opacity: ['number', 100, 0, 100],
-			bgImage: ['media', null], bgFit: ['string', 'Cover'], bgPosition: ['string', 'Center'],
-			bgImageOpacity: ['number', 100, 0, 100]
+			bgImage: ['media', null], bgFit: ['enum', 'Cover', ['Cover', 'Contain', 'Stretch', 'Tile', 'Slice']], bgPosition: ['string', 'Center'],
+			bgImageOpacity: ['number', 100, 0, 100], bgSlice: ['string', '32'],
+			borderWidth: ['number', 0, 0, 12], borderColor: ['color', '#6e5940'],
+			radius: ['number', 0, 0, 48], padding: ['number', 4, 0, 40],
+			shadow: ['enum', 'None', ['None', 'Soft', 'Glow']],
+			frameImage: ['media', null], frameSlice: ['string', '16'],
+			frameRepeat: ['enum', 'Stretch', ['Stretch', 'Repeat']]
 		},
 		chat: {
-			alignment: ['string', 'Bottom'], scale: ['number', 100, 50, 200], limit: ['number', 8, 1, 20],
+			view: ['enum', 'Cards', ['Cards', 'Log']], alignment: ['string', 'Bottom'], scale: ['number', 100, 50, 200], limit: ['number', 8, 1, 20],
 			showtime: ['number', 0, 0], overflow: ['string', 'Scroll'], animation: ['string', 'None'],
-			showPlatform: ['boolean', true], showAuthor: ['boolean', true], source: ['string', ''], content: ['string', 'All']
+			showPlatform: ['boolean', true], showAuthor: ['boolean', true], source: ['platformId', ''], content: ['string', 'All']
+		},
+		log: {
+			lineSpacing: ['number', 2, 0, 16], lineHeight: ['number', 140, 100, 200],
+			nameFormat: ['enum', 'Brackets', ['Brackets', 'Colon', 'Plain']], nameColon: ['boolean', false]
 		},
 		images: {
 			layout: ['string', 'Line'], boxes: ['mediaSet', []], boxRule: ['string', 'Off'], boxFit: ['string', 'Stretch'],
@@ -79,6 +88,13 @@
 		return media ? 'media/' + media.id : '';
 	}
 
+	function platformId(value, fallback) {
+		if (typeof value !== 'string' || !value) return fallback;
+		if (value === 'Any') return '*';
+		var look = root.GDVPlatformLook.get(value);
+		return look ? look.id : value;
+	}
+
 	function read(field, value) {
 		var type = field[0], fallback = field[1];
 		if (value == null) return fallback;
@@ -86,6 +102,17 @@
 		case 'number':
 			var number = Number(value);
 			return isFinite(number) ? Math.min(field[3] === undefined ? Infinity : field[3], Math.max(field[2], number)) : fallback;
+		case 'enum':
+			return field[2].indexOf(value) !== -1 ? value : fallback;
+		case 'platformId':
+			return platformId(value, fallback);
+		case 'platformColors':
+			var result = Object.create(null);
+			if (typeof value !== 'object' || Array.isArray(value)) return result;
+			Object.keys(value).forEach(function (id) {
+				result[id] = group({ nameColor: colorFields.nameColor, textColor: colorFields.foreground }, value[id]);
+			});
+			return result;
 		case 'list':
 			if (!Array.isArray(value)) return fallback;
 			return value.filter(function (item) { return typeof item === 'string'; })
@@ -96,7 +123,7 @@
 		case 'mediaSet':
 			return Array.isArray(value) ? value.filter(Boolean).flatMap(function (item) {
 				var media = mediaReference(item.media || item);
-				return media ? [{ media: media, platform: typeof item.platform === 'string' ? item.platform : '' }] : [];
+				return media ? [{ media: media, platform: platformId(item.platform, '*') }] : [];
 			}) : fallback;
 		case 'color':
 			if (typeof value !== 'string') return fallback;

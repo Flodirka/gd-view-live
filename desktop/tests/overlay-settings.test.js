@@ -74,11 +74,12 @@ function page(search = '?widget=w1&session=fixture', before) {
 	return {
 		counts,
 		requests,
+		frame() { return container.childNodes[0]; },
 		clock,
 		timers: () => [...timers.values()],
 		listNodes() {
-			const list = container.childNodes.find(node => node.className === 'gdv-list');
-			return list ? list.childNodes : [];
+			const viewport = this.frame().childNodes.find(node => node.className === 'gdv-viewport');
+			return viewport ? viewport.childNodes[0].childNodes : [];
 		},
 		socketUrl: () => socketUrl,
 		// Runs the timers that exist now; timers they add wait for the next call.
@@ -99,14 +100,13 @@ function page(search = '?widget=w1&session=fixture', before) {
 		},
 		appearance() {
 			return {
-				background: container.childNodes.some(node => node.className === 'gdv-bg'),
+				background: this.frame().childNodes.some(node => node.className === 'gdv-bg'),
 				css: sandbox.document.head.childNodes[0].textContent
 			};
 		},
 		message(bot, chatmessage = 'Hello', chatname = 'Fixture') { send({ chatname, chatmessage, bot }); },
 		rows() {
-			const list = container.childNodes.find(node => node.className === 'gdv-list');
-			return list ? list.childNodes.map(node => node.message) : [];
+			return this.listNodes().map(node => node.message);
 		},
 		refresh(widgetId = 'w1') {
 			send({ overlay_settings_changed: { widget_id: widgetId } });
@@ -121,6 +121,56 @@ function page(search = '?widget=w1&session=fixture', before) {
 		}
 	};
 }
+
+test('both views resolve adapter colors and apply each wildcard field independently', async () => {
+	const p = page();
+	const platforms = { twitch: { nameColor: '#123456' }, '*': { nameColor: '#abc', textColor: '#def' } };
+	await p.respond({ platforms, chat: { showPlatform: false } });
+	p.send({ adapter: 'twitch', type: 'youtube', chatname: 'Fixture', chatmessage: 'first' });
+	p.send({ adapter: 'constructor', type: 'youtube', chatname: 'Other', chatmessage: 'second' });
+	assert.deepEqual(p.listNodes().map(row => [row.className, row.style.color, row.childNodes[0].style.color]), [
+		['gdv-line', '#ddeeff', '#123456'],
+		['gdv-line', '#ddeeff', '#aabbcc']
+	]);
+	await p.respond({ platforms, chat: { view: 'Log', showPlatform: false }, log: { nameFormat: 'Colon', nameColon: true } }, p.refresh());
+	assert.deepEqual(p.listNodes().map(row => [row.className, row.style.color, row.childNodes[0].textContent]), [
+		['gdv-log-line', '#ddeeff', 'Fixture:'],
+		['gdv-log-line', '#ddeeff', 'Other:']
+	]);
+});
+
+test('legacy settings migrate platform filters and image tags to adapter ids', async () => {
+	const p = page();
+	const media = { id: 'asset_' + '1'.repeat(32) };
+	await p.respond({
+		chat: { source: 'YouTube' },
+		images: { boxRule: 'By platform', boxes: [{ platform: 'YouTube', media }] }
+	});
+	p.send({ type: 'youtubeshorts', chatname: 'First', chatmessage: 'legacy' });
+	p.send({ type: 'youtube', adapter: 'twitch', chatname: 'Second', chatmessage: 'blocked' });
+	assert.deepEqual(p.rows(), ['legacy']);
+	assert.match(p.listNodes()[0].style.backgroundImage, RegExp(media.id));
+	await p.respond({ chat: { source: 'youtube', view: 'Log' }, images: {
+		boxRule: 'By platform', boxes: [{ platform: 'youtube', media }]
+	} }, p.refresh());
+	assert.deepEqual(p.rows(), ['legacy']);
+	assert.equal(p.listNodes()[0].style.backgroundImage, undefined);
+});
+
+test('the sliced canvas and frame sit outside the scrolling viewport and clear on refresh', async () => {
+	const p = page();
+	const media = { id: 'asset_' + '2'.repeat(32) };
+	await p.respond({ canvas: { bgImage: media, bgFit: 'Slice', bgSlice: '5 8', frameImage: media, frameRepeat: 'Repeat' } });
+	const frame = p.frame();
+	const [bg, viewport] = frame.childNodes;
+	assert.equal(viewport.className, 'gdv-viewport');
+	assert.equal(bg.className, 'gdv-bg');
+	assert.match(bg.style.borderImage, /5 8 5 8 fill stretch$/);
+	assert.match(frame.style.borderImage, /16 16 16 16 round$/);
+	await p.respond({}, p.refresh());
+	assert.equal(frame.style.borderImage, '');
+	assert.deepEqual(frame.childNodes.map(node => node.className), ['gdv-viewport']);
+});
 
 test('initial settings and a style refresh preserve allowed chat in order', async () => {
 	const p = page();

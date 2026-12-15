@@ -12,6 +12,11 @@
       "type": "string",
       "examples": ["twitch", "youtube", "youtubeshorts"]
     },
+    "adapter": {
+      "description": "ID of the adapter resolved by the Rust hub at publication. Absent when the hub cannot resolve an adapter or when an older engine publishes the payload.",
+      "type": "string",
+      "minLength": 1
+    },
     "chatname": {
       "description": "Source-provided display name. Website capture: app/sources/twitch.js:1621, app/sources/youtube.js:338. API capture: app/sources/websocket/twitch.js:3853, app/sources/websocket/youtube.html:7236.",
       "type": "string"

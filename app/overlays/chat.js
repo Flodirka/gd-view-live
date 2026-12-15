@@ -4,10 +4,15 @@
 	var draw = root.GDVRender;
 	// A chat list on one container: add() draws a payload, setVisual() restyles every row.
 	function createChat(container, initial) {
-		var visual, style = document.createElement('style'), items = [], list = document.createElement('div');
+		var visual, style = document.createElement('style'), items = [];
+		var frame = document.createElement('div'), viewport = document.createElement('div'), list = document.createElement('div');
 		document.head.appendChild(style);
-		container.classList.add('gdv-chat');
+		container.classList.add('gdv-chat-host');
+		frame.className = 'gdv-chat';
+		container.appendChild(frame);
+		viewport.className = 'gdv-viewport';
 		list.className = 'gdv-list';
+		viewport.appendChild(list);
 		function limit() { return Math.max(1, visual.chat.limit); }
 		// A restyled row keeps its first show time (monotonic clock) and does not replay its entry animation.
 		function place(item) {
@@ -33,15 +38,15 @@
 			node.classList.add('gdv-out');
 			setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 400);
 		}
-		// Remove oldest: rows that do not fit leave at once. Scroll: the canvas scrolls to the newest row.
+		// Remove oldest: rows that do not fit leave at once. Scroll: the viewport follows the newest row.
 		function follow(smooth) {
 			if (visual.chat.overflow === 'Remove oldest') {
-				while (items.length > 1 && container.scrollHeight > container.clientHeight + 1) remove(items[0], true);
+				while (items.length > 1 && viewport.scrollHeight > viewport.clientHeight + 1) remove(items[0], true);
 			}
-			var top = container.scrollHeight - container.clientHeight;
+			var top = viewport.scrollHeight - viewport.clientHeight;
 			if (top <= 0) return;
-			if (smooth && container.scrollTo) container.scrollTo({ top: top, behavior: 'smooth' });
-			else container.scrollTop = top;
+			if (smooth && viewport.scrollTo) viewport.scrollTo({ top: top, behavior: 'smooth' });
+			else viewport.scrollTop = top;
 		}
 		function trim() { while (items.length > limit()) remove(items[0]); }
 		function clear() {
@@ -52,11 +57,12 @@
 		function setVisual(next) {
 			visual = root.GDVOverlaySchema.normalize(next);
 			style.textContent = draw.css(visual);
-			container.innerHTML = '';
+			draw.canvasFrame(frame, visual);
+			frame.innerHTML = '';
 			list.innerHTML = '';
 			var bg = draw.background(visual);
-			if (bg) container.appendChild(bg);
-			container.appendChild(list);
+			if (bg) frame.appendChild(bg);
+			frame.appendChild(viewport);
 			items = items.filter(function (item) { clearTimeout(item.timer); return place(item); });
 			trim();
 			follow(false);

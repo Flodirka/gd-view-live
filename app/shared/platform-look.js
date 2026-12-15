@@ -73,7 +73,7 @@
 	// Payload types that draw with another platform's look. Overlays get only the payload type.
 	var TYPE_LOOK = { youtubeshorts: 'youtube', instagram: 'instagramlive', bilibilicom: 'bilibili', bilibilitv: 'bilibili' };
 
-	var looks = {}, byName = {};
+	var looks = Object.create(null), byName = Object.create(null);
 	Object.keys(TABLE).forEach(function (id) {
 		var t = TABLE[id];
 		looks[id] = { id: id, name: t[0], color: t[1], hint: t[2], light: t[3] || '', example: t[4] || '', svg: ICONS[id] || '' };
@@ -83,7 +83,7 @@
 	// The look of an adapter id, a payload type or a stored display name; null when none matches.
 	function get(key) {
 		var k = String(key || '');
-		return looks[k] || looks[TYPE_LOOK[k.toLowerCase()]] || looks[k.toLowerCase()] || byName[k] || null;
+		return looks[k] || looks[Object.prototype.hasOwnProperty.call(TYPE_LOOK, k.toLowerCase()) ? TYPE_LOOK[k.toLowerCase()] : ''] || looks[k.toLowerCase()] || byName[k] || null;
 	}
 
 	// A display name for any key: its look name, else the key with a capital first letter.
@@ -92,5 +92,5 @@
 		return look ? look.name : k.charAt(0).toUpperCase() + k.slice(1);
 	}
 
-	root.GDVPlatformLook = { get: get, nameOf: nameOf, neutral: { color: GRAY, svg: NEUTRAL_ICON } };
+	root.GDVPlatformLook = { get: get, byId: function (id) { return looks[id] || null; }, nameOf: nameOf, neutral: { color: GRAY, svg: NEUTRAL_ICON } };
 })(typeof window !== 'undefined' ? window : this);
