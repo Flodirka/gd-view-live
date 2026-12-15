@@ -1,6 +1,7 @@
 import { Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind } from "parts.slint";
+import { SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourceRowView } from "sources.slint";
 
 export struct PlatformAppView {
     id: string,
@@ -217,7 +218,377 @@ component PlatformAppCard inherits Rectangle {
     }
 }
 
+component SourceTag inherits Rectangle {
+    in property <string> label;
+    background: Tokens.badge-neutral-bg;
+    border-radius: Tokens.radius-full;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        padding-top: Tokens.space-1;
+        padding-bottom: Tokens.space-1;
+        Text {
+            text: root.label;
+            color: Tokens.badge-neutral-fg;
+            font-size: Tokens.font-size-caption;
+        }
+    }
+}
+
+component SourceSummary inherits VerticalLayout {
+    in property <SourceRowView> source;
+    spacing: Tokens.space-1;
+    Heading { text: root.source.title; }
+    if root.source.channel != "": Note { text: root.source.channel; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-2;
+        Note { text: root.source.status; vertical-alignment: center; }
+        SourceTag { label: root.source.mode; }
+        if root.source.limited: SourceTag { label: SourceStrings.limited; }
+    }
+}
+
+export component SetupPage inherits Flickable {
+    callback open-sources();
+    callback open-apps();
+    callback open-overlays();
+    content-height: max(self.height, overview.preferred-height);
+    content-width: self.width;
+    mouse-drag-pan-enabled: false;
+
+    overview := VerticalLayout {
+        width: min(parent.width, 8 * Tokens.space-9);
+        padding: Tokens.space-5;
+        spacing: Tokens.space-4;
+        alignment: start;
+        Heading {
+            text: SourceStrings.setup;
+            font-size: Tokens.font-size-h2;
+            font-weight: Tokens.font-weight-h2;
+        }
+        if SourceUi.connected.length == 0: Note { text: SourceStrings.website-first; }
+        for source in SourceUi.connected: SourceSummary { source: source; }
+        SettingsButton {
+            text: SourceStrings.open-sources;
+            kind: ButtonKind.ghost;
+            clicked => { root.open-sources(); }
+        }
+        Note { text: SourceUi.any-app-required ? SourceStrings.app-required : SourceStrings.apps-hint; }
+        SettingsButton {
+            text: SourceStrings.open-apps;
+            kind: ButtonKind.ghost;
+            clicked => { root.open-apps(); }
+        }
+        Note { text: SourceStrings.overlays-hint; }
+        SettingsButton {
+            text: SourceStrings.open-overlays;
+            kind: ButtonKind.ghost;
+            clicked => { root.open-overlays(); }
+        }
+    }
+}
+
+component SourcesPage inherits Rectangle {
+    callback open-apps();
+
+    property <int> adapter-index: -1;
+    property <int> mode-index;
+    property <int> original-mode-index: -1;
+    property <SourceAdapterView> empty-adapter;
+    property <SourceModeView> empty-mode;
+    property <SourceAdapterView> adapter: root.adapter-index < 0
+        ? root.empty-adapter
+        : SourceUi.adapters[root.adapter-index];
+    property <SourceModeView> mode: root.adapter.modes.length > 0
+        ? root.adapter.modes[root.mode-index]
+        : root.empty-mode;
+    property <string> source-id;
+    property <string> channel;
+    property <bool> collect;
+    property <bool> send;
+    property <bool> choice;
+
+    function choose(index: int) {
+        root.adapter-index = index;
+        root.mode-index = root.adapter.preferred-mode;
+        root.choice = root.adapter.choice-selected;
+        SourceUi.notice = "";
+        SourceUi.show-app-link = false;
+        SourceUi.editor = 2;
+    }
+
+    function close() {
+        SourceUi.editor = 0;
+        SourceUi.notice = "";
+        SourceUi.show-app-link = false;
+    }
+
+    Flickable {
+        interactive: SourceUi.editor == 0;
+        mouse-drag-pan-enabled: false;
+        content-height: max(self.height, list.preferred-height);
+        content-width: self.width;
+        list := VerticalLayout {
+            width: min(parent.width, 8 * Tokens.space-9);
+            padding: Tokens.space-5;
+            spacing: Tokens.space-4;
+            alignment: start;
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+                Heading {
+                    text: SourceStrings.sources;
+                    font-size: Tokens.font-size-h2;
+                    font-weight: Tokens.font-weight-h2;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                SettingsButton {
+                    text: SourceStrings.add;
+                    kind: ButtonKind.primary;
+                    enabled: SourceUi.loaded && !SourceUi.busy && SourceUi.editor == 0;
+                    clicked => {
+                        root.source-id = "";
+                        root.original-mode-index = -1;
+                        root.channel = "";
+                        root.collect = true;
+                        root.send = true;
+                        SourceUi.notice = "";
+                        SourceUi.editor = 1;
+                    }
+                }
+            }
+            if !SourceUi.loaded && SourceUi.notice == "": Note { text: SourceStrings.loading; }
+            if SourceUi.editor == 0 && SourceUi.notice != "": Note { text: SourceUi.notice; }
+            if SourceUi.editor == 0 && SourceUi.accounts-error != "": Note { text: SourceUi.accounts-error; }
+            if !SourceUi.loaded && SourceUi.notice != "": SettingsButton {
+                text: SettingsStrings.retry;
+                clicked => { SourceUi.reload(); }
+            }
+            if SourceUi.loaded && SourceUi.rows.length == 0: Note { text: SourceStrings.no-sources; }
+            for source in SourceUi.rows: Rectangle {
+                background: Tokens.surface-raised;
+                border-radius: Tokens.radius-md;
+                VerticalLayout {
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-2;
+                    SourceSummary { source: source; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Tokens.space-2;
+                        if source.adapter-index >= 0: SettingsButton {
+                            text: SourceStrings.edit;
+                            enabled: !SourceUi.busy && SourceUi.editor == 0;
+                            clicked => {
+                                root.source-id = source.id;
+                                root.channel = source.channel;
+                                root.collect = source.enabled;
+                                root.send = source.send;
+                                root.choose(source.adapter-index);
+                                root.mode-index = source.mode-index;
+                                root.original-mode-index = source.mode-index;
+                            }
+                        }
+                        if source.retry: SettingsButton {
+                            text: SettingsStrings.retry;
+                            enabled: !SourceUi.busy && SourceUi.editor == 0;
+                            clicked => { SourceUi.retry(source.id); }
+                        }
+                        if source.needs-app: SettingsButton {
+                            text: SourceStrings.open-apps;
+                            enabled: !SourceUi.busy && SourceUi.editor == 0;
+                            clicked => { root.open-apps(); }
+                        }
+                        SettingsButton {
+                            text: SettingsStrings.remove;
+                            enabled: !SourceUi.busy && SourceUi.editor == 0;
+                            clicked => {
+                                root.source-id = source.id;
+                                root.channel = source.channel;
+                                SourceUi.notice = "";
+                                SourceUi.editor = 3;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if SourceUi.editor != 0: Rectangle {
+        background: Tokens.color-depth.transparentize(50%);
+        TouchArea {}
+        dialog := FocusScope {
+            property <int> step: SourceUi.editor;
+
+            width: min(parent.width - 2 * Tokens.space-4, 5 * Tokens.space-9);
+            height: min(parent.height - 2 * Tokens.space-4, form.preferred-height);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            init => { self.focus(); }
+            // The picker and form replace the focused button when the step changes.
+            changed step => { self.focus(); }
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape && !SourceUi.busy && !SourceUi.signing-in {
+                    root.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: Tokens.surface-overlay;
+                border-radius: Tokens.radius-lg;
+                border-color: Tokens.line-soft;
+                border-width: Tokens.line-hairline;
+
+                Flickable {
+                    mouse-drag-pan-enabled: false;
+                    content-height: form.preferred-height;
+                    content-width: self.width;
+                    form := VerticalLayout {
+                        width: parent.width;
+                        padding: Tokens.space-4;
+                        spacing: Tokens.space-2;
+                        alignment: start;
+                        Heading {
+                            text: SourceUi.editor == 1 ? SourceStrings.add
+                                : SourceUi.editor == 3 ? SourceStrings.confirm-remove : root.adapter.title;
+                        }
+                        if SourceUi.editor == 1: picker := VerticalLayout {
+                            property <[int]> results: SourceUi.filter-adapters(SourceUi.adapters, search.text);
+                            spacing: Tokens.space-2;
+                            search := SettingsInput {
+                                label: SourceStrings.find;
+                                placeholder: SourceStrings.find;
+                            }
+                            if picker.results.length == 0: Note { text: SourceStrings.no-platforms; }
+                            for index in picker.results: SettingsButton {
+                                property <SourceAdapterView> adapter: SourceUi.adapters[index];
+                                text: adapter.limited ? adapter.title + " · " + SourceStrings.limited : adapter.title;
+                                clicked => { root.choose(index); }
+                            }
+                        }
+                        if SourceUi.editor == 2: VerticalLayout {
+                            spacing: Tokens.space-2;
+                            Note { text: SourceStrings.mode; }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Tokens.space-2;
+                                for mode[index] in root.adapter.modes: SettingsButton {
+                                    text: mode.title;
+                                    pressed-state: index == root.mode-index;
+                                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                    clicked => {
+                                        root.mode-index = index;
+                                        SourceUi.notice = "";
+                                        SourceUi.show-app-link = false;
+                                    }
+                                }
+                            }
+                            if !root.mode.channel-from-signin: SettingsInput {
+                                text <=> root.channel;
+                                label: root.adapter.input-label;
+                                placeholder: root.adapter.input-label;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                            }
+                            if root.mode.channel-from-signin: Note {
+                                text: root.mode-index == root.original-mode-index && root.channel != ""
+                                    ? root.channel : SourceStrings.account-channel;
+                            }
+                            if root.mode.sign-in: HorizontalLayout {
+                                spacing: Tokens.space-2;
+                                alignment: start;
+                                if root.mode.account != "": Note {
+                                    text: root.mode.account;
+                                    vertical-alignment: center;
+                                }
+                                SettingsButton {
+                                    text: SourceUi.signing-in ? SettingsStrings.cancel
+                                        : root.mode.signed-in ? SourceStrings.sign-out : SourceStrings.sign-in;
+                                    enabled: !SourceUi.busy;
+                                    clicked => {
+                                        if SourceUi.signing-in {
+                                            SourceUi.cancel-sign-in(root.adapter.id, root.mode.id);
+                                        } else if root.mode.signed-in {
+                                            SourceUi.sign-out(root.adapter.id, root.mode.id);
+                                        } else {
+                                            SourceUi.sign-in(root.adapter.id, root.mode.id);
+                                        }
+                                    }
+                                }
+                                if SourceUi.accounts-error != "": SettingsButton {
+                                    text: SourceStrings.sign-out;
+                                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                    clicked => { SourceUi.sign-out(root.adapter.id, root.mode.id); }
+                                }
+                            }
+                            if SourceUi.accounts-error != "": Note { text: SourceUi.accounts-error; }
+                            if SourceUi.signing-in: Note { text: SourceStrings.waiting-sign-in; }
+                            if root.mode.capabilities != "": Note { text: root.mode.capabilities; }
+                            if root.source-id != "": SettingsButton {
+                                text: SourceStrings.enabled;
+                                pressed-state: root.collect;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                clicked => { root.collect = !root.collect; }
+                            }
+                            if root.mode.send: SettingsButton {
+                                text: SourceStrings.sending;
+                                pressed-state: root.send;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                clicked => { root.send = !root.send; }
+                            }
+                            if root.source-id == "" && root.adapter.choice-key != "": SettingsButton {
+                                text: root.adapter.choice-label;
+                                pressed-state: root.choice;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                clicked => { root.choice = !root.choice; }
+                            }
+                        }
+                        if SourceUi.editor == 3 && root.channel != "": Note { text: root.channel; }
+                        if SourceUi.notice != "": Note { text: SourceUi.notice; }
+                        if SourceUi.editor == 2 && SourceUi.show-app-link: SettingsButton {
+                            text: SourceStrings.open-apps;
+                            clicked => { root.close(); root.open-apps(); }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: Tokens.space-2;
+                            if SourceUi.editor == 2 && root.source-id == "": SettingsButton {
+                                text: SourceStrings.back;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                clicked => { SourceUi.notice = ""; SourceUi.editor = 1; }
+                            }
+                            SettingsButton {
+                                text: SettingsStrings.cancel;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                clicked => { root.close(); }
+                            }
+                            if SourceUi.editor >= 2: SettingsButton {
+                                text: SourceUi.editor == 3 ? SettingsStrings.remove : SettingsStrings.save;
+                                kind: ButtonKind.primary;
+                                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                                clicked => {
+                                    if SourceUi.editor == 3 {
+                                        SourceUi.remove(root.source-id);
+                                    } else {
+                                        SourceUi.save(root.source-id, root.adapter.id, root.mode.id,
+                                            root.channel, root.collect, root.mode.send && root.send,
+                                            root.adapter.choice-key, root.choice, root.mode.channel-from-signin);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
+    in-out property <bool> show-sources;
     in property <string> page-title;
     in property <string> page-help;
     in property <[PlatformAppView]> apps;
@@ -226,16 +597,17 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> notice;
     in property <bool> action-error;
     in-out property <string> editor;
-    pure callback matches-topic(string) -> bool;
+    pure callback matches-topic(string, bool) -> bool;
     callback back();
     callback reload();
     callback save(string, string, string);
     callback remove(string);
 
-    property <bool> matches: root.matches-topic(search.text);
+    property <bool> matches-apps: root.matches-topic(search.text, false);
+    property <bool> matches-sources: root.matches-topic(search.text, true);
     property <PlatformAppView> selected;
     property <bool> removing;
-    property <bool> editing: root.editor != "";
+    property <bool> editing: root.editor != "" || SourceUi.editor != 0;
 
     function open(app: PlatformAppView, remove-app: bool) {
         root.notice = "";
@@ -269,14 +641,21 @@ export component SettingsPage inherits Rectangle {
                     placeholder: SettingsStrings.search;
                     enabled: !root.editing;
                 }
-                if root.matches: SettingsButton {
+                if root.matches-sources: SettingsButton {
+                    text: SourceStrings.sources;
+                    kind: ButtonKind.ghost;
+                    pressed-state: root.show-sources;
+                    enabled: !root.editing;
+                    clicked => { root.show-sources = true; search.text = ""; }
+                }
+                if root.matches-apps: SettingsButton {
                     text: SettingsStrings.platform-apps;
                     kind: ButtonKind.ghost;
-                    pressed-state: true;
+                    pressed-state: !root.show-sources;
                     enabled: !root.editing;
-                    clicked => { search.text = ""; }
+                    clicked => { root.show-sources = false; search.text = ""; }
                 }
-                if !root.matches: Note { text: SettingsStrings.no-settings; }
+                if !root.matches-sources && !root.matches-apps: Note { text: SettingsStrings.no-settings; }
             }
             Rectangle {
                 x: parent.width - self.width;
@@ -284,7 +663,11 @@ export component SettingsPage inherits Rectangle {
                 background: Tokens.line-soft;
             }
         }
-        Flickable {
+        if root.show-sources: SourcesPage {
+            horizontal-stretch: 1;
+            open-apps => { root.show-sources = false; search.text = ""; }
+        }
+        if !root.show-sources: Flickable {
             interactive: !root.editing;
             mouse-drag-pan-enabled: false;
             horizontal-stretch: 1;
@@ -324,7 +707,7 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    if root.editing: Rectangle {
+    if root.editor != "": Rectangle {
         background: Tokens.color-depth.transparentize(50%);
         TouchArea {}
 

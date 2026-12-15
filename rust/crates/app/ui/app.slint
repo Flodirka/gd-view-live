@@ -3,9 +3,11 @@
 import { Tokens, Theme } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
-import { SettingsPage, SettingsStrings, PlatformAppView } from "settings.slint";
+import { SettingsPage, SettingsStrings, PlatformAppView, SetupPage } from "settings.slint";
+import { SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourceRowView } from "sources.slint";
 
-export { Theme, IconName, SettingsStrings, PlatformAppView }
+export { Theme, IconName, SettingsStrings, PlatformAppView, SourceUi, SourceStrings,
+    SourceAdapterView, SourceModeView, SourceRowView }
 
 export enum Place { stream, setup, overlays, automation, settings }
 
@@ -40,8 +42,9 @@ export component AppWindow inherits Window {
     in-out property <string> platform-app-notice;
     in property <bool> platform-app-error;
     in-out property <string> platform-app-editor;
-    property <bool> platform-dialog-open: root.platform-app-editor != "";
-    pure callback matches-settings-topic(string) -> bool;
+    property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0;
+    in-out property <bool> settings-sources: true;
+    pure callback matches-settings-topic(string, bool) -> bool;
     callback platform-apps-reload();
     callback platform-app-save(string, string, string);
     callback platform-app-remove(string);
@@ -224,6 +227,7 @@ export component AppWindow inherits Window {
 
         if root.place == Place.settings: SettingsPage {
             vertical-stretch: 1;
+            show-sources <=> root.settings-sources;
             page-title: root.view.title;
             page-help: root.view.text;
             apps: root.platform-apps;
@@ -232,14 +236,27 @@ export component AppWindow inherits Window {
             notice <=> root.platform-app-notice;
             action-error: root.platform-app-error;
             editor <=> root.platform-app-editor;
-            matches-topic(query) => { return root.matches-settings-topic(query); }
+            matches-topic(query, sources) => { return root.matches-settings-topic(query, sources); }
             back => { root.place-selected(root.workspace-place); }
             reload => { root.platform-apps-reload(); }
             save(adapter, id, value) => { root.platform-app-save(adapter, id, value); }
             remove(adapter) => { root.platform-app-remove(adapter); }
         }
 
-        if root.place != Place.settings: Rectangle {
+        if root.place == Place.setup: SetupPage {
+            vertical-stretch: 1;
+            open-sources => {
+                root.settings-sources = true;
+                root.place-selected(Place.settings);
+            }
+            open-apps => {
+                root.settings-sources = false;
+                root.place-selected(Place.settings);
+            }
+            open-overlays => { root.place-selected(Place.overlays); }
+        }
+
+        if root.place != Place.settings && root.place != Place.setup: Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Tokens.space-5;

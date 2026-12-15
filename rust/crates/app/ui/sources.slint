@@ -1,0 +1,88 @@
+export struct SourceModeView {
+    id: string,
+    title: string,
+    sign-in: bool,
+    signed-in: bool,
+    account: string,
+    channel-from-signin: bool,
+    send: bool,
+    capabilities: string,
+}
+
+export struct SourceAdapterView {
+    id: string,
+    title: string,
+    limited: bool,
+    input-label: string,
+    modes: [SourceModeView],
+    preferred-mode: int,
+    choice-key: string,
+    choice-label: string,
+    choice-selected: bool,
+}
+
+export struct SourceRowView {
+    id: string,
+    title: string,
+    channel: string,
+    status: string,
+    mode: string,
+    limited: bool,
+    connected: bool,
+    needs-app: bool,
+    adapter-index: int,
+    mode-index: int,
+    enabled: bool,
+    send: bool,
+    retry: bool,
+}
+
+export global SourceUi {
+    in property <[SourceAdapterView]> adapters;
+    in property <[SourceRowView]> rows;
+    in property <[SourceRowView]> connected;
+    in property <bool> any-app-required;
+    in property <string> accounts-error;
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <bool> signing-in;
+    in-out property <int> editor;
+    in-out property <string> notice;
+    in-out property <bool> show-app-link;
+    callback reload();
+    callback save(string, string, string, string, bool, bool, string, bool, bool);
+    callback remove(string);
+    callback retry(string);
+    callback sign-in(string, string);
+    callback cancel-sign-in(string, string);
+    callback sign-out(string, string);
+    pure callback filter-adapters([SourceAdapterView], string) -> [int];
+}
+
+export global SourceStrings {
+    in property <string> setup;
+    in property <string> sources;
+    in property <string> website-first;
+    in property <string> apps-hint;
+    in property <string> app-required;
+    in property <string> overlays-hint;
+    in property <string> open-sources;
+    in property <string> open-apps;
+    in property <string> open-overlays;
+    in property <string> add;
+    in property <string> edit;
+    in property <string> no-sources;
+    in property <string> loading;
+    in property <string> find;
+    in property <string> no-platforms;
+    in property <string> limited;
+    in property <string> mode;
+    in property <string> sign-in;
+    in property <string> sign-out;
+    in property <string> waiting-sign-in;
+    in property <string> account-channel;
+    in property <string> enabled;
+    in property <string> sending;
+    in property <string> confirm-remove;
+    in property <string> back;
+}

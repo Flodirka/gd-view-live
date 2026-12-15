@@ -14,4 +14,5 @@ pub mod locale;
 pub mod platform_apps;
 pub mod session;
 pub mod shell;
+pub mod sources;
 pub mod theme;

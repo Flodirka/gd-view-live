@@ -77,13 +77,20 @@ async fn editing_clients_changes_only_the_saved_flags_in_the_view() {
     assert_eq!(missing.code, CoreErrorCode::ClientIdMissing);
     save_pair("client-two", " ").execute(&core).await.unwrap();
     assert_eq!(rows(&core, &locale).await, expected);
+    core.shutdown().await.unwrap();
 
+    let core = start(&profile);
+    assert_eq!(rows(&core, &locale).await, expected);
     Action::Remove("youtube".into())
         .execute(&core)
         .await
         .unwrap();
     expected[1].id_set = false;
     expected[1].secret_set = false;
+    assert_eq!(rows(&core, &locale).await, expected);
+    core.shutdown().await.unwrap();
+
+    let core = start(&profile);
     assert_eq!(rows(&core, &locale).await, expected);
     core.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(profile);
