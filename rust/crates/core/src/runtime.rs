@@ -568,9 +568,12 @@ async fn run(
     let _ = hook;
 
     #[cfg(feature = "diagnostics")]
-    let recorder = hub
-        .as_ref()
-        .and_then(|hub| crate::diagnostics::start(&profile, &events, hub));
+    let recorder = crate::diagnostics::start(
+        &profile,
+        &events,
+        hub.as_ref(),
+        relay_error.as_ref().map(|error| error.code),
+    );
 
     let mut signins: std::collections::HashMap<
         (String, SourceMode, AccountRole),

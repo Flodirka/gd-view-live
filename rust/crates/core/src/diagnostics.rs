@@ -1,8 +1,10 @@
 //! Opt-in test builds only. Only counters and declared enum values leave this module.
-use crate::{CoreEvent, HubEvent, HubHandle, SessionState, SourceMode, SourceState};
+use crate::{CoreErrorCode, CoreEvent, HubEvent, HubHandle, SessionState, SourceMode, SourceState};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, oneshot};
@@ -10,25 +12,254 @@ use tokio::task::JoinHandle;
 
 const MAX_SAMPLES: usize = 6 * 60 * 4;
 
+#[cfg(windows)]
+mod windows;
+
+#[cfg(test)]
+mod regression;
+
+#[derive(Default, Serialize)]
+struct Durations {
+    count: u64,
+    total_ms: u128,
+    max_ms: u128,
+    last_ms: Option<u128>,
+}
+
+impl Durations {
+    fn add(&mut self, elapsed: Duration) {
+        let ms = elapsed.as_millis();
+        self.count += 1;
+        self.total_ms += ms;
+        self.max_ms = self.max_ms.max(ms);
+        self.last_ms = Some(ms);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConnectionState {
+    Connecting,
+    Connected,
+    Reconnecting,
+    Switched,
+    Error,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ModeAttribution {
+    #[default]
+    Unknown,
+    SingleObservedMode,
+    Mixed,
+    Incomplete,
+}
+
+#[derive(Default, Serialize)]
+struct AuxiliaryConnection {
+    available: Option<bool>,
+    unavailable_events: u64,
+    recovery: Durations,
+    #[serde(skip)]
+    lost_at: Option<Instant>,
+}
+
+impl AuxiliaryConnection {
+    fn update(&mut self, available: bool, now: Instant) {
+        if self.available == Some(available) {
+            return;
+        }
+        self.available = Some(available);
+        if available {
+            if let Some(lost) = self.lost_at.take() {
+                self.recovery.add(now.saturating_duration_since(lost));
+            }
+        } else {
+            self.unavailable_events += 1;
+            self.lost_at = Some(now);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.available = None;
+        self.lost_at = None;
+    }
+}
+
 #[derive(Default, Serialize)]
 struct Source {
     #[serde(skip)]
     id: u64,
     number: usize,
     mode: Option<SourceMode>,
+    mode_changes: u64,
+    mode_attribution: ModeAttribution,
+    state: Option<ConnectionState>,
+    starts: u64,
     connected_events: u64,
     reconnecting_events: u64,
+    disconnects: u64,
+    switches: u64,
+    startup: Durations,
+    recovery: Durations,
+    eventsub: AuxiliaryConnection,
+    #[serde(skip)]
+    starting_at: Option<Instant>,
+    #[serde(skip)]
+    lost_at: Option<Instant>,
     published: u64,
     accepted_parts: u64,
     rejected_sends: u64,
     last_error: Option<crate::CoreErrorCode>,
+    errors_by_code: BTreeMap<&'static str, u64>,
+    other_errors: u64,
+    hub: HubSourceCounts,
+}
+
+impl Source {
+    fn error(&mut self, code: crate::CoreErrorCode) {
+        self.last_error = Some(code);
+        let name = code.as_str();
+        if let Some(count) = self.errors_by_code.get_mut(name) {
+            *count += 1;
+        } else if self.errors_by_code.len() < 16 {
+            self.errors_by_code.insert(name, 1);
+        } else {
+            self.other_errors += 1;
+        }
+    }
+
+    fn state_changed(&mut self, state: SourceState, mode: SourceMode, now: Instant) {
+        use ConnectionState as State;
+        if self.mode.is_some_and(|previous| previous != mode) {
+            self.mode_changes += 1;
+            self.mode_attribution = ModeAttribution::Mixed;
+            self.reset_state();
+        } else if self.mode_attribution == ModeAttribution::Unknown {
+            self.mode_attribution = ModeAttribution::SingleObservedMode;
+        }
+        self.mode = Some(mode);
+        self.state = Some(match state {
+            SourceState::Connecting => {
+                self.starts += 1;
+                self.starting_at = Some(now);
+                self.lost_at = None;
+                self.eventsub.clear();
+                State::Connecting
+            }
+            SourceState::Connected => {
+                self.connected_events += 1;
+                if let Some(started) = self.starting_at.take() {
+                    self.startup.add(now.saturating_duration_since(started));
+                }
+                if let Some(lost) = self.lost_at.take() {
+                    self.recovery.add(now.saturating_duration_since(lost));
+                }
+                State::Connected
+            }
+            SourceState::Reconnecting { code } => {
+                self.reconnecting_events += 1;
+                self.error(code);
+                if self.lost_at.is_none() {
+                    self.disconnects += 1;
+                    self.lost_at = Some(now);
+                }
+                State::Reconnecting
+            }
+            SourceState::Switched { code, .. } => {
+                self.switches += 1;
+                self.error(code);
+                if self.state == Some(State::Connected) {
+                    self.disconnects += 1;
+                    self.lost_at = Some(now);
+                }
+                self.eventsub.clear();
+                State::Switched
+            }
+            SourceState::Error { code } => {
+                self.error(code);
+                if self.state == Some(State::Connected) {
+                    self.disconnects += 1;
+                }
+                self.reset_state();
+                State::Error
+            }
+            SourceState::Stopped => {
+                self.reset_state();
+                State::Stopped
+            }
+        });
+    }
+
+    fn reset_state(&mut self) {
+        self.state = None;
+        self.starting_at = None;
+        self.lost_at = None;
+        self.eventsub.clear();
+    }
 }
 
 #[derive(Default, Serialize)]
 struct Counts {
-    session: SessionState,
+    session: Option<SessionState>,
     sources: Vec<Source>,
-    missed: u64,
+    missed_core_events: u64,
+    missed_hub_events: u64,
+    source_limit_events: u64,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct HubMeasurements(Arc<Mutex<HubCounts>>);
+
+#[derive(Clone, Default)]
+struct HubCounts {
+    sources: Vec<(u64, HubSourceCounts)>,
+    source_limit_events: u64,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct HubSourceCounts {
+    pub(crate) ingress_payloads: u64,
+    pub(crate) unpublished_payloads: u64,
+    pub(crate) relay_enqueued: u64,
+    pub(crate) attempted_sends: u64,
+    pub(crate) completed_sends: u64,
+    pub(crate) failed_sends: u64,
+    pub(crate) planned_parts: u64,
+    pub(crate) attempted_parts: u64,
+    pub(crate) accepted_parts: u64,
+    pub(crate) failed_parts: u64,
+    #[serde(skip)]
+    pub(crate) departed: bool,
+}
+
+fn enabled() -> bool {
+    std::env::var("GDV_DIAGNOSTICS").as_deref() == Ok("1")
+}
+
+impl HubMeasurements {
+    pub(crate) fn enabled() -> Option<Self> {
+        enabled().then(Self::default)
+    }
+
+    pub(crate) fn update(&self, id: u64, change: impl FnOnce(&mut HubSourceCounts)) {
+        let mut counts = self.0.lock().unwrap();
+        if let Some((_, row)) = counts.sources.iter_mut().find(|(source, _)| *source == id) {
+            change(row);
+        } else if counts.sources.len() < 64 {
+            let mut row = HubSourceCounts::default();
+            change(&mut row);
+            counts.sources.push((id, row));
+        } else {
+            counts.source_limit_events += 1;
+        }
+    }
+
+    fn snapshot(&self) -> HubCounts {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 impl Counts {
@@ -37,33 +268,42 @@ impl Counts {
             return self.sources.get_mut(i);
         }
         if self.sources.len() == 64 {
-            self.missed += 1;
+            self.source_limit_events += 1;
             return None;
         }
         self.sources.push(Source {
             id,
             number: self.sources.len() + 1,
+            mode_attribution: if self.missed_core_events == 0 {
+                ModeAttribution::Unknown
+            } else {
+                ModeAttribution::Incomplete
+            },
             ..Source::default()
         });
         self.sources.last_mut()
     }
 
     fn core(&mut self, event: CoreEvent) {
+        self.core_at(event, Instant::now());
+    }
+
+    fn core_at(&mut self, event: CoreEvent, now: Instant) {
         match event {
-            CoreEvent::SessionChanged { status } => self.session = status.state,
+            CoreEvent::SessionChanged { status } => self.session = Some(status.state),
             CoreEvent::SourceState { info } => {
-                let Some(row) = self.source(info.id.0) else {
-                    return;
-                };
-                row.mode = Some(info.mode);
-                match info.state {
-                    SourceState::Connected => row.connected_events += 1,
-                    SourceState::Reconnecting { code } => {
-                        row.reconnecting_events += 1;
-                        row.last_error = Some(code);
-                    }
-                    SourceState::Error { code } => row.last_error = Some(code),
-                    _ => {}
+                if let Some(row) = self.source(info.id.0) {
+                    row.state_changed(info.state, info.mode, now);
+                }
+            }
+            CoreEvent::SourceConnection {
+                source_id,
+                connection,
+                available,
+            } if connection == "eventsub" => {
+                // A fixed transport code is mapped here. Never serialize the name supplied by an adapter.
+                if let Some(row) = self.source(source_id.0) {
+                    row.eventsub.update(available, now);
                 }
             }
             _ => {}
@@ -85,10 +325,25 @@ impl Counts {
             HubEvent::SendRefused { source_id, code } => {
                 if let Some(row) = self.source(source_id) {
                     row.rejected_sends += 1;
-                    row.last_error = Some(code);
+                    row.error(code);
                 }
             }
         }
+    }
+
+    fn core_lagged(&mut self, n: u64) {
+        self.missed_core_events += n;
+        self.session = None;
+        for source in &mut self.sources {
+            source.reset_state();
+            if source.mode_attribution != ModeAttribution::Mixed {
+                source.mode_attribution = ModeAttribution::Incomplete;
+            }
+        }
+    }
+
+    fn hub_lagged(&mut self, n: u64) {
+        self.missed_hub_events += n;
     }
 }
 
@@ -109,19 +364,32 @@ type Recorder = (oneshot::Sender<()>, JoinHandle<()>);
 pub(super) fn start(
     profile: &Path,
     events: &broadcast::Sender<CoreEvent>,
-    hub: &HubHandle,
+    hub: Option<&HubHandle>,
+    relay_start_error: Option<CoreErrorCode>,
 ) -> Option<Recorder> {
-    if std::env::var("GDV_DIAGNOSTICS").as_deref() != Ok("1") {
+    if !enabled() {
         return None;
     }
+    let measurements = hub
+        .and_then(|hub| hub.measurements.clone())
+        .unwrap_or_default();
     let file = output(profile)
         .map_err(|e| log::warn!("code=diagnostics_open reason={:?}", e.kind()))
         .ok()?;
     let (stop, done) = oneshot::channel();
     let core = events.subscribe();
-    let messages = hub.subscribe();
+    let messages = hub.map(HubHandle::subscribe);
     let task = tokio::spawn(async move {
-        if let Err(e) = record(tokio::fs::File::from_std(file), core, messages, done).await {
+        if let Err(e) = record_with_measurements(
+            tokio::fs::File::from_std(file),
+            core,
+            messages,
+            done,
+            measurements,
+            relay_start_error,
+        )
+        .await
+        {
             log::warn!("code=diagnostics_write reason={:?}", e.kind());
         }
     });
@@ -133,6 +401,7 @@ fn drain<T: Clone>(
     rx: &mut broadcast::Receiver<T>,
     counts: &mut Counts,
     apply: fn(&mut Counts, T),
+    lagged: fn(&mut Counts, u64),
 ) {
     let mut remaining = rx.len();
     while remaining > 0 {
@@ -142,7 +411,7 @@ fn drain<T: Clone>(
                 remaining -= 1;
             }
             Err(broadcast::error::TryRecvError::Lagged(n)) => {
-                counts.missed += n;
+                lagged(counts, n);
                 remaining = remaining.saturating_sub(n as usize);
             }
             Err(_) => break,
@@ -150,45 +419,110 @@ fn drain<T: Clone>(
     }
 }
 
+#[cfg(test)]
 async fn record(
+    file: tokio::fs::File,
+    core: broadcast::Receiver<CoreEvent>,
+    hub: broadcast::Receiver<HubEvent>,
+    done: oneshot::Receiver<()>,
+) -> io::Result<()> {
+    record_with_measurements(
+        file,
+        core,
+        Some(hub),
+        done,
+        HubMeasurements::default(),
+        None,
+    )
+    .await
+}
+
+async fn record_with_measurements(
     mut file: tokio::fs::File,
     mut core: broadcast::Receiver<CoreEvent>,
-    mut hub: broadcast::Receiver<HubEvent>,
+    mut hub: Option<broadcast::Receiver<HubEvent>>,
     mut done: oneshot::Receiver<()>,
+    measurements: HubMeasurements,
+    relay_start_error: Option<CoreErrorCode>,
 ) -> io::Result<()> {
     use broadcast::error::RecvError;
     let start = Instant::now();
     let mut timer = tokio::time::interval(Duration::from_secs(15));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut counts = Counts::default();
+    let mut counts = Counts {
+        session: Some(SessionState::default()),
+        ..Counts::default()
+    };
     let revision = option_env!("GDV_BUILD_REVISION")
         .filter(|s| (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let logical_cpus = std::thread::available_parallelism().ok().map(|n| n.get());
+    #[cfg(windows)]
+    let installed_ram_bytes = windows::installed_ram_bytes();
+    #[cfg(not(windows))]
+    let installed_ram_bytes: Option<u64> = None;
     let mut samples = 0;
+    let hub_available = hub.is_some();
     loop {
         let result = tokio::select! {
             _ = &mut done => Err(RecvError::Closed),
             _ = timer.tick() => Ok(false),
-            event = core.recv() => event.map(|e| { counts.core(e); true }),
-            event = hub.recv() => event.map(|e| { counts.hub(e); true }),
+            event = core.recv() => match event {
+                Ok(event) => { counts.core(event); Ok(true) }
+                Err(RecvError::Lagged(n)) => { counts.core_lagged(n); Ok(true) }
+                Err(RecvError::Closed) => Err(RecvError::Closed),
+            },
+            event = async {
+                match &mut hub {
+                    Some(receiver) => receiver.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match event {
+                Ok(event) => { counts.hub(event); Ok(true) }
+                Err(RecvError::Lagged(n)) => { counts.hub_lagged(n); Ok(true) }
+                Err(RecvError::Closed) => Err(RecvError::Closed),
+            },
         };
         let finish = match result {
             Ok(true) => continue,
             Ok(false) => false,
-            Err(RecvError::Lagged(n)) => {
-                counts.missed += n;
-                continue;
-            }
-            Err(RecvError::Closed) => {
-                drain(&mut core, &mut counts, Counts::core);
-                drain(&mut hub, &mut counts, Counts::hub);
+            Err(_) => {
+                drain(&mut core, &mut counts, Counts::core, Counts::core_lagged);
+                if let Some(hub) = &mut hub {
+                    drain(hub, &mut counts, Counts::hub, Counts::hub_lagged);
+                }
                 true
             }
         };
         samples += 1;
+        let hub = measurements.snapshot();
+        let mut hub_rows_omitted = 0;
+        for (id, measurement) in hub.sources {
+            if counts.sources.len() < 64 || counts.sources.iter().any(|row| row.id == id) {
+                let row = counts.source(id).expect("existing or available source row");
+                if measurement.departed {
+                    row.reset_state();
+                    row.state = Some(ConnectionState::Stopped);
+                }
+                row.hub = measurement;
+            } else {
+                hub_rows_omitted += 1;
+            }
+        }
+        #[cfg(windows)]
+        let current_process = windows::current_process();
+        #[cfg(not(windows))]
+        let current_process: Option<()> = None;
         let sample = serde_json::json!({
-            "version": 1, "build": env!("CARGO_PKG_VERSION"), "revision": revision,
+            "version": 2, "build": env!("CARGO_PKG_VERSION"), "revision": revision,
             "elapsed_ms": start.elapsed().as_millis(), "finished": finish,
-            "limit": samples == MAX_SAMPLES, "counts": counts
+            "limit": samples == MAX_SAMPLES,
+            "machine": { "available_logical_cpus": logical_cpus, "installed_ram_bytes": installed_ram_bytes },
+            "current_process": current_process,
+            "hub_available": hub_available,
+            "relay_start_error": relay_start_error,
+            "hub_source_limit_events": hub.source_limit_events,
+            "hub_rows_omitted": hub_rows_omitted,
+            "counts": counts
         });
         let mut line = serde_json::to_vec(&sample)?;
         line.push(b'\n');
@@ -203,8 +537,72 @@ async fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CoreErrorCode, HubMessage, SessionStatus};
+    use crate::{HubMessage, SessionStatus};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn relay_bind_failure_still_records_core_and_process_samples() {
+        // Run the normal opt-in path without changing the environment of other tests.
+        if !enabled() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("GDV_DIAGNOSTICS", "1")
+                .args([
+                    "--exact",
+                    "diagnostics::tests::relay_bind_failure_still_records_core_and_process_samples",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let dir = crate::temp_profile("diagnostic-relay-bind");
+        let listener = std::net::TcpListener::bind((crate::relay::DEFAULT_HOST, 0)).unwrap();
+        let core = crate::runtime::start(crate::CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(listener.local_addr().unwrap().port()),
+            overlay_port: Some(0),
+            overlay_root: Some(dir.clone()),
+            test_control_port: None,
+        })
+        .unwrap();
+        assert_eq!(
+            core.relay_status().await.unwrap_err().code,
+            CoreErrorCode::PortInUse
+        );
+        core.shutdown().await.unwrap();
+
+        let data = std::fs::read_to_string(dir.join("diagnostics/run-01.jsonl")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let last: serde_json::Value = serde_json::from_str(data.lines().last().unwrap()).unwrap();
+        assert_eq!(last["finished"], true);
+        assert_eq!(last["hub_available"], false);
+        assert_eq!(last["relay_start_error"], "port_in_use");
+        assert_eq!(last["counts"]["session"], "idle");
+        #[cfg(windows)]
+        assert!(last["current_process"]["private_bytes"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn cumulative_counts_are_marked_mixed_after_mode_switch() {
+        let now = Instant::now();
+        let mut row = Source::default();
+        row.state_changed(SourceState::Connected, SourceMode::Api, now);
+        let first = serde_json::to_value(&row).unwrap();
+        assert_eq!(first["mode_attribution"], "single_observed_mode");
+
+        row.state_changed(SourceState::Connecting, SourceMode::Website, now);
+        let second = serde_json::to_value(&row).unwrap();
+        assert_eq!(second["mode"], "website");
+        assert_eq!(second["mode_attribution"], "mixed");
+        assert_eq!(second["mode_changes"], 1);
+        assert_eq!(second["connected_events"], 1);
+    }
 
     #[tokio::test]
     async fn shutdown_flushes_pending_counts_without_identifiers_or_text() {
@@ -224,9 +622,9 @@ mod tests {
             .unwrap();
         let message = HubMessage {
             source_tid: Some(source_id),
-            source_adapter_id: "private_adapter".into(),
+            source_adapter_id: "fixture_private_adapter".into(),
             payload: json!({
-                "chatname": "private_name", "chatmessage": "private_text",
+                "chatname": "fixture_private_name", "chatmessage": "fixture_private_text",
                 "url": "https://test.invalid/secret"
             }),
         };
@@ -234,8 +632,8 @@ mod tests {
         messages
             .send(HubEvent::ReplyRouted {
                 source_id,
-                adapter_id: "private_adapter".into(),
-                text: "private_reply".into(),
+                adapter_id: "fixture_private_adapter".into(),
+                text: "fixture_private_reply".into(),
                 bot: false,
             })
             .unwrap();
@@ -248,7 +646,7 @@ mod tests {
         stop.send(()).unwrap();
         record(file, core, hub, done).await.unwrap();
         let data = std::fs::read_to_string(dir.join("diagnostics/run-01.jsonl")).unwrap();
-        for value in ["private_", "secret", "912345678", "test.invalid"] {
+        for value in ["fixture_private_", "secret", "912345678", "test.invalid"] {
             assert!(!data.contains(value));
         }
         let last: serde_json::Value = serde_json::from_str(data.lines().last().unwrap()).unwrap();
