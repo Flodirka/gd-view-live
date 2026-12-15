@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 
 const MAX_SAMPLES: usize = 6 * 60 * 4;
+const MAX_RUNS: usize = 16;
 
 #[cfg(windows)]
 mod windows;
@@ -347,16 +348,48 @@ impl Counts {
     }
 }
 
+fn run_number(name: &std::ffi::OsStr) -> Option<u64> {
+    name.to_str()?
+        .strip_prefix("run-")?
+        .strip_suffix(".jsonl")?
+        .parse()
+        .ok()
+}
+
+fn run_path(dir: &Path, number: u64) -> std::path::PathBuf {
+    dir.join(format!("run-{number:06}.jsonl"))
+}
+
+// The newest run always records. The oldest runs are removed so at most MAX_RUNS remain.
 fn output(profile: &Path) -> io::Result<std::fs::File> {
     let dir = profile.join("diagnostics");
     std::fs::create_dir_all(&dir)?;
-    for slot in 1..=16 {
-        match std::fs::File::create_new(dir.join(format!("run-{slot:02}.jsonl"))) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+    let mut runs: Vec<u64> = std::fs::read_dir(&dir)?
+        .filter_map(|entry| run_number(&entry.ok()?.file_name()))
+        .collect();
+    runs.sort_unstable();
+    let mut next = runs.last().map_or(1, |last| last + 1);
+    for &old in &runs[..runs.len().saturating_sub(MAX_RUNS - 1)] {
+        // A run another program holds open stays; the new run still records.
+        let _ = std::fs::remove_file(run_path(&dir, old));
+    }
+    loop {
+        match std::fs::File::create_new(run_path(&dir, next)) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => next += 1,
             result => return result,
         }
     }
-    Err(io::Error::other("diagnostic slots full"))
+}
+
+#[cfg(test)]
+fn latest_run(profile: &Path) -> String {
+    let dir = profile.join("diagnostics");
+    let last = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| run_number(&entry.unwrap().file_name()))
+        .max()
+        .expect("a recording");
+    std::fs::read_to_string(run_path(&dir, last)).unwrap()
 }
 
 type Recorder = (oneshot::Sender<()>, JoinHandle<()>);
@@ -577,7 +610,7 @@ mod tests {
         );
         core.shutdown().await.unwrap();
 
-        let data = std::fs::read_to_string(dir.join("diagnostics/run-01.jsonl")).unwrap();
+        let data = latest_run(&dir);
         std::fs::remove_dir_all(dir).unwrap();
         let last: serde_json::Value = serde_json::from_str(data.lines().last().unwrap()).unwrap();
         assert_eq!(last["finished"], true);
@@ -645,7 +678,7 @@ mod tests {
             .unwrap();
         stop.send(()).unwrap();
         record(file, core, hub, done).await.unwrap();
-        let data = std::fs::read_to_string(dir.join("diagnostics/run-01.jsonl")).unwrap();
+        let data = latest_run(&dir);
         for value in ["fixture_private_", "secret", "912345678", "test.invalid"] {
             assert!(!data.contains(value));
         }

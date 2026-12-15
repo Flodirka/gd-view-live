@@ -153,7 +153,7 @@ async fn shutdown_reports_overflow_and_counts_the_retained_events() {
     stop.send(()).unwrap();
     record(file, core, hub, done).await.unwrap();
 
-    let data = std::fs::read_to_string(dir.join("diagnostics/run-01.jsonl")).unwrap();
+    let data = latest_run(&dir);
     std::fs::remove_dir_all(dir).unwrap();
     let last: Value = serde_json::from_str(data.lines().last().unwrap()).unwrap();
     assert_eq!(last["version"], 2);
@@ -190,23 +190,25 @@ fn bounds_source_rows_and_keeps_source_inputs_private() {
 }
 
 #[test]
-fn stops_at_the_file_limit_without_replacing_earlier_runs() {
+fn rotation_removes_the_oldest_run_when_slots_are_full() {
     use std::io::Write;
 
-    let dir = crate::temp_profile("diagnostic-file-limit");
-    let mut first = output(&dir).unwrap();
-    first.write_all(b"first run").unwrap();
-    drop(first);
-    for _ in 1..16 {
-        output(&dir).unwrap();
+    let dir = crate::temp_profile("diagnostic-rotation");
+    for run in 1..=MAX_RUNS + 2 {
+        let mut file = output(&dir).unwrap();
+        write!(file, "run {run}").unwrap();
     }
-    let limit = output(&dir);
-    let first = std::fs::read(dir.join("diagnostics/run-01.jsonl")).unwrap();
-    let files = std::fs::read_dir(dir.join("diagnostics")).unwrap().count();
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("diagnostics"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let newest = latest_run(&dir);
     std::fs::remove_dir_all(dir).unwrap();
-    assert!(limit.is_err());
-    assert_eq!(files, 16);
-    assert_eq!(first, b"first run");
+    assert_eq!(names.len(), MAX_RUNS);
+    assert_eq!(names[0], "run-000003.jsonl");
+    assert_eq!(names[MAX_RUNS - 1], "run-000018.jsonl");
+    assert_eq!(newest, format!("run {}", MAX_RUNS + 2));
 }
 
 async fn wait_for_source_state(
@@ -479,7 +481,7 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
             .expect("two-source capture, relay receipt and shutdown");
     let diagnostics = dir.join("diagnostics");
     let data = if recording {
-        Some(std::fs::read_to_string(diagnostics.join("run-01.jsonl")).unwrap())
+        Some(latest_run(&dir))
     } else {
         assert!(
             !diagnostics.exists(),
