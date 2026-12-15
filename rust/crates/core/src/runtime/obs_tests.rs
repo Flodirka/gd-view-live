@@ -403,6 +403,130 @@ async fn obs_starts_once_reconnects_without_stopping_and_stops_only_on_an_event(
 }
 
 #[tokio::test]
+async fn obs_retries_startup_connection_and_starts_on_a_later_event() {
+    let server = Server::local().await;
+    let (dir, handle) = core("obs-startup-retry", TestAdapter::default());
+    let source = handle
+        .source_add("test", SourceMode::Api, "test_channel", true, true)
+        .await
+        .unwrap();
+    let mut events = handle.subscribe();
+    handle
+        .obs_configure(Some(server.config()), None)
+        .await
+        .unwrap();
+    // Reject the first connection before the OBS handshake.
+    let (first, _) = timeout(WAIT, server.0.accept()).await.unwrap().unwrap();
+    drop(first);
+    let waiting = wait_for(&mut events, |s| {
+        s.reason == Some(CoreErrorCode::ObsUnreachable)
+    })
+    .await;
+    assert_eq!(waiting.state, ObsState::Waiting);
+    assert_eq!(waiting.connected_host, None);
+
+    let mut socket = server.connect(false, false).await;
+    let armed = wait_for(&mut events, |s| s.state == ObsState::Armed).await;
+    assert_eq!(armed.reason, None);
+    assert!(!armed.output_active);
+    assert_eq!(
+        handle.session_state().await.unwrap().state,
+        SessionState::Idle
+    );
+
+    send(&mut socket, "started").await;
+    wait_for(&mut events, |s| s.output_active).await;
+    assert_eq!(handle.session_state().await.unwrap().source_ids, [source]);
+    handle.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn obs_reconfigure_replaces_the_listener_and_auto_stop_works_alone() {
+    let first = Server::local().await;
+    let second = Server::local().await;
+    let (dir, handle) = core("obs-reconfigure", TestAdapter::default());
+    let source = handle
+        .source_add("test", SourceMode::Api, "test_channel", true, true)
+        .await
+        .unwrap();
+    let mut events = handle.subscribe();
+    handle
+        .obs_configure(Some(first.config()), None)
+        .await
+        .unwrap();
+    let mut old_socket = first.connect(false, true).await;
+    wait_for(&mut events, |s| s.output_active).await;
+
+    let mut config = second.config();
+    config.auto_start = false;
+    handle
+        .obs_configure(Some(config.clone()), None)
+        .await
+        .unwrap();
+    timeout(WAIT, async {
+        while let Some(Ok(frame)) = old_socket.next().await {
+            if matches!(frame, Message::Close(_)) || old_socket.flush().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the replaced OBS listener kept its socket open");
+
+    let mut socket = second.connect(false, false).await;
+    wait_for(&mut events, |s| s.state == ObsState::Armed).await;
+    assert_eq!(handle.obs_status().await.unwrap().config, Some(config));
+    assert_eq!(handle.session_state().await.unwrap().source_ids, [source]);
+
+    send(&mut socket, "started").await;
+    wait_for(&mut events, |s| s.output_active).await;
+    send(&mut socket, "stopped").await;
+    wait_for(&mut events, |s| !s.output_active).await;
+    assert_eq!(
+        handle.session_state().await.unwrap().state,
+        SessionState::Idle
+    );
+    handle.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn obs_invalid_configuration_preserves_the_listener_and_saved_settings() {
+    let server = Server::local().await;
+    let (dir, handle) = core("obs-invalid-config", TestAdapter::default());
+    let config = server.config();
+    let mut events = handle.subscribe();
+    handle
+        .obs_configure(Some(config.clone()), Some("fixture-password"))
+        .await
+        .unwrap();
+    let mut socket = server.connect(true, false).await;
+    let armed = wait_for(&mut events, |s| s.state == ObsState::Armed).await;
+
+    let mut invalid_config = config.clone();
+    invalid_config.port = 0;
+    let error = handle
+        .obs_configure(Some(invalid_config), Some("wrong"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::InvalidAddress);
+    assert_eq!(handle.obs_status().await.unwrap(), armed);
+    send(&mut socket, "started").await;
+    wait_for(&mut events, |s| s.output_active).await;
+    handle.shutdown().await.unwrap();
+    drop(socket);
+
+    let handle = restart(&dir, Arc::new(TestAdapter::default()));
+    let mut events = handle.subscribe();
+    let _socket = server.connect(true, false).await;
+    let restored = wait_for(&mut events, |s| s.state == ObsState::Armed).await;
+    assert_eq!(restored, armed);
+    handle.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn obs_already_live_starts_enabled_sources_and_reports_failures() {
     let server = Server::local().await;
     let adapter = TestAdapter::default();

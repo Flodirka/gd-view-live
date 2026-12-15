@@ -582,3 +582,37 @@ async fn connect(host: &str, settings: &ObsSettings) -> Result<(WsStream, Signal
     .await
     .map_err(|_| Code::ObsUnreachable)?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    #[test]
+    fn inactive_obs_has_no_background_work() {
+        let profile = crate::temp_profile("obs-inactive-service");
+        let (events, _) = broadcast::channel(16);
+        let mut service = Service::open(&profile, events);
+        let assert_inactive = |service: &mut Service| {
+            assert_eq!(service.status.state, ObsState::Off);
+            assert!(service.task.is_none());
+            assert!(service.receiver.is_none());
+            assert!(service.session.is_none());
+            assert!(service.next().now_or_never().is_none());
+        };
+
+        assert_eq!(service.status.config, None);
+        assert_inactive(&mut service);
+
+        let config = ObsConfig::default();
+        service
+            .configure(Some(ObsSettings::new(config.clone(), None)))
+            .now_or_never()
+            .expect("inactive configuration should complete without a runtime")
+            .unwrap();
+        assert_eq!(service.status.config, Some(config));
+        assert_inactive(&mut service);
+
+        let _ = std::fs::remove_dir_all(profile);
+    }
+}
