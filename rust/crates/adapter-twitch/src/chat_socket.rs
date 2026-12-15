@@ -42,6 +42,7 @@ pub struct ChatSocket {
 }
 
 /// tmi.js `_.justinfan()`: `justinfan` and a number from 1000 to 80999.
+#[cfg(feature = "dev-read-other-channel")]
 fn anonymous_nick() -> String {
     use rand::Rng;
     format!("justinfan{}", rand::rng().random_range(1_000..81_000))
@@ -86,7 +87,10 @@ impl ChatSocket {
         let mut socket = ws::open(&self.url, &[]).await?;
         let nick = match &self.login {
             Some(login) => login.login.to_lowercase(),
+            #[cfg(feature = "dev-read-other-channel")]
             None => anonymous_nick(),
+            #[cfg(not(feature = "dev-read-other-channel"))]
+            None => return Err(CoreError::new(CoreErrorCode::SessionMissing)),
         };
         send(
             &mut socket,
@@ -95,7 +99,10 @@ impl ChatSocket {
         .await?;
         match &self.login {
             Some(login) => send(&mut socket, &format!("PASS oauth:{}", login.token)).await?,
+            #[cfg(feature = "dev-read-other-channel")]
             None => send(&mut socket, "PASS SCHMOOPIIE").await?,
+            #[cfg(not(feature = "dev-read-other-channel"))]
+            None => return Err(CoreError::new(CoreErrorCode::SessionMissing)),
         }
         send(&mut socket, &format!("NICK {nick}")).await?;
         let mut pinged = false;

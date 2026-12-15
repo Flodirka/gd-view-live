@@ -322,6 +322,13 @@ fn source_missing(id: SourceId) -> CoreError {
     CoreError::with_data(CoreErrorCode::SourceMissing, json!({ "source": id.0 }))
 }
 
+fn source_exists(adapter_id: &str, mode: SourceMode) -> CoreError {
+    CoreError::with_data(
+        CoreErrorCode::SourceExists,
+        json!({ "adapter": adapter_id, "mode": mode }),
+    )
+}
+
 fn adapter_missing(adapter_id: &str) -> CoreError {
     CoreError::with_data(
         CoreErrorCode::AdapterMissing,
@@ -667,7 +674,7 @@ impl SourceRunner {
         send: bool,
     ) -> Result<SourceId, CoreError> {
         let adapter = self.adapter_for(adapter_id, mode)?;
-        self.refuse_second(adapter.as_ref(), mode, None)?;
+        self.refuse_second(adapter.as_ref(), mode)?;
         let input = adapter.parse_input(input)?;
         let saved = SavedSource {
             id: SourceId(self.next_id),
@@ -702,23 +709,17 @@ impl SourceRunner {
     }
 
     /// When a mode reads the signed-in channel, refuse a second saved source
-    /// of that adapter and mode (`except` is the source being edited).
-    fn refuse_second(
-        &self,
-        adapter: &dyn Adapter,
-        mode: SourceMode,
-        except: Option<SourceId>,
-    ) -> Result<(), CoreError> {
+    /// of that adapter and mode.
+    fn refuse_second(&self, adapter: &dyn Adapter, mode: SourceMode) -> Result<(), CoreError> {
         let adapter_id = adapter.id();
         let taken = adapter.channel_from_signin(mode)
-            && self.store.list().iter().any(|saved| {
-                saved.adapter_id == adapter_id && saved.mode == mode && Some(saved.id) != except
-            });
+            && self
+                .store
+                .list()
+                .iter()
+                .any(|saved| saved.adapter_id == adapter_id && saved.mode == mode);
         if taken {
-            return Err(CoreError::with_data(
-                CoreErrorCode::SourceExists,
-                json!({ "adapter": adapter_id, "mode": mode }),
-            ));
+            return Err(source_exists(adapter_id, mode));
         }
         Ok(())
     }
@@ -739,7 +740,9 @@ impl SourceRunner {
             .cloned()
             .ok_or_else(|| source_missing(id))?;
         let adapter = self.adapter_for(&saved.adapter_id, mode)?;
-        self.refuse_second(adapter.as_ref(), mode, Some(id))?;
+        if saved.mode != mode {
+            self.refuse_second(adapter.as_ref(), mode)?;
+        }
         let input = adapter.parse_input(input)?;
         let was_enabled = saved.enabled;
         let new_input = saved.input != input;
@@ -1176,6 +1179,18 @@ impl SourceRunner {
         let id = info.id;
         let mode = info.mode;
         info.can_send = false;
+        // Profiles saved before the binding rule can contain multiple rows.
+        // Keep the rows and refuse to launch a second connection.
+        if adapter.channel_from_signin(mode)
+            && self.sources.values().any(|entry| {
+                entry.info.id != id
+                    && entry.info.adapter_id == adapter.id()
+                    && entry.info.mode == mode
+                    && entry.source.is_some()
+            })
+        {
+            return Err(self.report_launch_failure(info, None, source_exists(adapter.id(), mode)));
+        }
         for &engine in adapter.engines(mode).iter().skip(first) {
             info.state = match &cause {
                 Some((from, error)) => {
@@ -1218,16 +1233,25 @@ impl SourceRunner {
                 ),
             ),
         };
+        Err(self.report_launch_failure(info, engine, error))
+    }
+
+    fn report_launch_failure(
+        &self,
+        info: &mut SourceInfo,
+        engine: Option<Engine>,
+        error: CoreError,
+    ) -> CoreError {
         log::error!(
             "code=source_stopped source={} engine={} reason={}",
-            id.0,
+            info.id.0,
             engine.map_or("none", Engine::as_str),
             error.code.as_str()
         );
         info.engine = engine;
         info.state = SourceState::Error { code: error.code };
         self.emit_state(info);
-        Err(error)
+        error
     }
 }
 

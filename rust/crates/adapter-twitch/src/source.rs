@@ -2,9 +2,8 @@
 //! connections, the mapping of what they read, and the send.
 //!
 //! Start-up follows `connect` of 0.2.7 (`twitch.js` 2189-2275): validate the
-//! main token, read the channel and its badges, join the chat, then open
-//! EventSub. Without a main token the chat is read anonymously and EventSub
-//! stays closed. Every task of the source ends when the core stops it.
+//! main token, bind its channel, read its badges, join the chat, then open
+//! EventSub. Every task of the source ends when the core stops it.
 //!
 //! The mapping runs in a task of its own, so a slow Helix lookup never holds
 //! a send. It takes what the connections queued as one batch: one bounded
@@ -159,7 +158,7 @@ pub fn start(
         handle,
         stream,
     };
-    tokio::spawn(run.main(input.value().to_string(), send_rx));
+    tokio::spawn(run.main(input, send_rx));
     Box::new(source)
 }
 
@@ -244,6 +243,7 @@ struct Sender {
     endpoints: Endpoints,
     main: Option<Main>,
     channel_id: Option<String>,
+    read_only: bool,
     joined: Arc<AtomicBool>,
     /// The bot account, read at its first use: `Some(None)` when no bot
     /// token is stored or Twitch refused it.
@@ -251,7 +251,7 @@ struct Sender {
 }
 
 impl Run {
-    async fn main(self, channel: String, mut send_rx: mpsc::UnboundedReceiver<SendRequest>) {
+    async fn main(self, input: SourceInput, mut send_rx: mpsc::UnboundedReceiver<SendRequest>) {
         let stopped = self.handle.stopped();
         tokio::pin!(stopped);
         // Dropping `stop_tx` ends the connections and their retries.
@@ -261,7 +261,7 @@ impl Run {
         let setup = tokio::select! {
             biased;
             _ = &mut stopped => return,
-            setup = self.setup(channel, CaptureQueue { tx, full: full.clone() }, stop_rx) => setup,
+            setup = self.setup(input, CaptureQueue { tx, full: full.clone() }, stop_rx) => setup,
             // Sends while the source starts are refused.
             _ = wait_closed(&mut send_rx) => return,
         };
@@ -295,7 +295,7 @@ impl Run {
     /// when the source failed (the sink has the reason).
     async fn setup(
         &self,
-        channel: String,
+        input: SourceInput,
         captures: CaptureQueue,
         stop: watch::Receiver<()>,
     ) -> Option<(Mapping, Sender)> {
@@ -313,11 +313,34 @@ impl Run {
         if stored && main.is_none() {
             return self.fail(CoreError::new(CoreErrorCode::SessionExpired));
         }
-        let channel = match (&main, crate::normalize_channel(&channel)) {
-            (_, Some(channel)) => channel,
-            (Some((_, account)), None) if !account.login.is_empty() => account.login.clone(),
+        #[cfg(not(feature = "dev-read-other-channel"))]
+        if main.is_none() {
+            return self.fail(CoreError::new(CoreErrorCode::SessionMissing));
+        }
+        let account = main.as_ref().map(|(_, account)| account);
+        #[cfg(feature = "dev-read-other-channel")]
+        let other_channel = crate::normalize_channel(input.value()).filter(|channel| {
+            account.is_none_or(|account| !channel.eq_ignore_ascii_case(&account.login))
+        });
+        #[cfg(not(feature = "dev-read-other-channel"))]
+        let other_channel = None;
+        let read_only = other_channel.is_some() && account.is_some();
+        let (channel, own_id) = match (other_channel, account) {
+            (Some(channel), _) => (channel, None),
+            (None, Some(account))
+                if crate::normalize_channel(&account.login).is_some()
+                    && !account.user_id.is_empty() =>
+            {
+                let bound = SourceInput::Username(account.login.clone());
+                if input != bound {
+                    self.sink.bound(bound);
+                }
+                (account.login.clone(), Some(account.user_id.as_str()))
+            }
             _ => return self.fail(crate::not_a_channel()),
         };
+        let lookup = own_id.unwrap_or(&channel).to_string();
+        let own = own_id.is_some();
         let mut directory = Directory::default();
         let mut channel_id = None;
         let mut broadcaster_type = String::new();
@@ -331,11 +354,7 @@ impl Run {
                 &main.account.login,
             )));
             directory.signed_in = true;
-            let user = match main
-                .helix
-                .users(std::slice::from_ref(&channel), false)
-                .await
-            {
+            let user = match main.helix.users(std::slice::from_ref(&lookup), own).await {
                 Ok(mut found) => found.pop().and_then(|(_, user)| user),
                 Err(error) => return self.fail(error),
             };
@@ -348,7 +367,7 @@ impl Run {
             }
             broadcaster_type = user.broadcaster_type;
             self.stream
-                .set_access(main.helix.clone(), user.id.clone(), &main.account);
+                .set_access(main.helix.clone(), user.id.clone(), &main.account, own);
             channel_id = Some(user.id);
         }
         let joined = Arc::new(AtomicBool::new(false));
@@ -391,6 +410,7 @@ impl Run {
             endpoints: self.endpoints.clone(),
             main,
             channel_id,
+            read_only,
             joined,
             bot: tokio::sync::Mutex::new(None),
         };
@@ -589,6 +609,9 @@ impl Sender {
     /// token is stored, else as the main account (`sendMessage`,
     /// `twitch.js` 3196-3206).
     async fn send(&self, text: &str, flags: SendFlags) -> Result<(), CoreError> {
+        if self.read_only {
+            return Err(CoreError::new(CoreErrorCode::ChannelMismatch));
+        }
         let channel_id = self
             .channel_id
             .as_deref()

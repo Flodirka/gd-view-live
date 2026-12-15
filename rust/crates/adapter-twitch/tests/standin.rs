@@ -159,6 +159,7 @@ fn case_lines(case: &Value) -> Vec<String> {
 /// A guest reads the chat with no token: anonymous log-on, every line of the
 /// signed-out case arrives as 0.2.7 maps it, a dropped connection comes back,
 /// no HTTP request goes out and a send is refused.
+#[cfg(feature = "dev-read-other-channel")]
 #[tokio::test]
 async fn a_guest_reads_the_chat_and_reconnects() {
     logs();
@@ -386,8 +387,25 @@ struct Core {
 
 impl Core {
     fn start(name: &str, standin: &Standin, token: Option<&str>) -> Self {
+        Self::start_with_saved(name, standin, token, &[])
+    }
+
+    fn start_with_saved(
+        name: &str,
+        standin: &Standin,
+        token: Option<&str>,
+        saved: &[gdv_core::runner::SavedSource],
+    ) -> Self {
         let profile = gdv_core::temp_profile(name);
         let _ = std::fs::remove_dir_all(&profile);
+        if !saved.is_empty() {
+            std::fs::create_dir_all(&profile).unwrap();
+            std::fs::write(
+                profile.join(gdv_core::runner::SOURCES_FILE),
+                serde_json::to_vec(&json!({ "version": 1, "sources": saved })).unwrap(),
+            )
+            .unwrap();
+        }
         let kit = Kit::open(&profile);
         if let Some(token) = token {
             kit.credentials
@@ -476,12 +494,87 @@ fn privmsg(n: usize, text: &str) -> String {
     )
 }
 
+#[cfg(not(feature = "dev-read-other-channel"))]
+#[tokio::test]
+async fn a_legacy_profile_keeps_both_rows_and_starts_one_twitch_source() {
+    use gdv_core::runner::{SavedSource, SourceStore};
+
+    let mut standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let first = SourceId(71);
+    let second = SourceId(72);
+    let saved =
+        [(second, "old_other_channel"), (first, "test_channel")].map(|(id, login)| SavedSource {
+            id,
+            adapter_id: "twitch".into(),
+            mode: SourceMode::Api,
+            input: SourceInput::Username(login.into()),
+            enabled: true,
+            send: true,
+        });
+    let mut core =
+        Core::start_with_saved("twitch-legacy-binding", &standin, Some(MAIN_TOKEN), &saved);
+    let session = core.handle.session_start().await.unwrap();
+    assert_eq!(session.source_ids, [first]);
+    assert_eq!(session.failures.len(), 1);
+    assert_eq!(session.failures[0].source_id, second);
+    assert_eq!(session.failures[0].code, CoreErrorCode::SourceExists);
+    core.wait_for(first, &SourceState::Connected).await;
+    assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
+
+    let blocked = core.handle.source_restart(second).await.unwrap_err();
+    assert_eq!(blocked.code, CoreErrorCode::SourceExists);
+    assert_eq!(
+        standin
+            .heard_within("JOIN", Duration::from_millis(100))
+            .await,
+        0
+    );
+    assert_eq!(
+        standin
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/validate")
+            .count(),
+        1
+    );
+    core.handle
+        .source_edit(second, SourceMode::Api, "old_other_channel", false, true)
+        .await
+        .unwrap();
+    let store = SourceStore::open(&core.profile);
+    assert_eq!(store.list().len(), 2);
+    assert!(
+        !store
+            .list()
+            .iter()
+            .find(|row| row.id == second)
+            .unwrap()
+            .enabled
+    );
+
+    core.handle.source_stop(first).await.unwrap();
+    core.handle.source_restart(second).await.unwrap();
+    core.wait_for(second, &SourceState::Connected).await;
+    assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
+    core.handle.shutdown().await.unwrap();
+}
+
 /// `source_stop` ends the chat connection and its retries; after a restart
 /// one connection runs, and each message reaches the hub once.
 #[tokio::test]
 async fn stop_and_restart_through_the_core_leave_one_connection() {
-    let mut standin = Standin::start(Answers::default()).await;
-    let mut core = Core::start("twitch-standin-stop", &standin, None);
+    let mut standin = Standin::start(Answers {
+        tokens: main_account(),
+        users: case_users("affiliate"),
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-standin-stop", &standin, Some(MAIN_TOKEN));
     let id = core.start_source().await;
     assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
 
@@ -522,9 +615,8 @@ async fn stop_and_restart_through_the_core_leave_one_connection() {
     core.handle.shutdown().await.unwrap();
 }
 
-/// After sign-out the running source reads as a guest and cannot send as
-/// the removed account; the account list is empty. Signed in again, the
-/// source sends as the account.
+/// Signing out stops the use of the main token. Signing in again restores
+/// the ability to send to its channel.
 #[tokio::test]
 async fn signout_ends_the_use_of_the_token() {
     let mut standin = Standin::start(Answers {
@@ -546,10 +638,26 @@ async fn signout_ends_the_use_of_the_token() {
         standin.heard("PASS").await,
         format!("PASS oauth:{MAIN_TOKEN}")
     );
-    assert_eq!(standin.heard("PASS").await, "PASS SCHMOOPIIE");
-    core.wait_for(id, &SourceState::Connected).await;
-    let error = core.handle.send_text(id, "after", false).await.unwrap_err();
-    assert_eq!(error.code, CoreErrorCode::SessionMissing);
+    if cfg!(feature = "dev-read-other-channel") {
+        assert_eq!(standin.heard("PASS").await, "PASS SCHMOOPIIE");
+        core.wait_for(id, &SourceState::Connected).await;
+        let error = core.handle.send_text(id, "after", false).await.unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::SessionMissing);
+    } else {
+        core.wait_for(
+            id,
+            &SourceState::Error {
+                code: CoreErrorCode::SessionMissing,
+            },
+        )
+        .await;
+        assert_eq!(
+            standin
+                .heard_within("PASS", Duration::from_millis(100))
+                .await,
+            0
+        );
+    }
     assert_eq!(standin.chat_sends(), 1);
     assert!(core.handle.accounts().await.unwrap().is_empty());
 
@@ -1431,6 +1539,7 @@ async fn a_source_without_the_edit_scope_is_read_only() {
 
 /// A guest source reads no stream state: its fields stay unavailable, the
 /// total is partial and no HTTP request goes out.
+#[cfg(feature = "dev-read-other-channel")]
 #[tokio::test]
 async fn a_guest_source_reads_no_stream_state() {
     logs();
@@ -1447,4 +1556,149 @@ async fn a_guest_source_reads_no_stream_state() {
         standin.requests().is_empty(),
         "a guest makes no HTTP request"
     );
+}
+
+#[cfg(not(feature = "dev-read-other-channel"))]
+#[tokio::test]
+async fn no_main_token_stops_before_a_network_connection() {
+    let mut standin = Standin::start(Answers::default()).await;
+    let mut source = Running::start("twitch-standin-no-main", &standin, None);
+    match source.next().await {
+        SourceSignal::Failed(error) => assert_eq!(error.code, CoreErrorCode::SessionMissing),
+        other => panic!("expected session_missing, got {other:?}"),
+    }
+    assert!(standin.requests().is_empty());
+    assert_eq!(
+        standin
+            .heard_within("CAP REQ", Duration::from_millis(100))
+            .await,
+        0
+    );
+}
+
+#[cfg(not(feature = "dev-read-other-channel"))]
+#[tokio::test]
+async fn a_saved_source_binds_only_the_signed_in_channel() {
+    for (profile, input) in [
+        ("twitch-binding-empty", ""),
+        ("twitch-binding-own", "test_channel"),
+        ("twitch-binding-other", "other_channel"),
+    ] {
+        const BOT_TOKEN: &str = "standin-binding-bot-token";
+        let mut tokens = main_account();
+        tokens.insert(
+            BOT_TOKEN.into(),
+            json!({
+                "client_id": "client-one", "login": "test_bot", "user_id": "1002",
+                "scopes": ["user:write:chat", "user:bot"]
+            }),
+        );
+        let mut standin = Standin::start(Answers {
+            tokens,
+            users: case_users("affiliate"),
+            ..Answers::default()
+        })
+        .await;
+        let mut core = Core::start(profile, &standin, Some(MAIN_TOKEN));
+        core.kit
+            .credentials
+            .set_api_token(
+                "twitch",
+                AccountRole::Bot,
+                &ApiToken {
+                    access_token: BOT_TOKEN.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let id = core
+            .handle
+            .source_add("twitch", SourceMode::Api, input, true, true)
+            .await
+            .unwrap();
+        let duplicate = core
+            .handle
+            .source_add("twitch", SourceMode::Api, "other_channel", true, true)
+            .await
+            .unwrap_err();
+        assert_eq!(duplicate.code, CoreErrorCode::SourceExists);
+        core.handle.source_restart(id).await.unwrap();
+        core.wait_for(id, &SourceState::Connected).await;
+        assert_eq!(standin.heard("JOIN").await, "JOIN #test_channel");
+        assert_eq!(
+            core.handle.sources().await.unwrap()[0].input.value(),
+            "test_channel"
+        );
+        let saved =
+            std::fs::read_to_string(core.profile.join(gdv_core::runner::SOURCES_FILE)).unwrap();
+        assert!(saved.contains("test_channel"));
+        assert!(!saved.contains("other_channel"));
+        standin.say(&privmsg(1, "signed-in channel"));
+        assert_eq!(
+            core.published_within(Duration::from_millis(500)).await,
+            ["signed-in channel"]
+        );
+        core.handle.send_text(id, "reply", false).await.unwrap();
+        core.handle.send_text(id, "bot reply", true).await.unwrap();
+        let requests = standin.requests();
+        assert!(requests.iter().any(|r| r.path == "/helix/users?id=1001"));
+        assert!(!requests.iter().any(|r| r.path.contains("other_channel")));
+        assert!(requests.iter().any(|r| r.path == "/helix/chat/messages"
+            && r.body["broadcaster_id"] == "1001"
+            && r.body["sender_id"] == "1001"));
+        assert!(requests.iter().any(|r| r.path == "/helix/chat/messages"
+            && r.body["broadcaster_id"] == "1001"
+            && r.body["sender_id"] == "1002"));
+        core.handle.shutdown().await.unwrap();
+    }
+}
+
+#[cfg(feature = "dev-read-other-channel")]
+#[tokio::test]
+async fn a_development_source_reads_another_channel_without_writes() {
+    let mut users = case_users("affiliate");
+    users.insert(
+        "other_channel".into(),
+        json!({
+            "id": "1003", "login": "other_channel", "broadcaster_type": "affiliate"
+        }),
+    );
+    let mut standin = Standin::start(Answers {
+        tokens: main_account(),
+        users,
+        ..Answers::default()
+    })
+    .await;
+    let mut core = Core::start("twitch-standin-other", &standin, Some(MAIN_TOKEN));
+    let id = core
+        .handle
+        .source_add("twitch", SourceMode::Api, "other_channel", true, true)
+        .await
+        .unwrap();
+    core.handle.source_restart(id).await.unwrap();
+    core.wait_for(id, &SourceState::Connected).await;
+    assert_eq!(standin.heard("JOIN").await, "JOIN #other_channel");
+    assert_eq!(
+        core.handle.sources().await.unwrap()[0].input.value(),
+        "other_channel"
+    );
+    standin.say(
+        &privmsg(1, "another channel")
+            .replace("test_channel", "other_channel")
+            .replace("room-id=1001", "room-id=1003"),
+    );
+    assert_eq!(
+        core.published_within(Duration::from_millis(500)).await,
+        ["another channel"]
+    );
+    for bot in [false, true] {
+        let error = core.handle.send_text(id, "reply", bot).await.unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::ChannelMismatch);
+    }
+    assert!(core.handle.stream_snapshot().await.unwrap().sources[0]
+        .stream
+        .edit
+        .is_empty());
+    assert_eq!(standin.chat_sends(), 0);
+    core.handle.shutdown().await.unwrap();
 }

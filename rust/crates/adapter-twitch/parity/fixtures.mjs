@@ -71,7 +71,7 @@ function fixture(name, covers, caseName) {
     name,
     settings: input.settings || {},
     steps: [
-      sourceStep(input),
+      sourceStep({ ...input, signedIn: true }),
       { platform: { method: 'twitch_frames', params: frames } },
       ...expectSteps(rows),
       { expect_none: { listener: 'window', wait_ms: 1200 } },
@@ -121,7 +121,7 @@ function split(text, max) {
 }
 
 const fixtures = [
-  fixture('twitch-api-chat-guest', ['B2:capture-message', 'B2:capture-html', 'B2:capture-badges'], 'irc-signed-out'),
+  fixture('twitch-api-chat-basic', ['B2:capture-message', 'B2:capture-html', 'B2:capture-badges'], 'irc-signed-out'),
   fixture('twitch-api-chat-signed-in', ['B2:capture-message', 'B2:capture-badges', 'B2:capture-donation', 'B2:capture-events'], 'irc-signed-in'),
   fixture('twitch-api-chat-text-only', ['B2:capture-textonly'], 'irc-text-only'),
   fixture('twitch-api-chat-filters', ['B2:capture-message'], 'irc-filters'),

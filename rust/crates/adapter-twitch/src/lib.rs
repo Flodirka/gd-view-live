@@ -160,6 +160,10 @@ impl Adapter for Twitch {
         &[SourceMode::Api]
     }
 
+    fn channel_from_signin(&self, mode: SourceMode) -> bool {
+        mode == SourceMode::Api && cfg!(not(feature = "dev-read-other-channel"))
+    }
+
     fn capabilities(&self, _mode: SourceMode) -> Capabilities {
         Capabilities {
             capture: CaptureCapabilities {
