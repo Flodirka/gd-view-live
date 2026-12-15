@@ -15,6 +15,7 @@ use std::sync::RwLock;
 pub const SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const PROFILE_ENV: &str = "GDV_PROFILE_DIR";
+pub(crate) const WIDGET_SETTINGS_KEY: &str = "overlay_widgets";
 
 /// Top-level keys that the core services own (file layout, overlay token,
 /// relay port, stream id, on/off state) and the window (place and size, theme,
@@ -23,6 +24,7 @@ pub const CORE_KEYS: &[&str] = &[
     "schema_version",
     "localMediaLibrary",
     "localWebSocket",
+    WIDGET_SETTINGS_KEY,
     "streamID",
     "state",
     "app_window",

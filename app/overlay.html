@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>GD View Live overlay</title>
+<script src="./js/local-server-url.js"></script>
+<script src="./shared/platform-look.js"></script>
+<script src="./shared/gdv-schema.js"></script>
+<script src="./shared/gdv-render.js"></script>
+<script src="./overlays/chat.js"></script>
+<script src="./shared/gdv-overlay-page.js"></script>
+<style>#overlay{height:100vh}</style>
+</head>
+<body>
+<div id="overlay"></div>
+<script>GDVOverlayPage.start(document.getElementById('overlay'), false);</script>
+</body>
+</html>

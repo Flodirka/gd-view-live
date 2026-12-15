@@ -921,6 +921,11 @@ async fn run(
                 .await
                 .and_then(|notice| {
                     settings.set(&key, value)?;
+                    if let (Some(server), Some(frame)) =
+                        (&relay, overlay::widget_settings_changed(&key))
+                    {
+                        let _ = server.publish(frame.to_string());
+                    }
                     let key = port_parent(&key).map(String::from).unwrap_or(key);
                     let _ = events.send(CoreEvent::SettingsChanged { key });
                     if let Some(notice) = notice {

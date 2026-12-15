@@ -2,7 +2,8 @@
 //!
 //! Wire protocol: one JSON request per frame with `id`, `method`, `params`;
 //! one JSON response with the same `id` and `result` or `error`.
-//! Methods: `reset`, `inject_capture`, `command`, `state`, `send_log`. A
+//! Methods: `reset`, `inject_capture`, `command`, `state`, `send_log`,
+//! `settings_set`, `media_add`. A
 //! test host that links adapters adds methods of its own through
 //! [`ControlExtension`].
 
@@ -160,6 +161,23 @@ async fn dispatch(method: &str, params: &Value, ctx: &Context) -> Result<Value, 
             "needs_hub": false,
         })),
         "send_log" => Ok(Value::Array(ctx.adapter.take_sends().await)),
+        // The editor's write: any key, core keys included, through the same command.
+        "settings_set" => {
+            let key = params["key"]
+                .as_str()
+                .ok_or_else(|| CoreError::new(CoreErrorCode::ProtocolError))?;
+            ctx.handle
+                .settings_set(key, params.get("value").cloned().unwrap_or(Value::Null))
+                .await?;
+            Ok(json!({ "state": true }))
+        }
+        "media_add" => {
+            let path = params["path"]
+                .as_str()
+                .ok_or_else(|| CoreError::new(CoreErrorCode::ProtocolError))?;
+            let asset = ctx.handle.media_add(std::path::Path::new(path)).await?;
+            serde_json::to_value(asset).map_err(|_| CoreError::new(CoreErrorCode::ProtocolError))
+        }
         "stream_start" => {
             let id = ctx
                 .handle
@@ -347,6 +365,67 @@ mod tests {
         assert_eq!(reset["state"], json!(true));
         next_settings_changed(&mut events, "probe").await;
         assert_eq!(handle.settings_get("probe").await.unwrap(), json!(true));
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn settings_set_reaches_open_overlays_and_media_add_registers_a_file() {
+        let dir = crate::settings::temp_profile("test-control-widget");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("frame.svg");
+        std::fs::write(&image, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        let control_port = free_port();
+        let handle = runtime::start(CoreConfig {
+            profile: Some(dir.clone()),
+            relay_port: Some(0),
+            overlay_port: Some(0),
+            overlay_root: Some(dir.clone()),
+            test_control_port: Some(control_port),
+        })
+        .unwrap();
+        let room = control_call(control_port, "state", json!({})).await["room"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let relay_port = handle.relay_status().await.unwrap().port;
+        let (mut viewer, _) = tokio_tungstenite::connect_async(format!(
+            "ws://127.0.0.1:{relay_port}/join/{room}/4/3"
+        ))
+        .await
+        .unwrap();
+
+        let visual = json!({ "style": { "foreground": "#123456" } });
+        let saved = control_call(
+            control_port,
+            "settings_set",
+            json!({ "key": "overlay_widgets.w1", "value": visual }),
+        )
+        .await;
+        assert_eq!(saved["state"], json!(true));
+        let frame = timeout(Duration::from_secs(2), viewer.next())
+            .await
+            .expect("no settings frame")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap(),
+            json!({ "overlay_settings_changed": { "widget_id": "w1" }, "out": 4 })
+        );
+        assert_eq!(
+            handle.settings_get("overlay_widgets.w1").await.unwrap(),
+            visual
+        );
+
+        let asset = control_call(
+            control_port,
+            "media_add",
+            json!({ "path": image.to_string_lossy() }),
+        )
+        .await;
+        assert!(asset["id"].as_str().unwrap().starts_with("asset_"));
+        assert_eq!(asset["kind"], json!("image"));
         handle.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

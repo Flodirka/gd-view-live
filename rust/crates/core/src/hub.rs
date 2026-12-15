@@ -1052,7 +1052,10 @@ impl HubRuntime {
             }
             "testAlert" => {
                 // `sendToDestinations(request.payload)`: straight to the dock.
-                if let Some(payload) = frame.get("payload").filter(|value| value.is_object()) {
+                if let Some(payload) = frame
+                    .get("payload")
+                    .filter(|value| value.is_object() && !crate::stream::reserved_frame(value))
+                {
                     let mut payload = payload.clone();
                     if payload.get("id").is_none() {
                         self.next_id += 1;
@@ -1781,6 +1784,26 @@ mod tests {
         reflection["tid"] = json!(71);
         test.hub.inject_capture(reflection).unwrap();
         assert!(published(&mut test.events).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hub_commands_do_not_republish_core_only_frames() {
+        let mut test = test_hub("hub-reserved-frames", make_test_registry(), json!({})).await;
+        let settings = json!({ crate::overlay::SETTINGS_CHANGED: { "widget_id": null } });
+        for frame in [
+            json!({ "cmd": "testAlert", "payload": settings }),
+            json!({ "cmd": "fakemsg", "value": settings }),
+        ] {
+            test.hub.frame(frame).await.unwrap();
+        }
+        assert!(published(&mut test.events).await.is_empty());
+
+        // An ordinary alert still goes out.
+        test.hub
+            .frame(json!({ "cmd": "testAlert", "payload": { "event": "follow" } }))
+            .await
+            .unwrap();
+        assert_eq!(published(&mut test.events).await.len(), 1);
     }
 
     /// A hub with one running source (id 71) and the replies already sent

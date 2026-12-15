@@ -7,11 +7,15 @@ use serde_json::Value;
 use std::{future::Future, pin::Pin};
 use tokio::sync::watch;
 
+/// Frames only the core may send. The relay, `fakemsg` and `testAlert` drop them
+/// when a client sends them.
 pub(crate) fn reserved_frame(frame: &Value) -> bool {
-    matches!(
-        frame.get("event").and_then(Value::as_str),
-        Some("stream_snapshot" | "viewer_update" | "viewer_updates")
-    ) || frame.get("action").and_then(Value::as_str) == Some("requestViewerCount")
+    frame.get(crate::overlay::SETTINGS_CHANGED).is_some()
+        || matches!(
+            frame.get("event").and_then(Value::as_str),
+            Some("stream_snapshot" | "viewer_update" | "viewer_updates")
+        )
+        || frame.get("action").and_then(Value::as_str) == Some("requestViewerCount")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
