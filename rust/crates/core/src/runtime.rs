@@ -655,7 +655,7 @@ async fn run(
             }
             CoreCommand::SessionStart { reply } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.start_session().await),
+                    Some(hub) => reply.send(hub.start_session(None).await),
                     None => reply.send(Err(no_hub())),
                 };
             }

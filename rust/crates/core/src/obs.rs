@@ -1,10 +1,7 @@
 //! OBS only reports output state. The hub owns the chat session.
 use crate::credentials::Vault;
 use crate::transport::{ws, Backoff, WsStream};
-use crate::{
-    CoreError, CoreErrorCode as Code, CoreEvent, HubHandle, SessionFailure, SessionState,
-    SessionStatus,
-};
+use crate::{CoreError, CoreErrorCode as Code, CoreEvent, HubHandle, SessionState};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -12,7 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -107,8 +104,7 @@ pub(crate) enum Signal {
         active: bool,
         from_event: bool,
     },
-    Session(SessionStatus),
-    RefreshSession,
+    SessionFailure,
     Output(bool),
     Lost(Code),
 }
@@ -119,12 +115,7 @@ pub(crate) struct Service {
     events: broadcast::Sender<CoreEvent>,
     task: Option<tokio::task::JoinHandle<()>>,
     receiver: Option<mpsc::Receiver<Signal>>,
-    session: Option<SessionWatch>,
-}
-
-struct SessionWatch {
-    events: broadcast::Receiver<CoreEvent>,
-    failures: Vec<SessionFailure>,
+    session_failures: Option<(watch::Sender<()>, watch::Receiver<()>)>,
 }
 
 impl Service {
@@ -135,7 +126,7 @@ impl Service {
             events,
             task: None,
             receiver: None,
-            session: None,
+            session_failures: None,
         };
         match service.read() {
             Ok(settings) => service.install(settings),
@@ -192,7 +183,7 @@ impl Service {
             .as_ref()
             .is_some_and(|settings| settings.config.auto_start)
         {
-            self.session = None;
+            self.session_failures = None;
         }
         let mut status = ObsStatus {
             notice: self.status.notice,
@@ -248,33 +239,16 @@ impl Service {
                     Some(signal) => return signal,
                     None => self.receiver = None,
                 },
-                event = async {
-                    match self.session.as_mut() {
-                        Some(session) => session.events.recv().await,
+                failure = async {
+                    match self.session_failures.as_mut() {
+                        Some((_, failures)) => failures.changed().await,
                         None => std::future::pending().await,
                     }
-                } => match event {
-                    Ok(CoreEvent::SessionChanged { status }) => return Signal::Session(status),
-                    Err(broadcast::error::RecvError::Lagged(_)) => return Signal::RefreshSession,
-                    Err(broadcast::error::RecvError::Closed) => self.session = None,
-                    _ => {}
+                } => match failure {
+                    Ok(()) => return Signal::SessionFailure,
+                    Err(_) => self.session_failures = None,
                 },
             }
-        }
-    }
-
-    fn check_session(&mut self, session: SessionStatus, status: &mut ObsStatus) {
-        if session.state == SessionState::Idle {
-            self.session = None;
-        } else if let Some(watch) = &mut self.session {
-            if session
-                .failures
-                .iter()
-                .any(|failure| !watch.failures.contains(failure))
-            {
-                status.notice = Some(Code::AutoStartSourceFailed);
-            }
-            watch.failures = session.failures;
         }
     }
 
@@ -291,14 +265,15 @@ impl Service {
             }
             _ => {}
         }
-        let events = self.events.subscribe();
-        match hub.start_session().await {
+        // Keep unread failures when a new OBS session starts before the notice is processed.
+        let (failure_tx, _) = self
+            .session_failures
+            .get_or_insert_with(|| watch::channel(()));
+        match hub.start_session(Some(failure_tx.clone())).await {
             Ok(session) => {
-                self.session = Some(SessionWatch {
-                    events,
-                    failures: Vec::new(),
-                });
-                self.check_session(session, status);
+                if !session.failures.is_empty() {
+                    status.notice = Some(Code::AutoStartSourceFailed);
+                }
             }
             Err(error) if error.code == Code::SessionNoSource => {
                 status.notice = Some(Code::AutoStartNoSource);
@@ -321,17 +296,8 @@ impl Service {
         let mut status = self.status.clone();
         let newly_connected = matches!(signal, Signal::Connected { .. });
         let (active, from_event) = match signal {
-            Signal::RefreshSession => {
-                if let Some(hub) = hub {
-                    if let Ok(session) = hub.session_state().await {
-                        self.check_session(session, &mut status);
-                    }
-                }
-                self.publish(status);
-                return;
-            }
-            Signal::Session(session) => {
-                self.check_session(session, &mut status);
+            Signal::SessionFailure => {
+                status.notice = Some(Code::AutoStartSourceFailed);
                 self.publish(status);
                 return;
             }
@@ -588,6 +554,96 @@ mod tests {
     use super::*;
     use futures_util::FutureExt;
 
+    #[tokio::test]
+    async fn obs_retains_a_source_failure_when_the_shared_events_lag() {
+        use crate::hub::{start_hub, HubConfig};
+        use crate::testkit::TestAdapter;
+        use crate::{Engine, Registry, SettingsStore, SourceMode, SourceStore};
+        use std::sync::Arc;
+
+        let profile = crate::temp_profile("obs-session-event-lag");
+        let (events, mut public_events) = broadcast::channel(32);
+        let relay = crate::relay::start(
+            &crate::relay::RelayConfig {
+                port: 0,
+                ..Default::default()
+            },
+            broadcast::channel(8).0,
+        )
+        .await
+        .unwrap();
+        let adapter = Arc::new(TestAdapter::default());
+        let mut registry = Registry::new();
+        registry.register(adapter.clone());
+        let hub = start_hub(HubConfig {
+            registry: Arc::new(registry),
+            settings: Arc::new(SettingsStore::open(&profile).unwrap()),
+            relay: relay.clone(),
+            core_events: events.clone(),
+            stream_id: "test-room".into(),
+            first_source_id: 1,
+            sources: SourceStore::open(&profile),
+            stream_demand: tokio::sync::watch::channel(0).0,
+        })
+        .await;
+        let source = hub
+            .add_source("test", SourceMode::Api, "test_channel".into(), true, true)
+            .await
+            .unwrap();
+        let mut service = Service::open(&profile, events.clone());
+        let mut status = ObsStatus::default();
+        service.start_session(Some(&hub), &mut status).await;
+        assert_eq!(status.notice, None);
+
+        let wait_for_failure = |mut receiver: broadcast::Receiver<CoreEvent>| async move {
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    if let CoreEvent::SessionChanged { status } = receiver.recv().await.unwrap() {
+                        if status
+                            .failures
+                            .iter()
+                            .any(|failure| failure.source_id == source)
+                        {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        };
+        let auto_events = events.subscribe();
+        adapter.fail(Engine::Api, Code::SessionExpired).unwrap();
+        wait_for_failure(auto_events).await;
+        hub.stop_session().await.unwrap();
+        hub.start_session(None).await.unwrap();
+        assert!(hub.session_state().await.unwrap().failures.is_empty());
+
+        for _ in 0..32 {
+            events.send(CoreEvent::Shutdown).unwrap();
+        }
+        assert!(matches!(
+            public_events.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        ));
+
+        let signal = timeout(Duration::from_secs(2), service.next())
+            .await
+            .unwrap();
+        service.update(signal, Some(&hub)).await;
+        assert_eq!(service.status.notice, Some(Code::AutoStartSourceFailed));
+        service.dismiss();
+
+        let manual_events = events.subscribe();
+        adapter.fail(Engine::Api, Code::SessionExpired).unwrap();
+        wait_for_failure(manual_events).await;
+        assert!(service.next().now_or_never().is_none());
+        assert_eq!(service.status.notice, None);
+        hub.stop_session().await.unwrap();
+        relay.stop();
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
     #[test]
     fn inactive_obs_has_no_background_work() {
         let profile = crate::temp_profile("obs-inactive-service");
@@ -597,7 +653,7 @@ mod tests {
             assert_eq!(service.status.state, ObsState::Off);
             assert!(service.task.is_none());
             assert!(service.receiver.is_none());
-            assert!(service.session.is_none());
+            assert!(service.session_failures.is_none());
             assert!(service.next().now_or_never().is_none());
         };
 

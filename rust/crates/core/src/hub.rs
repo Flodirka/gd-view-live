@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 /// Maximum age of the duplicate window (10 seconds, matching JS).
 const DUPLICATE_WINDOW_MS: u64 = 10_000;
@@ -131,8 +131,12 @@ pub enum HubEvent {
 }
 
 impl HubHandle {
-    pub(crate) async fn start_session(&self) -> Result<SessionStatus, CoreError> {
-        self.ask(|reply| HubCommand::StartSession { reply }).await
+    pub(crate) async fn start_session(
+        &self,
+        failures: Option<watch::Sender<()>>,
+    ) -> Result<SessionStatus, CoreError> {
+        self.ask(|reply| HubCommand::StartSession { failures, reply })
+            .await
     }
 
     pub(crate) async fn session_state(&self) -> Result<SessionStatus, CoreError> {
@@ -339,6 +343,7 @@ impl HubHandle {
 
 enum HubCommand {
     StartSession {
+        failures: Option<watch::Sender<()>>,
         reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
     },
     SessionState {
@@ -1280,8 +1285,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 }
                 Some(command) = command_rx.recv() => {
                     match command {
-                        HubCommand::StartSession { reply } => {
-                            let result = runtime.runner.start_session();
+                        HubCommand::StartSession { failures, reply } => {
+                            let result = runtime.runner.start_session(failures);
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }

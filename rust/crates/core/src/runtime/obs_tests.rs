@@ -412,7 +412,7 @@ async fn obs_retries_startup_connection_and_starts_on_a_later_event() {
         .unwrap();
     let mut events = handle.subscribe();
     handle
-        .obs_configure(Some(server.config()), None)
+        .obs_configure(Some(server.config()), Some("fixture-password"))
         .await
         .unwrap();
     // Reject the first connection before the OBS handshake.
@@ -425,7 +425,7 @@ async fn obs_retries_startup_connection_and_starts_on_a_later_event() {
     assert_eq!(waiting.state, ObsState::Waiting);
     assert_eq!(waiting.connected_host, None);
 
-    let mut socket = server.connect(false, false).await;
+    let mut socket = server.connect(true, false).await;
     let armed = wait_for(&mut events, |s| s.state == ObsState::Armed).await;
     assert_eq!(armed.reason, None);
     assert!(!armed.output_active);
