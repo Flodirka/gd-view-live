@@ -328,6 +328,8 @@ impl HubHandle {
                 engine: crate::adapter::Engine::Api,
                 launch: 0,
                 signal: crate::adapter::SourceSignal::Payload(payload),
+                #[cfg(feature = "diagnostics")]
+                queued_at: std::time::Instant::now(),
             })
             .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))
     }
@@ -1288,6 +1290,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         sources,
         first_source_id,
     );
+    #[cfg(feature = "diagnostics")]
+    let runner = runner.measured(handle.measurements.clone());
     let mut runtime = HubRuntime {
         registry,
         settings,
@@ -1327,7 +1331,7 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                 Some(ingest) = ingest_rx.recv() => {
                     #[cfg(feature = "diagnostics")]
                     let capture = matches!(&ingest.signal, crate::SourceSignal::Payload(_))
-                        .then_some(ingest.source_id.0);
+                        .then_some((ingest.source_id.0, ingest.queued_at, std::time::Instant::now()));
                     let published = match runtime.runner.signal(ingest) {
                         Some(crate::runner::Delivery::Payload(payload)) => {
                             runtime.process_capture(payload).await.is_some()
@@ -1340,11 +1344,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                         None => false,
                     };
                     #[cfg(feature = "diagnostics")]
-                    if let (Some(source), Some(measurements)) = (capture, &runtime.measurements) {
-                        measurements.update(source, |row| {
-                            row.ingress_payloads += 1;
-                            row.unpublished_payloads += u64::from(!published);
-                        });
+                    if let (Some((source, queued_at, dequeued_at)), Some(measurements)) = (capture, &runtime.measurements) {
+                        measurements.dequeued(source, queued_at, dequeued_at, published);
                     }
                     #[cfg(not(feature = "diagnostics"))]
                     let _ = published;

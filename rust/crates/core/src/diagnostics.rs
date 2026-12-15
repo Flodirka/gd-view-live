@@ -237,8 +237,39 @@ struct HubCounts {
     unknown_source_refusals: u64,
 }
 
+/// Microsecond latencies in power-of-two buckets: bucket `b` holds values below `2^b` us
+/// and at least `2^(b-1)` us; the last bucket also holds every longer value.
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct Latency {
+    count: u64,
+    total_us: u64,
+    max_us: u64,
+    log2_us: [u64; 24],
+}
+
+impl Latency {
+    fn add(&mut self, elapsed: Duration) {
+        let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        self.count += 1;
+        self.total_us = self.total_us.saturating_add(us);
+        self.max_us = self.max_us.max(us);
+        self.log2_us[(u64::BITS - us.leading_zeros()).min(23) as usize] += 1;
+    }
+}
+
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct HubSourceCounts {
+    /// Payloads a source's sink queued for the hub (producer side).
+    pub(crate) enqueued_payloads: u64,
+    /// The most payloads of the source waiting in the hub queue at once.
+    pub(crate) peak_queued_payloads: u64,
+    #[serde(skip)]
+    queued_payloads: u64,
+    /// From the sink queueing a payload to the hub taking it.
+    pub(crate) queue_wait_us: Latency,
+    /// From the sink queueing a payload to the core publishing it.
+    pub(crate) publish_latency_us: Latency,
+    /// Payloads the hub took from the queue (consumer side).
     pub(crate) ingress_payloads: u64,
     pub(crate) unpublished_payloads: u64,
     pub(crate) relay_enqueued: u64,
@@ -273,6 +304,32 @@ impl HubMeasurements {
         } else {
             counts.source_limit_events += 1;
         }
+    }
+
+    /// A sink queued a payload.
+    pub(crate) fn enqueued(&self, id: u64) {
+        self.update(id, |row| {
+            row.enqueued_payloads += 1;
+            row.queued_payloads += 1;
+            row.peak_queued_payloads = row.peak_queued_payloads.max(row.queued_payloads);
+        });
+    }
+
+    /// The hub took a payload from the queue and published it or not.
+    pub(crate) fn dequeued(&self, id: u64, queued_at: Instant, taken_at: Instant, published: bool) {
+        let now = Instant::now();
+        self.update(id, |row| {
+            row.ingress_payloads += 1;
+            row.queued_payloads = row.queued_payloads.saturating_sub(1);
+            row.queue_wait_us
+                .add(taken_at.saturating_duration_since(queued_at));
+            if published {
+                row.publish_latency_us
+                    .add(now.saturating_duration_since(queued_at));
+            } else {
+                row.unpublished_payloads += 1;
+            }
+        });
     }
 
     pub(crate) fn contains(&self, id: u64) -> bool {

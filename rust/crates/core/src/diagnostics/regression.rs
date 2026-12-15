@@ -166,6 +166,50 @@ async fn shutdown_reports_overflow_and_counts_the_retained_events() {
     assert_eq!(row["rejected_sends"], 2);
 }
 
+#[tokio::test]
+async fn delayed_consumer_keeps_sent_queued_and_published_totals_apart() {
+    use crate::adapter::{Engine, SourceSink};
+
+    const SENT: u64 = 40;
+    const DELAY: Duration = Duration::from_millis(30);
+    let measurements = HubMeasurements::default();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = SourceSink::new(SourceId(SOURCE_ID), Engine::Api, 1, tx)
+        .measured(Some(measurements.clone()));
+    for sequence in 0..SENT {
+        sink.push(json!({ "sequence": sequence }));
+    }
+    sink.connected();
+
+    let row = |snapshot: HubCounts| snapshot.sources[0].1.clone();
+    let queued = row(measurements.snapshot());
+    assert_eq!(queued.enqueued_payloads, SENT);
+    assert_eq!(queued.peak_queued_payloads, SENT);
+    assert_eq!(queued.ingress_payloads, 0);
+
+    tokio::time::sleep(DELAY).await;
+    let mut published = 0;
+    while let Ok(ingest) = rx.try_recv() {
+        if let crate::SourceSignal::Payload(_) = ingest.signal {
+            // The consumer publishes every other payload.
+            let publish = published % 2 == 0;
+            measurements.dequeued(SOURCE_ID, ingest.queued_at, Instant::now(), publish);
+            published += 1;
+        }
+    }
+    let done = row(measurements.snapshot());
+    assert_eq!(done.enqueued_payloads, SENT);
+    assert_eq!(done.ingress_payloads, SENT);
+    assert_eq!(done.peak_queued_payloads, SENT);
+    assert_eq!(done.unpublished_payloads, SENT / 2);
+    assert_eq!(done.publish_latency_us.count, SENT / 2);
+    assert_eq!(done.queue_wait_us.count, SENT);
+    assert!(done.queue_wait_us.max_us >= DELAY.as_micros() as u64);
+    assert_eq!(done.queue_wait_us.log2_us.iter().sum::<u64>(), SENT);
+    let json = serde_json::to_value(&done).unwrap();
+    assert!(json.get("queued_payloads").is_none());
+}
+
 #[test]
 fn refused_send_to_an_unknown_source_takes_no_source_slot() {
     let mut counts = Counts::default();
@@ -544,6 +588,14 @@ async fn run_two_source_capture(sustained: bool, inject_faults: bool) {
                 "adapter ingress, source {}",
                 index + 1
             );
+            assert_eq!(
+                row["hub"]["enqueued_payloads"],
+                pairs,
+                "adapter enqueue, source {}",
+                index + 1
+            );
+            assert!(row["hub"]["peak_queued_payloads"].as_u64().unwrap() >= 1);
+            assert_eq!(row["hub"]["publish_latency_us"]["count"], pairs);
             assert_eq!(
                 row["hub"]["unpublished_payloads"],
                 0,
