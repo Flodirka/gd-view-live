@@ -223,6 +223,8 @@ struct Counts {
     missed_core_events: u64,
     missed_hub_events: u64,
     source_limit_events: u64,
+    /// Refused sends to a source the recorder has no row for. They take no source slot.
+    unknown_source_refusals: u64,
 }
 
 #[derive(Clone, Default)]
@@ -232,6 +234,7 @@ pub(crate) struct HubMeasurements(Arc<Mutex<HubCounts>>);
 struct HubCounts {
     sources: Vec<(u64, HubSourceCounts)>,
     source_limit_events: u64,
+    unknown_source_refusals: u64,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -270,6 +273,16 @@ impl HubMeasurements {
         } else {
             counts.source_limit_events += 1;
         }
+    }
+
+    pub(crate) fn contains(&self, id: u64) -> bool {
+        let counts = self.0.lock().unwrap();
+        counts.sources.iter().any(|(source, _)| *source == id)
+    }
+
+    /// A refused send to a source the hub does not list. It takes no source slot.
+    pub(crate) fn refused_unknown(&self) {
+        self.0.lock().unwrap().unknown_source_refusals += 1;
     }
 
     fn snapshot(&self) -> HubCounts {
@@ -338,9 +351,12 @@ impl Counts {
                 }
             }
             HubEvent::SendRefused { source_id, code } => {
-                if let Some(row) = self.source(source_id) {
-                    row.rejected_sends += 1;
-                    row.error(code);
+                match self.sources.iter_mut().find(|row| row.id == source_id) {
+                    Some(row) => {
+                        row.rejected_sends += 1;
+                        row.error(code);
+                    }
+                    None => self.unknown_source_refusals += 1,
                 }
             }
         }
@@ -581,6 +597,7 @@ async fn record_with_measurements(
             "hub_available": hub_available,
             "relay_start_error": relay_start_error,
             "hub_source_limit_events": hub.source_limit_events,
+            "hub_unknown_source_refusals": hub.unknown_source_refusals,
             "hub_rows_omitted": hub_rows_omitted,
             "counts": counts
         });

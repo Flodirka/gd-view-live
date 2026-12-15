@@ -940,8 +940,12 @@ impl HubRuntime {
         shown: bool,
         reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,
     ) {
+        // A send to a source the hub neither lists nor measured takes no diagnostic source slot.
         #[cfg(feature = "diagnostics")]
-        if let Some(measurements) = &self.measurements {
+        let listed = self.runner.info(SourceId(id)).is_some()
+            || self.measurements.as_ref().is_some_and(|m| m.contains(id));
+        #[cfg(feature = "diagnostics")]
+        if let (true, Some(measurements)) = (listed, &self.measurements) {
             measurements.update(id, |row| row.attempted_sends += 1);
         }
         let refuse = |events: &broadcast::Sender<HubEvent>,
@@ -949,7 +953,11 @@ impl HubRuntime {
                       error: CoreError| {
             #[cfg(feature = "diagnostics")]
             if let Some(measurements) = &self.measurements {
-                measurements.update(id, |row| row.failed_sends += 1);
+                if listed {
+                    measurements.update(id, |row| row.failed_sends += 1);
+                } else {
+                    measurements.refused_unknown();
+                }
             }
             let _ = events.send(HubEvent::SendRefused {
                 source_id: id,

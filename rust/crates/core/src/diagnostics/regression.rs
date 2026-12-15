@@ -167,6 +167,33 @@ async fn shutdown_reports_overflow_and_counts_the_retained_events() {
 }
 
 #[test]
+fn refused_send_to_an_unknown_source_takes_no_source_slot() {
+    let mut counts = Counts::default();
+    counts.core(source_state(
+        SOURCE_ID,
+        SourceMode::Api,
+        SourceState::Connected,
+    ));
+    for source_id in [SOURCE_ID, SOURCE_ID + 1, SOURCE_ID + 2] {
+        counts.hub(HubEvent::SendRefused {
+            source_id,
+            code: CoreErrorCode::SourceMissing,
+        });
+    }
+    let snapshot = serde_json::to_value(&counts).unwrap();
+    assert_eq!(snapshot["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["sources"][0]["rejected_sends"], 1);
+    assert_eq!(snapshot["unknown_source_refusals"], 2);
+    assert_eq!(snapshot["source_limit_events"], 0);
+
+    let hub = HubMeasurements::default();
+    hub.refused_unknown();
+    let hub = hub.snapshot();
+    assert!(hub.sources.is_empty());
+    assert_eq!(hub.unknown_source_refusals, 1);
+}
+
+#[test]
 fn bounds_source_rows_and_keeps_source_inputs_private() {
     let mut counts = Counts::default();
     let api = |id, state| source_state(id, SourceMode::Api, state);
@@ -182,6 +209,8 @@ fn bounds_source_rows_and_keeps_source_inputs_private() {
     }
     let snapshot: Value = serde_json::from_str(&data).unwrap();
     assert_eq!(snapshot["source_limit_events"], 2);
+    assert_eq!(snapshot["missed_core_events"], 0);
+    assert_eq!(snapshot["missed_hub_events"], 0);
     let sources = snapshot["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 64);
     assert_eq!(sources[0]["number"], 1);
