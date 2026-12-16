@@ -97,13 +97,12 @@
 		var size = visual.size, images = visual.images, log = chat.view === 'Log';
 		var panel = st.background === 'transparent' ? 'transparent' : st.panelColor + alphaHex(st.panelAlpha);
 		var gap = st.padding;
-		var side = ty.sidePadding + (log || cv.padding !== 4 ? cv.padding : 0);
 		var inset = cv.shadow === 'None' ? 0 : 16;
 		var lines = [
 			'html,body{margin:0;background:transparent;overflow:hidden;height:100%}',
 			'.gdv-chat-host{position:relative}',
 			'.gdv-chat{position:absolute;top:' + inset + 'px;right:' + inset + 'px;bottom:' + inset + 'px;left:' + inset + 'px;isolation:isolate;box-sizing:border-box;overflow:hidden;border:' + cv.borderWidth + 'px solid ' + cv.borderColor + ';border-radius:' + cv.radius + 'px;box-shadow:' + shadow(cv.shadow, st.accentColor) + ';background:' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
-			'.gdv-viewport{box-sizing:border-box;height:100%;overflow:hidden;padding:' + cv.padding + 'px ' + side + 'px}',
+			'.gdv-viewport{box-sizing:border-box;height:100%;overflow:hidden;padding:' + cv.padding + 'px ' + ty.sidePadding + 'px}',
 			'.gdv-list{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;justify-content:' + (chat.alignment === 'Top' ? 'flex-start' : 'flex-end') + ';zoom:' + (chat.scale / 100) + '}',
 			'.gdv-bg{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;pointer-events:none}',
 			'.gdv-list>*+*{margin-top:' + (log ? visual.log.lineSpacing : st.spacing) + 'px}',

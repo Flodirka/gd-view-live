@@ -157,6 +157,17 @@ test('legacy settings migrate platform filters and image tags to adapter ids', a
 	assert.equal(p.listNodes()[0].style.backgroundImage, undefined);
 });
 
+test('canvas padding sets the top and bottom inset in both views; side padding sets the sides', async () => {
+	const p = page();
+	const viewport = () => p.appearance().css.match(/\.gdv-viewport\{[^}]*padding:([^;}]*)/)[1];
+	const insets = [];
+	for (const [view, padding] of [['Cards', 3], ['Cards', 4], ['Cards', 5], ['Log', 4]]) {
+		await p.respond({ chat: { view }, canvas: { padding }, typography: { sidePadding: 6 } }, insets.length ? p.refresh() : undefined);
+		insets.push(viewport());
+	}
+	assert.deepEqual(insets, ['3px 6px', '4px 6px', '5px 6px', '4px 6px']);
+});
+
 test('the sliced canvas and frame sit outside the scrolling viewport and clear on refresh', async () => {
 	const p = page();
 	const media = { id: 'asset_' + '2'.repeat(32) };
