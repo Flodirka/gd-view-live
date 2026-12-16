@@ -41,6 +41,8 @@ struct Session {
     id: PageId,
     events: UnboundedSender<PageEvent>,
     cookies: Rc<RefCell<Vec<Cookie>>>,
+    /// Domains of the seeded session; their cookies stay in every snapshot.
+    domains: Rc<[String]>,
     crashed: Rc<Cell<bool>>,
 }
 
@@ -100,10 +102,13 @@ impl Page {
         restrict_requests(&browser, view.environment()).map_err(|_| unavailable())?;
         let mut cookies = spec.cookies.clone();
         sort_cookies(&mut cookies);
+        let mut domains: Vec<_> = cookies.iter().map(|cookie| cookie.domain.clone()).collect();
+        domains.dedup();
         let session = Session {
             id,
             events,
             cookies: Rc::new(RefCell::new(cookies)),
+            domains: domains.into(),
             crashed: Rc::new(Cell::new(false)),
         };
         let manager = cookie_manager(&browser).map_err(|_| unavailable())?;
@@ -342,6 +347,7 @@ fn refresh_cookies(
                 let suffix = cookie.domain.strip_prefix('.');
                 if domain == suffix.unwrap_or(&cookie.domain)
                     || suffix.is_some_and(|suffix| domain.ends_with(&format!(".{suffix}")))
+                    || session.domains.contains(&cookie.domain)
                 {
                     snapshot.push(cookie);
                 }

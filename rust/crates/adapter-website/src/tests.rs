@@ -106,6 +106,21 @@ impl Drop for FakeSite {
     }
 }
 
+/// Deletes the WebView2 data folder of a run, also after a failed assertion.
+struct DataDir(std::path::PathBuf);
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        // The browser process releases the folder shortly after the host closes.
+        for _ in 0..50 {
+            if !self.0.exists() || std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 async fn event_matching(
     receiver: &mut mpsc::UnboundedReceiver<PageEvent>,
     matches: impl Fn(&PageEvent) -> bool,
@@ -145,30 +160,41 @@ async fn message(receiver: &mut mpsc::UnboundedReceiver<PageEvent>, key: &str) -
 #[ignore = "requires Windows WebView2 Runtime and an interactive desktop"]
 async fn hidden_pages_capture_send_restart_and_isolate_sessions() {
     let (site, requests) = FakeSite::start();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = DataDir(std::env::temp_dir().join(format!(
         "gdv-webview2-fixture-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    ));
-    let host = WebView2Host::new(dir.clone());
+    )));
+    let host = WebView2Host::new(dir.0.clone());
     assert!(host.worker.lock().unwrap().is_none());
-    assert!(!dir.exists());
+    assert!(!dir.0.exists());
     let spec = |value: &str| PageSpec {
         address: site.address.clone(),
         document_start: vec!["window.fixture_document_start = true;".into()],
         chrome_shim: true,
-        cookies: vec![Cookie {
-            name: "session".into(),
-            value: value.into(),
-            domain: "127.0.0.1".into(),
-            path: "/".into(),
-            expires: None,
-            secure: false,
-            http_only: true,
-        }],
+        cookies: vec![
+            Cookie {
+                name: "session".into(),
+                value: value.into(),
+                domain: "127.0.0.1".into(),
+                path: "/".into(),
+                expires: None,
+                secure: false,
+                http_only: true,
+            },
+            Cookie {
+                name: "sibling".into(),
+                value: value.into(),
+                domain: "chat.test.invalid".into(),
+                path: "/".into(),
+                expires: None,
+                secure: false,
+                http_only: true,
+            },
+        ],
     };
     let (events, mut first) = mpsc::unbounded_channel();
     let page = timeout(WAIT, host.open(spec("first"), events))
@@ -178,6 +204,16 @@ async fn hidden_pages_capture_send_restart_and_isolate_sessions() {
     let started = message(&mut first, "started").await;
     assert_eq!(started["started"], true);
     assert_eq!(requests.recv_timeout(WAIT).unwrap(), "session=first");
+    let PageEvent::CookiesChanged { cookies, .. } = event_matching(&mut first, |event| {
+        matches!(event, PageEvent::CookiesChanged { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    let mut names: Vec<_> = cookies.iter().map(|cookie| cookie.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["renewed", "session", "sibling"]);
     let callback = started["__gdv_callback"].as_u64().unwrap();
     command(
         &host,
