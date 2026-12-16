@@ -587,7 +587,18 @@ async fn run(
         let _ = ctrl_handle.shutdown().await;
     });
 
-    while let Some(command) = commands.recv().await {
+    let mut obs = crate::obs::Service::open(&profile, events.clone());
+    loop {
+        let command = tokio::select! {
+            command = commands.recv() => match command {
+                Some(command) => command,
+                None => break,
+            },
+            signal = obs.next() => {
+                obs.update(signal, hub.as_ref()).await;
+                continue;
+            }
+        };
         match command {
             CoreCommand::RelayStatus { reply } => {
                 let status = match &relay {
@@ -640,9 +651,19 @@ async fn run(
                     None => reply.send(Err(CoreError::new(CoreErrorCode::NotRunning))),
                 };
             }
+            CoreCommand::ObsStatus { reply } => {
+                let _ = reply.send(Ok(obs.status.clone()));
+            }
+            CoreCommand::ObsConfigure { settings, reply } => {
+                let _ = reply.send(obs.configure(settings).await);
+            }
+            CoreCommand::ObsDismissNotice { reply } => {
+                obs.dismiss();
+                let _ = reply.send(Ok(()));
+            }
             CoreCommand::SessionStart { reply } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.start_session().await),
+                    Some(hub) => reply.send(hub.start_session(None).await),
                     None => reply.send(Err(no_hub())),
                 };
             }
@@ -976,6 +997,7 @@ async fn run(
                 }
             }
             CoreCommand::Shutdown { reply } => {
+                obs.stop_listening().await;
                 #[cfg(feature = "diagnostics")]
                 if let Some((stop, task)) = recorder {
                     let _ = stop.send(());
@@ -1000,6 +1022,9 @@ async fn run(
     }
     let _ = events.send(CoreEvent::Shutdown);
 }
+
+#[cfg(test)]
+mod obs_tests;
 
 #[cfg(test)]
 mod session_tests;

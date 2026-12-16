@@ -13,6 +13,7 @@ use crate::error::{CoreError, CoreErrorCode};
 use crate::hub::SendResult;
 use crate::logging::LogEntry;
 use crate::media::MediaAsset;
+use crate::obs::{ObsConfig, ObsSettings, ObsStatus};
 use crate::registry::AdapterInfo;
 use crate::stream::{StreamConsumer, StreamEdit, StreamSnapshot};
 use serde_json::Value;
@@ -113,6 +114,9 @@ pub enum CoreEvent {
         key: String,
         port: u16,
     },
+    ObsChanged {
+        status: ObsStatus,
+    },
     SessionChanged {
         status: SessionStatus,
     },
@@ -194,6 +198,16 @@ pub enum CoreCommand {
     HubFrame {
         frame: Value,
         reply: oneshot::Sender<Result<Option<Value>, CoreError>>,
+    },
+    ObsConfigure {
+        settings: Option<ObsSettings>,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    ObsDismissNotice {
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    ObsStatus {
+        reply: oneshot::Sender<Result<ObsStatus, CoreError>>,
     },
     SessionStart {
         reply: oneshot::Sender<Result<SessionStatus, CoreError>>,
@@ -381,6 +395,9 @@ pub const COMMAND_CATALOG: &[&str] = &[
     "media_list",
     "media_relink",
     "media_remove",
+    "obs_configure",
+    "obs_dismiss_notice",
+    "obs_status",
     "overlay_rotate_token",
     "overlay_start",
     "overlay_status",
@@ -414,6 +431,7 @@ pub const COMMAND_CATALOG: &[&str] = &[
 /// no duplicates.
 pub const EVENT_CATALOG: &[&str] = &[
     "message",
+    "obs_changed",
     "overlay_error",
     "overlay_status",
     "relay_error",
@@ -549,6 +567,28 @@ impl CoreHandle {
     /// Setup declarations for all registered adapters, in registration order.
     pub async fn adapters_list(&self) -> Result<Vec<AdapterInfo>, CoreError> {
         self.request(|reply| CoreCommand::AdaptersList { reply })
+            .await
+    }
+
+    /// An absent or empty password keeps the existing one. None disconnects and forgets OBS.
+    pub async fn obs_configure(
+        &self,
+        config: Option<ObsConfig>,
+        password: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::ObsConfigure {
+            settings: config.map(|config| ObsSettings::new(config, password)),
+            reply,
+        })
+        .await
+    }
+
+    pub async fn obs_status(&self) -> Result<ObsStatus, CoreError> {
+        self.request(|reply| CoreCommand::ObsStatus { reply }).await
+    }
+
+    pub async fn obs_dismiss_notice(&self) -> Result<(), CoreError> {
+        self.request(|reply| CoreCommand::ObsDismissNotice { reply })
             .await
     }
 
@@ -825,6 +865,9 @@ pub fn command_name(command: &CoreCommand) -> &'static str {
         CoreCommand::OverlayStart { .. } => "overlay_start",
         CoreCommand::OverlayRotateToken { .. } => "overlay_rotate_token",
         CoreCommand::HubFrame { .. } => "hub_frame",
+        CoreCommand::ObsConfigure { .. } => "obs_configure",
+        CoreCommand::ObsDismissNotice { .. } => "obs_dismiss_notice",
+        CoreCommand::ObsStatus { .. } => "obs_status",
         CoreCommand::SessionStart { .. } => "session_start",
         CoreCommand::SessionState { .. } => "session_state",
         CoreCommand::SessionStop { .. } => "session_stop",
@@ -871,6 +914,7 @@ pub fn event_name(event: &CoreEvent) -> &'static str {
         CoreEvent::OverlayError { .. } => "overlay_error",
         CoreEvent::SettingsChanged { .. } => "settings_changed",
         CoreEvent::ServiceRestartRequired { .. } => "service_restart_required",
+        CoreEvent::ObsChanged { .. } => "obs_changed",
         CoreEvent::SessionChanged { .. } => "session_changed",
         CoreEvent::SourceState { .. } => "source_state",
         CoreEvent::SourceConnection { .. } => "source_connection",
@@ -924,6 +968,16 @@ mod tests {
             },
             "hub_frame" => CoreCommand::HubFrame {
                 frame: Value::Null,
+                reply: oneshot::channel().0,
+            },
+            "obs_configure" => CoreCommand::ObsConfigure {
+                settings: None,
+                reply: oneshot::channel().0,
+            },
+            "obs_dismiss_notice" => CoreCommand::ObsDismissNotice {
+                reply: oneshot::channel().0,
+            },
+            "obs_status" => CoreCommand::ObsStatus {
                 reply: oneshot::channel().0,
             },
             "session_start" => CoreCommand::SessionStart {
@@ -1095,6 +1149,9 @@ mod tests {
             "service_restart_required" => CoreEvent::ServiceRestartRequired {
                 key: "localWebSocket.port".into(),
                 port: 3456,
+            },
+            "obs_changed" => CoreEvent::ObsChanged {
+                status: ObsStatus::default(),
             },
             "session_changed" => CoreEvent::SessionChanged {
                 status: SessionStatus::default(),

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 /// File of the saved sources, in the profile folder.
 pub const SOURCES_FILE: &str = "sources.json";
@@ -318,6 +318,7 @@ pub struct SourceRunner {
     session: SessionStatus,
     #[cfg(feature = "diagnostics")]
     measurements: Option<crate::diagnostics::HubMeasurements>,
+    session_failures: Option<watch::Sender<()>>,
 }
 
 fn source_missing(id: SourceId) -> CoreError {
@@ -394,6 +395,7 @@ impl SourceRunner {
             session: SessionStatus::default(),
             #[cfg(feature = "diagnostics")]
             measurements: None,
+            session_failures: None,
         };
         for saved in runner.store.list().to_vec() {
             let info = runner.stopped_info(&saved);
@@ -458,7 +460,10 @@ impl SourceRunner {
         self.session.state == SessionState::Running
     }
 
-    pub(crate) fn start_session(&mut self) -> Result<SessionStatus, CoreError> {
+    pub(crate) fn start_session(
+        &mut self,
+        failures: Option<watch::Sender<()>>,
+    ) -> Result<SessionStatus, CoreError> {
         if self.session_running() {
             return Ok(self.session_state());
         }
@@ -476,6 +481,7 @@ impl SourceRunner {
             }
         }
         self.set_session_state(SessionState::Running);
+        self.session_failures = failures;
         Ok(self.session_state())
     }
 
@@ -483,6 +489,7 @@ impl SourceRunner {
     /// one started with `source_restart`. Ad hoc sources keep running.
     /// Return the stopped ids so the hub also clears their reply tracking.
     pub(crate) fn stop_session(&mut self) -> Vec<SourceId> {
+        self.session_failures = None;
         let ids: Vec<SourceId> = self
             .running_ids()
             .into_iter()
@@ -528,6 +535,16 @@ impl SourceRunner {
             status.failures.sort_by_key(|failure| failure.source_id.0);
         }
         if status != self.session {
+            if let Some(failures) = &self.session_failures {
+                if status
+                    .failures
+                    .iter()
+                    .any(|failure| !self.session.failures.contains(failure))
+                    && failures.send(()).is_err()
+                {
+                    self.session_failures = None;
+                }
+            }
             self.session = status.clone();
             let _ = self.core_events.send(CoreEvent::SessionChanged { status });
         }

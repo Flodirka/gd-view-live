@@ -48,6 +48,11 @@ string_enum! {
         SessionExpired = "session_expired",
         /// No saved source is enabled for a new session.
         SessionNoSource = "session_no_source",
+        ObsUnreachable = "obs_unreachable",
+        ObsAuthFailed = "obs_auth_failed",
+        ObsLoopbackUsed = "obs_loopback_used",
+        AutoStartNoSource = "auto_start_no_source",
+        AutoStartSourceFailed = "auto_start_source_failed",
         /// The chat answered with data the engine cannot read.
         ProtocolError = "protocol_error",
         /// The service answered with an HTTP status that is not a success.
