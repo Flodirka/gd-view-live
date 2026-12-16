@@ -29,6 +29,7 @@
     {
       "expect": {
         "frame": {
+          "adapter": "test",
           "chatmessage": "gg",
           "chatname": "Host",
           "host": true,
@@ -59,17 +60,20 @@
     {
       "inject_capture": {
         "chatmessage": "gg",
+        "adapter": "youtube",
         "chatname": "viewer_one",
         "textonly": true,
-        "type": "twitch"
+        "type": "youtube"
       }
     },
     {
       "expect": {
         "frame": {
+          "adapter": "test",
           "chatmessage": "gg",
           "chatname": "viewer_one",
-          "tid": 71
+          "tid": 71,
+          "type": "youtube"
         },
         "listener": "window"
       }
