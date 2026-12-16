@@ -112,6 +112,8 @@ pub struct HubHandle {
     ingest_tx: mpsc::UnboundedSender<Ingest>,
     command_tx: mpsc::UnboundedSender<HubCommand>,
     events: broadcast::Sender<HubEvent>,
+    #[cfg(feature = "diagnostics")]
+    pub(crate) measurements: Option<crate::diagnostics::HubMeasurements>,
 }
 
 /// Events the hub emits for observers.
@@ -326,6 +328,8 @@ impl HubHandle {
                 engine: crate::adapter::Engine::Api,
                 launch: 0,
                 signal: crate::adapter::SourceSignal::Payload(payload),
+                #[cfg(feature = "diagnostics")]
+                queued_at: std::time::Instant::now(),
             })
             .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))
     }
@@ -592,6 +596,8 @@ struct HubRuntime {
     /// Next message id counter (for id allocation)
     next_id: u64,
     events: broadcast::Sender<HubEvent>,
+    #[cfg(feature = "diagnostics")]
+    measurements: Option<crate::diagnostics::HubMeasurements>,
     /// Settings writes reach window listeners as `SettingsChanged`.
     core_events: broadcast::Sender<CoreEvent>,
     /// Starts, stops and switches every source.
@@ -613,8 +619,21 @@ impl HubRuntime {
     }
 
     fn stop_source(&mut self, id: SourceId) {
+        #[cfg(feature = "diagnostics")]
+        let known = self.measurements.is_some() && self.runner.info(id).is_some();
         self.runner.stop(id);
+        #[cfg(feature = "diagnostics")]
+        if known && self.runner.info(id).is_none() {
+            self.record_departure(id);
+        }
         self.own_replies.forget(id.0);
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn record_departure(&self, id: SourceId) {
+        if let Some(measurements) = &self.measurements {
+            measurements.update(id.0, |row| row.departed = true);
+        }
     }
 
     /// The on/off state (`isExtensionOn`). A profile with no stored state is on,
@@ -759,7 +778,12 @@ impl HubRuntime {
             source_adapter_id: adapter_id.unwrap_or_default().to_string(),
             source_tid: tid,
         };
-        let _ = self.relay.publish(message.payload.to_string());
+        let result = self.relay.publish(message.payload.to_string());
+        #[cfg(feature = "diagnostics")]
+        if let (Ok(()), Some(source), Some(measurements)) = (&result, tid, &self.measurements) {
+            measurements.update(source, |row| row.relay_enqueued += 1);
+        }
+        let _ = result;
         let _ = self.core_events.send(CoreEvent::Message {
             source_id: tid,
             payload: message.payload.clone(),
@@ -950,9 +974,32 @@ impl HubRuntime {
         shown: bool,
         reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,
     ) {
+        // A send to a source the hub neither lists nor measured takes no diagnostic source slot.
+        #[cfg(feature = "diagnostics")]
+        let send_mode = self.runner.info(SourceId(id)).map(|info| info.mode);
+        #[cfg(feature = "diagnostics")]
+        let listed =
+            send_mode.is_some() || self.measurements.as_ref().is_some_and(|m| m.contains(id));
+        #[cfg(feature = "diagnostics")]
+        if let (true, Some(measurements)) = (listed, &self.measurements) {
+            measurements.update(id, |row| {
+                row.attempted_sends += 1;
+                if let Some(mode) = send_mode {
+                    row.observe_send_mode(mode);
+                }
+            });
+        }
         let refuse = |events: &broadcast::Sender<HubEvent>,
                       reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,
                       error: CoreError| {
+            #[cfg(feature = "diagnostics")]
+            if let Some(measurements) = &self.measurements {
+                if listed {
+                    measurements.update(id, |row| row.failed_sends += 1);
+                } else {
+                    measurements.refused_unknown();
+                }
+            }
             let _ = events.send(HubEvent::SendRefused {
                 source_id: id,
                 code: error.code,
@@ -1001,15 +1048,32 @@ impl HubRuntime {
             }
         }
         let events = self.events.clone();
+        #[cfg(feature = "diagnostics")]
+        let measurements = self.measurements.clone();
         let unsent = response.to_string();
         tokio::spawn(async move {
             let total_parts = parts.len();
+            #[cfg(feature = "diagnostics")]
+            if let Some(measurements) = &measurements {
+                measurements.update(id, |row| row.planned_parts += total_parts as u64);
+            }
             let mut remaining_text = unsent;
             for (index, part) in parts.into_iter().enumerate() {
                 if index > 0 {
                     tokio::time::sleep(PART_PAUSE).await;
                 }
+                #[cfg(feature = "diagnostics")]
+                if let Some(measurements) = &measurements {
+                    measurements.update(id, |row| row.attempted_parts += 1);
+                }
                 if let Err(error) = source.send(&part.text, SendFlags { bot }).await {
+                    #[cfg(feature = "diagnostics")]
+                    if let Some(measurements) = &measurements {
+                        measurements.update(id, |row| {
+                            row.failed_sends += 1;
+                            row.failed_parts += 1;
+                        });
+                    }
                     let _ = events.send(HubEvent::SendRefused {
                         source_id: id,
                         code: error.code,
@@ -1026,6 +1090,10 @@ impl HubRuntime {
                     }
                     return;
                 }
+                #[cfg(feature = "diagnostics")]
+                if let Some(measurements) = &measurements {
+                    measurements.update(id, |row| row.accepted_parts += 1);
+                }
                 remaining_text = part.remaining_text;
                 let _ = events.send(HubEvent::ReplyRouted {
                     source_id: id,
@@ -1033,6 +1101,10 @@ impl HubRuntime {
                     text: part.text,
                     bot,
                 });
+            }
+            #[cfg(feature = "diagnostics")]
+            if let Some(measurements) = &measurements {
+                measurements.update(id, |row| row.completed_sends += 1);
             }
             if let Some(reply) = reply {
                 let _ = reply.send(Ok(SendResult {
@@ -1249,6 +1321,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         ingest_tx: ingest_tx.clone(),
         command_tx,
         events: events.clone(),
+        #[cfg(feature = "diagnostics")]
+        measurements: crate::diagnostics::HubMeasurements::enabled(),
     };
 
     let runner = SourceRunner::new(
@@ -1258,6 +1332,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         sources,
         first_source_id,
     );
+    #[cfg(feature = "diagnostics")]
+    let runner = runner.measured(handle.measurements.clone());
     let mut runtime = HubRuntime {
         registry,
         settings,
@@ -1267,6 +1343,8 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         own_replies: OwnReplies::new(),
         next_id: 0,
         events,
+        #[cfg(feature = "diagnostics")]
+        measurements: handle.measurements.clone(),
         runner,
         core_events,
         stream: crate::StreamSnapshot::default(),
@@ -1294,14 +1372,26 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
             tokio::select! {
                 Some(ingest) = ingest_rx.recv() => {
                     let source = (ingest.launch != 0).then_some(ingest.source_id);
-                    match runtime.runner.signal(ingest) {
+                    #[cfg(feature = "diagnostics")]
+                    let capture = matches!(&ingest.signal, crate::SourceSignal::Payload(_))
+                        .then_some((ingest.source_id.0, ingest.queued_at, std::time::Instant::now()));
+                    let published = match runtime.runner.signal(ingest) {
                         Some(crate::runner::Delivery::Payload(payload)) => {
-                            runtime.process_capture(payload, source).await;
+                            runtime.process_capture(payload, source).await.is_some()
                         }
-                        Some(crate::runner::Delivery::Delete(data)) => runtime.forward_delete(data),
-                        Some(crate::runner::Delivery::StreamChanged) => runtime.update_stream(*stream_demand_events.borrow() > 0),
-                        None => {}
+                        Some(crate::runner::Delivery::Delete(data)) => { runtime.forward_delete(data); false }
+                        Some(crate::runner::Delivery::StreamChanged) => {
+                            runtime.update_stream(*stream_demand_events.borrow() > 0);
+                            false
+                        }
+                        None => false,
+                    };
+                    #[cfg(feature = "diagnostics")]
+                    if let (Some((source, queued_at, dequeued_at)), Some(measurements)) = (capture, &runtime.measurements) {
+                        measurements.dequeued(source, queued_at, dequeued_at, published);
                     }
+                    #[cfg(not(feature = "diagnostics"))]
+                    let _ = published;
                 }
                 Ok(()) = stream_demand_events.changed() => {
                     runtime.runner.sync_stream_polls(*stream_demand_events.borrow_and_update() > 0);
@@ -1371,6 +1461,10 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                         }
                         HubCommand::RemoveSource { id, reply } => {
                             let result = runtime.runner.remove(id);
+                            #[cfg(feature = "diagnostics")]
+                            if result.is_ok() {
+                                runtime.record_departure(id);
+                            }
                             runtime.own_replies.forget(id.0);
                             runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);

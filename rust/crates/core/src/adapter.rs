@@ -405,6 +405,9 @@ pub struct Ingest {
     /// of a start it stopped, so an old instance never publishes.
     pub launch: u64,
     pub signal: SourceSignal,
+    /// When the sink queued the signal, for the opt-in test recorder.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) queued_at: std::time::Instant,
 }
 
 /// The sink an engine uses to reach the hub: payloads and its own state.
@@ -416,6 +419,8 @@ pub struct SourceSink {
     engine: Engine,
     launch: u64,
     ingest_tx: mpsc::UnboundedSender<Ingest>,
+    #[cfg(feature = "diagnostics")]
+    measurements: Option<crate::diagnostics::HubMeasurements>,
 }
 
 impl SourceSink {
@@ -430,7 +435,19 @@ impl SourceSink {
             engine,
             launch,
             ingest_tx,
+            #[cfg(feature = "diagnostics")]
+            measurements: None,
         }
+    }
+
+    /// Count queued payloads at the producer, for the opt-in test recorder.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn measured(
+        mut self,
+        measurements: Option<crate::diagnostics::HubMeasurements>,
+    ) -> Self {
+        self.measurements = measurements;
+        self
     }
 
     /// The only ingest path: push a payload with the source's tid already set.
@@ -494,11 +511,17 @@ impl SourceSink {
     }
 
     fn signal(&self, signal: SourceSignal) {
+        #[cfg(feature = "diagnostics")]
+        if let (SourceSignal::Payload(_), Some(measurements)) = (&signal, &self.measurements) {
+            measurements.enqueued(self.source_id.0);
+        }
         let _ = self.ingest_tx.send(Ingest {
             source_id: self.source_id,
             engine: self.engine,
             launch: self.launch,
             signal,
+            #[cfg(feature = "diagnostics")]
+            queued_at: std::time::Instant::now(),
         });
     }
 }

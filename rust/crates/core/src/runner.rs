@@ -316,6 +316,8 @@ pub struct SourceRunner {
     launches: AtomicU64,
     sources: HashMap<SourceId, Entry>,
     session: SessionStatus,
+    #[cfg(feature = "diagnostics")]
+    measurements: Option<crate::diagnostics::HubMeasurements>,
 }
 
 fn source_missing(id: SourceId) -> CoreError {
@@ -348,6 +350,16 @@ fn lost_capabilities(
 }
 
 impl SourceRunner {
+    /// Give each source's sink the opt-in test recorder's counters.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn measured(
+        mut self,
+        measurements: Option<crate::diagnostics::HubMeasurements>,
+    ) -> Self {
+        self.measurements = measurements;
+        self
+    }
+
     /// The runner of one hub. Saved sources are listed as stopped; the first
     /// new id follows both `first_id` and every saved id.
     pub fn new(
@@ -373,6 +385,8 @@ impl SourceRunner {
             launches: AtomicU64::new(0),
             sources: HashMap::new(),
             session: SessionStatus::default(),
+            #[cfg(feature = "diagnostics")]
+            measurements: None,
         };
         for saved in runner.store.list().to_vec() {
             let info = runner.stopped_info(&saved);
@@ -1009,6 +1023,7 @@ impl SourceRunner {
             engine,
             launch,
             signal,
+            ..
         } = ingest;
         // A start the runner stopped publishes nothing more, also when its
         // source left the list. The engine a source switched away from
@@ -1202,6 +1217,8 @@ impl SourceRunner {
             self.emit_state(info);
             let launch = self.launches.fetch_add(1, Ordering::Relaxed) + 1;
             let sink = SourceSink::new(id, engine, launch, self.ingest_tx.clone());
+            #[cfg(feature = "diagnostics")]
+            let sink = sink.measured(self.measurements.clone());
             match adapter.start(mode, engine, info.input.clone(), sink) {
                 Ok(source) => return Ok((Arc::from(source), launch)),
                 Err(error) => cause = Some((engine, error)),
@@ -1361,6 +1378,8 @@ mod tests {
             engine: Engine::Api,
             launch: 0,
             signal: SourceSignal::Bound(SourceInput::Username(name.into())),
+            #[cfg(feature = "diagnostics")]
+            queued_at: std::time::Instant::now(),
         };
         assert_eq!(bench.runner.signal(bound("own_channel")), None);
         assert_eq!(bench.runner.signal(bound("own_channel")), None);

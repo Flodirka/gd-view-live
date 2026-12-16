@@ -9,6 +9,8 @@ mod names;
 
 pub mod adapter;
 pub mod credentials;
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
 pub mod error;
 pub mod guard;
 pub mod handle;
