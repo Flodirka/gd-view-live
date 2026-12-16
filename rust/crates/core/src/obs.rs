@@ -185,8 +185,19 @@ impl Service {
         {
             self.session_failures = None;
         }
+        // A manual stop outlasts a new listener: with auto start kept on, only
+        // a new stream start starts the session again.
+        let keeps_auto_start = self
+            .status
+            .config
+            .as_ref()
+            .is_some_and(|config| config.auto_start)
+            && settings
+                .as_ref()
+                .is_some_and(|settings| settings.config.auto_start);
         let mut status = ObsStatus {
             notice: self.status.notice,
+            output_active: keeps_auto_start && self.status.output_active,
             ..ObsStatus::default()
         };
         if let Some(settings) = settings {
@@ -294,7 +305,6 @@ impl Service {
 
     pub async fn update(&mut self, signal: Signal, hub: Option<&HubHandle>) {
         let mut status = self.status.clone();
-        let newly_connected = matches!(signal, Signal::Connected { .. });
         let (active, from_event) = match signal {
             Signal::SessionFailure => {
                 status.notice = Some(Code::AutoStartSourceFailed);
@@ -327,10 +337,11 @@ impl Service {
             }
             Signal::Output(active) => (active, true),
         };
-        // An active snapshot catches a stream already in progress. A stopped
-        // snapshot can follow a disconnect and cannot end a session.
+        // An active snapshot catches a stream already in progress. A reconnect
+        // during the same stream keeps a manual stop. A stopped snapshot can
+        // follow a disconnect and cannot end a session.
         if let Some(config) = &status.config {
-            if active && config.auto_start && (newly_connected || !status.output_active) {
+            if active && config.auto_start && !status.output_active {
                 self.start_session(hub, &mut status).await;
             } else if !active && from_event && config.auto_stop {
                 if let Some(hub) = hub {

@@ -403,6 +403,53 @@ async fn obs_starts_once_reconnects_without_stopping_and_stops_only_on_an_event(
 }
 
 #[tokio::test]
+async fn obs_manual_stop_outlasts_a_reconnect_and_a_new_listener_until_a_new_stream() {
+    let server = Server::local().await;
+    let (dir, handle) = core("obs-manual-stop", TestAdapter::default());
+    let source = handle
+        .source_add("test", SourceMode::Api, "test_channel", true, true)
+        .await
+        .unwrap();
+    let mut events = handle.subscribe();
+    let config = server.config();
+    handle
+        .obs_configure(Some(config.clone()), None)
+        .await
+        .unwrap();
+    let socket = server.connect(false, true).await;
+    wait_for(&mut events, |s| s.output_active).await;
+    assert_eq!(handle.session_state().await.unwrap().source_ids, [source]);
+    handle.session_stop().await.unwrap();
+
+    drop(socket);
+    wait_for(&mut events, |s| s.state == ObsState::Waiting).await;
+    let socket = server.connect(false, true).await;
+    let armed = wait_for(&mut events, |s| s.state == ObsState::Armed).await;
+    assert!(armed.output_active);
+    assert_eq!(
+        handle.session_state().await.unwrap().state,
+        SessionState::Idle
+    );
+
+    handle.obs_configure(Some(config), None).await.unwrap();
+    drop(socket);
+    let mut socket = server.connect(false, true).await;
+    wait_for(&mut events, |s| s.state == ObsState::Armed).await;
+    assert_eq!(
+        handle.session_state().await.unwrap().state,
+        SessionState::Idle
+    );
+
+    send(&mut socket, "stopped").await;
+    wait_for(&mut events, |s| !s.output_active).await;
+    send(&mut socket, "started").await;
+    wait_for(&mut events, |s| s.output_active).await;
+    assert_eq!(handle.session_state().await.unwrap().source_ids, [source]);
+    handle.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn obs_retries_startup_connection_and_starts_on_a_later_event() {
     let server = Server::local().await;
     let (dir, handle) = core("obs-startup-retry", TestAdapter::default());
