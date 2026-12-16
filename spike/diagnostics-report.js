@@ -22,17 +22,19 @@ function sourceDetails(source) {
         lines.push('  Starts ' + source.starts + (startup ? ', ' + startup : ''));
     }
 
-    const eventsub = source.eventsub;
-    if (eventsub) {
-        const status = eventsub.available === true ? 'available' :
-            eventsub.available === false ? 'unavailable' : 'status unknown';
-        const fields = ['EventSub ' + status];
-        if (Number.isFinite(eventsub.unavailable_events)) {
-            fields.push('unavailable events ' + eventsub.unavailable_events);
+    (source.connections ?? []).forEach((connection, index) => {
+        const status = connection.available === true ? 'available' :
+            connection.available === false ? 'unavailable' : 'status unknown';
+        const fields = ['Connection ' + (index + 1) + ' ' + status];
+        if (Number.isFinite(connection.unavailable_events)) {
+            fields.push('unavailable events ' + connection.unavailable_events);
         }
-        const recovery = duration('recovery', eventsub.recovery);
+        const recovery = duration('recovery', connection.recovery);
         if (recovery) fields.push(recovery);
         lines.push('  ' + fields.join(', '));
+    });
+    if (source.other_connection_events > 0) {
+        lines.push('  Other connection events ' + source.other_connection_events);
     }
 
     const errors = Object.entries(source.errors_by_code ?? {})
@@ -62,7 +64,9 @@ function report(samples) {
     }
     const last = samples.at(-1);
     const c = last.counts;
-    const status = last.finished ? 'shutdown' : last.limit ? 'sample limit' : 'incomplete';
+    const periodic = samples.filter(row => !row.finished);
+    const status = (last.finished ? 'shutdown' : 'incomplete') + (last.limit ?
+        ', periodic samples stopped at the file limit after ' + (periodic.at(-1)?.elapsed_ms ?? 0) + ' ms' : '');
     const lines = [
         'GD View Live ' + last.build + ' (' + (last.revision || 'unknown revision') + ')',
         samples.length + ' samples over ' + last.elapsed_ms + ' ms, ' + status,

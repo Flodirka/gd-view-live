@@ -192,7 +192,8 @@ const sourceWithFailures = {
     number: 2, state: 'reconnecting', mode: 'api', mode_attribution: 'single_observed_mode',
     mode_changes: 0, starts: 3, startup: { count: 2, total_ms: 88, max_ms: 57 },
     published: 12, disconnects: 2, recovery: { count: 1, total_ms: 41, max_ms: 41 },
-    eventsub: { available: true, unavailable_events: 2, recovery: { count: 2, total_ms: 107, max_ms: 68 } },
+    connections: [{ available: true, unavailable_events: 2, recovery: { count: 2, total_ms: 107, max_ms: 68 } }],
+    other_connection_events: 1,
     errors_by_code: { source_missing: 2, connection_lost: 1, fixture_private_error_code: 3 }, other_errors: 1,
     hub: {
         ingress_payloads: 13, unpublished_payloads: 1, relay_enqueued: 12,
@@ -208,13 +209,14 @@ function assertSourceDetails(output) {
     assert.doesNotMatch(output, /fixture_private_error_code/);
     assert.match(output, /\bstarts\s+3\b/i);
     assert.match(output, /startup[^\n]*\b88\b/i);
-    assert.match(output, /EventSub[^\n]*\bavailable\b[^\n]*\b107\b/i);
+    assert.match(output, /Connection 1 available[^\n]*\b107\b/);
+    assert.match(output, /Other connection events 1\b/);
     assert.match(output, /\bsource_missing\b\s*[:=]?\s*2\b/);
     assert.match(output, /\bconnection_lost\b\s*[:=]?\s*1\b/);
     assert.match(output, /\bother errors\s+1\b/);
 }
 
-test('recording report retains source startup, EventSub recovery and coded errors', () => {
+test('recording report retains source startup, connection recovery and coded errors', () => {
     const result = report([{
         version: 2, build: 'test', elapsed_ms: 15000, finished: true, hub_available: true,
         hub_source_limit_events: 0, hub_rows_omitted: 0,
@@ -243,4 +245,11 @@ test('sustained relay report retains startup, EventSub recovery and coded errors
     assert.match(result.stdout, /disconnects 2, recoveries 1, recovery ms total 41/i);
     assert.match(result.stdout, /sends attempted 4, sends completed 2, sends failed 2/i);
     assertSourceDetails(result.stdout);
+});
+
+test('a recording that reached the file limit says when its periodic samples stopped', () => {
+    const row = (elapsed_ms, finished) => ({ version: 2, build: 'test', elapsed_ms, finished, limit: finished,
+        hub_available: true, counts: { sources: [] } });
+    const result = report([row(0, false), row(15000, false), row(90000, true)]);
+    assert.match(result, /3 samples over 90000 ms, shutdown, periodic samples stopped at the file limit after 15000 ms/);
 });

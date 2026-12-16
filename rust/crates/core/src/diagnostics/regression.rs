@@ -52,7 +52,7 @@ fn measures_startup_and_independent_recoveries_from_first_indication() {
     let row = &serde_json::to_value(&counts).unwrap()["sources"][0];
     assert_eq!(row["state"], "reconnecting");
     assert_eq!(row["recovery"]["count"], 0);
-    assert_eq!(row["eventsub"]["available"], true);
+    assert_eq!(row["connections"][0]["available"], true);
 
     counts.core_at(
         api(SourceState::Connected),
@@ -73,8 +73,8 @@ fn measures_startup_and_independent_recoveries_from_first_indication() {
         row["recovery"],
         json!({"count": 1, "total_ms": 46, "max_ms": 46, "last_ms": 46})
     );
-    assert_eq!(row["eventsub"]["unavailable_events"], 1);
-    assert_eq!(row["eventsub"]["recovery"]["last_ms"], 36);
+    assert_eq!(row["connections"][0]["unavailable_events"], 1);
+    assert_eq!(row["connections"][0]["recovery"]["last_ms"], 36);
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn core_lag_invalidates_open_timing_while_hub_lag_preserves_known_state() {
     assert_eq!(snapshot["missed_core_events"], 2);
     assert!(snapshot["session"].is_null());
     assert!(snapshot["sources"][0]["state"].is_null());
-    assert!(snapshot["sources"][0]["eventsub"]["available"].is_null());
+    assert!(snapshot["sources"][0]["connections"][0]["available"].is_null());
 
     counts.core_at(
         api(SourceState::Connected),
@@ -123,7 +123,7 @@ fn core_lag_invalidates_open_timing_while_hub_lag_preserves_known_state() {
     assert_eq!(row["disconnects"], 1);
     assert_eq!(row["startup"]["count"], 0);
     assert_eq!(row["recovery"]["count"], 0);
-    assert_eq!(row["eventsub"]["recovery"]["count"], 0);
+    assert_eq!(row["connections"][0]["recovery"]["count"], 0);
 }
 
 #[tokio::test]
@@ -304,6 +304,30 @@ fn bounds_source_rows_and_keeps_source_inputs_private() {
     assert_eq!(sources[0]["number"], 1);
     assert_eq!(sources[0]["state"], "connected");
     assert_eq!(sources[63]["number"], 64);
+}
+
+#[test]
+fn numbers_auxiliary_connections_without_their_names() {
+    let mut counts = Counts::default();
+    for name in [
+        "fixture_private_a",
+        "fixture_private_b",
+        "fixture_private_a",
+    ] {
+        counts.core(connection(name, false));
+    }
+    for extra in 0..MAX_CONNECTIONS {
+        counts.core(connection(&format!("fixture_private_{extra}"), true));
+    }
+    let data = serde_json::to_string(&counts).unwrap();
+    assert!(!data.contains("fixture_private_"));
+    let row = &serde_json::from_str::<Value>(&data).unwrap()["sources"][0];
+    let connections = row["connections"].as_array().unwrap();
+    assert_eq!(connections.len(), MAX_CONNECTIONS);
+    assert_eq!(connections[0]["unavailable_events"], 1);
+    assert_eq!(connections[1]["unavailable_events"], 1);
+    assert_eq!(connections[2]["available"], true);
+    assert_eq!(row["other_connection_events"], 2);
 }
 
 #[test]

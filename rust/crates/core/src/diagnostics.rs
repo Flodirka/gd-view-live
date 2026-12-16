@@ -16,7 +16,8 @@ const MAX_RUNS: usize = 16;
 #[derive(Clone, Copy)]
 struct Limits {
     period: Duration,
-    /// Periodic lines at one period before the period doubles, so a long run keeps its whole span.
+    /// Periodic lines at one period before the period doubles. Each half of the remaining
+    /// `file_bytes` also doubles it, so many source rows cannot end the periodic lines early.
     lines_per_period: u64,
     file_bytes: u64,
 }
@@ -72,8 +73,14 @@ enum ModeAttribution {
     Incomplete,
 }
 
+/// Auxiliary connections are numbered per source in the order first seen.
+const MAX_CONNECTIONS: usize = 4;
+
 #[derive(Default, Serialize)]
 struct AuxiliaryConnection {
+    /// The adapter's connection name. Only the position in the list is recorded.
+    #[serde(skip)]
+    name: String,
     available: Option<bool>,
     unavailable_events: u64,
     recovery: Durations,
@@ -119,7 +126,8 @@ struct Source {
     switches: u64,
     startup: Durations,
     recovery: Durations,
-    eventsub: AuxiliaryConnection,
+    connections: Vec<AuxiliaryConnection>,
+    other_connection_events: u64,
     #[serde(skip)]
     starting_at: Option<Instant>,
     #[serde(skip)]
@@ -141,6 +149,27 @@ impl Source {
             self.mode_attribution = ModeAttribution::SingleObservedMode;
         }
         self.mode.get_or_insert(first);
+    }
+
+    fn connection(&mut self, name: String, available: bool, now: Instant) {
+        if let Some(connection) = self.connections.iter_mut().find(|c| c.name == name) {
+            connection.update(available, now);
+        } else if self.connections.len() < MAX_CONNECTIONS {
+            let mut connection = AuxiliaryConnection {
+                name,
+                ..AuxiliaryConnection::default()
+            };
+            connection.update(available, now);
+            self.connections.push(connection);
+        } else {
+            self.other_connection_events += 1;
+        }
+    }
+
+    fn clear_connections(&mut self) {
+        for connection in &mut self.connections {
+            connection.clear();
+        }
     }
 
     fn error(&mut self, code: crate::CoreErrorCode) {
@@ -170,7 +199,7 @@ impl Source {
                 self.starts += 1;
                 self.starting_at = Some(now);
                 self.lost_at = None;
-                self.eventsub.clear();
+                self.clear_connections();
                 State::Connecting
             }
             SourceState::Connected => {
@@ -199,7 +228,7 @@ impl Source {
                     self.disconnects += 1;
                     self.lost_at = Some(now);
                 }
-                self.eventsub.clear();
+                self.clear_connections();
                 State::Switched
             }
             SourceState::Error { code } => {
@@ -221,7 +250,7 @@ impl Source {
         self.state = None;
         self.starting_at = None;
         self.lost_at = None;
-        self.eventsub.clear();
+        self.clear_connections();
     }
 }
 
@@ -415,10 +444,9 @@ impl Counts {
                 source_id,
                 connection,
                 available,
-            } if connection == "eventsub" => {
-                // A fixed transport code is mapped here. Never serialize the name supplied by an adapter.
+            } => {
                 if let Some(row) = self.source(source_id.0) {
-                    row.eventsub.update(available, now);
+                    row.connection(connection, available, now);
                 }
             }
             _ => {}
@@ -661,7 +689,10 @@ async fn record_with_measurements(
                 Err(RecvError::Closed) => Err(RecvError::Closed),
             },
         };
-        let stride = 1u64 << (periodic_lines / limits.lines_per_period).min(32);
+        let line_phase = periodic_lines / limits.lines_per_period;
+        let remaining = (limits.file_bytes - written_bytes).max(1);
+        let byte_phase = u64::from((limits.file_bytes / remaining).max(1).ilog2());
+        let stride = 1u64 << line_phase.max(byte_phase).min(32);
         let finish = match result {
             Ok(true) => continue,
             Ok(false) => {
@@ -861,6 +892,27 @@ mod tests {
             .map(|line| line["sample_period_ms"].as_u64().unwrap())
             .collect();
         assert_eq!(&periods[..4], [2, 2, 4, 4]);
+        assert!(periods.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[tokio::test]
+    async fn the_file_budget_doubles_the_sample_period() {
+        let lines = record_for(
+            "diagnostic-byte-doubling",
+            Limits {
+                period: Duration::from_millis(2),
+                lines_per_period: u64::MAX,
+                file_bytes: 4096,
+            },
+            Duration::from_millis(120),
+        )
+        .await;
+        let periods: Vec<u64> = lines
+            .iter()
+            .map(|line| line["sample_period_ms"].as_u64().unwrap())
+            .collect();
+        assert_eq!(periods[0], 2);
+        assert!(periods.iter().any(|period| *period >= 4), "{periods:?}");
         assert!(periods.windows(2).all(|pair| pair[0] <= pair[1]));
     }
 
