@@ -77,8 +77,8 @@ pub struct StreamState {
 }
 
 impl StreamState {
-    pub fn set_access(&self, helix: Helix, channel_id: String, account: &Validated) {
-        let owner = account.user_id == channel_id && account.has_scope(EDIT_SCOPE);
+    pub fn set_access(&self, helix: Helix, channel_id: String, account: &Validated, own: bool) {
+        let owner = own && account.user_id == channel_id && account.has_scope(EDIT_SCOPE);
         if let Ok(mut slot) = self.access.lock() {
             *slot = Some(Access {
                 helix,

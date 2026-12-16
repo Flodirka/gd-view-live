@@ -27,10 +27,40 @@
       "platform": {
         "method": "twitch_source",
         "params": {
-          "token": null,
+          "token": "fixture-main-token",
           "answers": {
-            "tokens": {},
-            "users": {},
+            "tokens": {
+              "fixture-main-token": {
+                "client_id": "client-one",
+                "login": "test_channel",
+                "user_id": "1001",
+                "scopes": [
+                  "chat:read",
+                  "chat:edit",
+                  "user:write:chat",
+                  "channel:bot",
+                  "bits:read",
+                  "moderator:read:followers",
+                  "moderator:read:chatters",
+                  "channel:read:subscriptions",
+                  "channel:read:hype_train",
+                  "channel:moderate",
+                  "moderator:manage:banned_users",
+                  "moderator:manage:chat_messages",
+                  "channel:manage:broadcast",
+                  "channel:read:ads",
+                  "channel:manage:ads",
+                  "channel:read:redemptions"
+                ]
+              }
+            },
+            "users": {
+              "test_channel": {
+                "id": "1001",
+                "login": "test_channel",
+                "broadcaster_type": "affiliate"
+              }
+            },
             "badges": {
               "global": [],
               "channel": []

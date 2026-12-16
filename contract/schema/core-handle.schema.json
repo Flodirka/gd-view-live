@@ -305,7 +305,7 @@
               }
             }
           },
-          "description": "Start a source that is not saved, on the mode's engines in order of preference. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, or the last engine's failure code."
+          "description": "Start a source that is not saved, on the mode's engines in order of preference. Answer: source_id; errors `adapter_missing`, `engine_not_declared`, `source_exists` (a source of the same adapter and mode runs and the mode reads the signed-in channel), or the last engine's failure code."
         },
         {
           "type": "object",
@@ -357,7 +357,7 @@
               }
             }
           },
-          "description": "Start a known source again from the mode's preferred engine: a saved source that is stopped, a source that failed, or a running one. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, or the last engine's failure code."
+          "description": "Start a known source again from the mode's preferred engine: a saved source that is stopped, a source that failed, or a running one. Answer: null; errors `source_missing`, `adapter_missing`, `engine_not_declared`, `source_exists` (another source of the same adapter and mode runs and the mode reads the signed-in channel), or the last engine's failure code."
         },
         {
           "type": "object",

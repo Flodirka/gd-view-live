@@ -12,6 +12,8 @@ path = "src/lib.rs"
 [features]
 # The local Twitch stand-in, for the adapter's tests and the fixture host.
 standin = ["tokio/net", "tokio/io-util", "gdv-core/testkit"]
+# Development chat capture of another channel, with writes disabled.
+dev-read-other-channel = []
 
 [dependencies]
 gdv-core = { path = "../core" }
