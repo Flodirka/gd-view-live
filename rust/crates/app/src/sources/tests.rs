@@ -182,8 +182,12 @@ async fn website_is_preferred_and_its_signin_is_separate_from_api() {
             },
         )
         .unwrap();
-    let core = start_with_kit(config(&profile), kit, vec![Arc::new(TestAdapter::default())])
-        .unwrap();
+    let core = start_with_kit(
+        config(&profile),
+        kit,
+        vec![Arc::new(TestAdapter::default())],
+    )
+    .unwrap();
     let locale = Locale::new("en");
     let website_mode = |view: SourcesView| {
         let [adapter] = view.adapters.as_slice() else {

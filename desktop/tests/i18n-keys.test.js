@@ -7,7 +7,7 @@
 // - every other locale has only known keys, the same placeholders and an "other" plural branch;
 // - locales/languages.json lists exactly the locale files.
 // Every key must appear in code as a string literal: _t('area.key'), or _k('area.key') in a table read later
-// through _t(variable). Computed keys are not checked here; the pseudo-locale crawl covers them.
+// through _t(variable). List computed Rust Setup keys explicitly.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -17,7 +17,25 @@ const vm = require('vm');
 const root = path.resolve(__dirname, '..');
 const sources = ['app.js', 'index.html'];
 // The Rust window reads the same files: locale.t("area.key"), or a `*_key: "area.key"` field.
-const rustSources = ['../rust/crates/app/src/main.rs', '../rust/crates/app/src/shell.rs'];
+const rustSources = [
+	'../rust/crates/app/src/main.rs',
+	'../rust/crates/app/src/shell.rs',
+	'../rust/crates/app/src/platform_apps.rs',
+	'../rust/crates/app/src/sources.rs',
+];
+const rustComputedKeys = {
+	'../rust/crates/app/src/platform_apps.rs': [
+		'apps.twitch.title',
+		'apps.twitch.help',
+		'apps.youtube.title',
+		'apps.youtube.help',
+	],
+	'../rust/crates/app/src/sources.rs': [
+		'sources.platform.twitch',
+		'sources.platform.youtube',
+		'sources.choice.youtube_sticker_images',
+	],
+};
 const localeDir = path.join(root, 'locales');
 
 const sandbox = { window: {}, document: { currentScript: null, baseURI: 'file:///', documentElement: {} }, URL, Intl, console };
@@ -38,9 +56,12 @@ function usedKeys() {
 	}
 	for (const file of rustSources) {
 		const text = fs.readFileSync(path.join(root, file), 'utf8');
-		for (const m of text.matchAll(/(?:\bt\(|_key:)\s*"([^"]+)"/g)) {
-			if (!used.has(m[1])) used.set(m[1], file);
+		// Setup also selects literal keys in match arms before looking them up.
+		for (const m of text.matchAll(/(?:\bt\(|_key:)\s*"([^"]+)"|"((?:apps|sources)\.[a-z_]+(?:\.[a-z_]+)*)"/g)) {
+			const key = m[1] || m[2];
+			if (!used.has(key)) used.set(key, file);
 		}
+		for (const key of rustComputedKeys[file] || []) used.set(key, file);
 	}
 	return used;
 }
