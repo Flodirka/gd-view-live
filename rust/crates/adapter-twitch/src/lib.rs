@@ -18,15 +18,31 @@ pub mod standin;
 pub mod stream;
 
 use gdv_core::adapter::{
-    engine_not_declared, Adapter, ApiSignin, Capabilities, CaptureCapabilities, Engine, InputKind,
-    Loopback, OAuthGrant, SendCapabilities, SendSplit, SigninCapabilities, SigninData, Source,
-    SourceInput, SourceMode, SourceSink, Support,
+    engine_not_declared, AccountCheck, Adapter, ApiSignin, Capabilities, CaptureCapabilities,
+    Engine, InputKind, Loopback, OAuthGrant, SendCapabilities, SendSplit, SigninCapabilities,
+    SigninData, Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
 use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
 use helix::Endpoints;
 
 pub const ADAPTER_ID: &str = "twitch";
+
+/// Website sign-in: the website keeps the signed-in token in the `auth-token`
+/// cookie; the token validation address names its account and refuses an
+/// expired one.
+const WEBSITE_SIGNIN: WebsiteSignin = WebsiteSignin {
+    signin_address: "https://www.twitch.tv/login",
+    cookie_domain: "twitch.tv",
+    session_cookie: "auth-token",
+    account_check: Some(AccountCheck {
+        address: "https://id.twitch.tv/oauth2/validate",
+        auth_cookie: "auth-token",
+        auth_scheme: "OAuth",
+        id: "/user_id",
+        name: "/login",
+    }),
+};
 
 /// The 0.2.7 sign-in loopback (`desktop/resources/electron-twitch-handler.js`).
 const LOOPBACK: Loopback = Loopback {
@@ -196,7 +212,7 @@ impl Adapter for Twitch {
 
     fn signin(&self) -> SigninData {
         SigninData {
-            website: None,
+            website: Some(WEBSITE_SIGNIN),
             api: Some(api_signin(MAIN_SCOPES)),
             api_bot: Some(api_signin(BOT_SCOPES)),
         }

@@ -197,8 +197,26 @@ pub struct WebsiteData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebsiteSignin {
     pub signin_address: &'static str,
+    /// The site the session cookies belong to; its subdomains count.
     pub cookie_domain: &'static str,
-    pub account_check: &'static str,
+    /// The cookie the website sets only for a signed-in account. Without it
+    /// the sign-in window was closed before the user signed in.
+    pub session_cookie: &'static str,
+    /// How to ask the website who is signed in, when the platform has a way.
+    pub account_check: Option<AccountCheck>,
+}
+
+/// An account check: a GET to `address` with `Authorization: <auth_scheme>
+/// <value of auth_cookie>`. The JSON answer holds the account id and name at
+/// the JSON pointers `id` and `name`. A refused answer (401, 403) means the
+/// session has expired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountCheck {
+    pub address: &'static str,
+    pub auth_cookie: &'static str,
+    pub auth_scheme: &'static str,
+    pub id: &'static str,
+    pub name: &'static str,
 }
 
 /// How the token of an API sign-in comes back (RFC 6749).
@@ -984,7 +1002,7 @@ mod tests {
         }
         if let Some(signin) = adapter.signin().website {
             values.push(signin.signin_address);
-            values.push(signin.account_check);
+            values.extend(signin.account_check.map(|check| check.address));
         }
         if let Some(signin) = adapter.signin().api {
             values.push(signin.authorize_address);

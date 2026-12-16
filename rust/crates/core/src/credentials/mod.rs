@@ -9,9 +9,12 @@
 //! an event, a log line or an `Account`.
 
 mod dpapi;
+mod edge;
 pub mod oauth;
 mod vault;
+pub mod website;
 
+pub use edge::{installed_edge, EdgeSignin};
 pub use vault::Vault;
 
 use crate::adapter::{AccountRole, ApiSignin, SourceMode, WebsiteSignin};

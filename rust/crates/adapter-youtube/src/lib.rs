@@ -17,12 +17,22 @@ use api::Endpoints;
 use gdv_core::adapter::{
     engine_not_declared, Adapter, ApiClientField, ApiSignin, Capabilities, CaptureCapabilities,
     Engine, InputKind, Loopback, OAuthGrant, SendCapabilities, SigninCapabilities, SigninData,
-    Source, SourceInput, SourceMode, SourceSink, Support,
+    Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
 use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
 
 pub const ADAPTER_ID: &str = "youtube";
+
+/// Website sign-in: the Google sign-in for YouTube. `SAPISID` exists only
+/// for a signed-in account. No account check yet: the address that names the
+/// signed-in channel waits for the live spike (T157).
+const WEBSITE_SIGNIN: WebsiteSignin = WebsiteSignin {
+    signin_address: "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F",
+    cookie_domain: "youtube.com",
+    session_cookie: "SAPISID",
+    account_check: None,
+};
 
 /// Payload `type` of a regular source and of a Shorts source.
 pub const TYPE: &str = "youtube";
@@ -145,7 +155,7 @@ impl Adapter for YouTube {
 
     fn signin(&self) -> SigninData {
         SigninData {
-            website: None,
+            website: Some(WEBSITE_SIGNIN),
             api: Some(api_signin()),
             api_bot: None,
         }

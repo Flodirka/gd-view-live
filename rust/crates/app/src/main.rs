@@ -47,7 +47,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let kit = Kit::open(&profile);
+    let mut kit = Kit::open(&profile);
+    kit.website_signin = gdv_core::credentials::EdgeSignin::installed(&profile)
+        .map(|flow| Arc::new(flow) as Arc<dyn gdv_core::credentials::WebsiteSigninFlow>);
     let core = match start_with_kit(
         config,
         kit.clone(),
