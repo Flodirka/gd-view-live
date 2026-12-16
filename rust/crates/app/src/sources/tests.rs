@@ -6,6 +6,23 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
+#[test]
+fn registered_marks_match_the_overlay_in_both_themes_and_unknown_ids_use_the_globe() {
+    let look = include_str!("../../../../../app/shared/platform-look.js");
+    for id in ["twitch", "youtube"] {
+        let mark = platform_mark(id);
+        assert!(look.contains(&format!("{id}: '<path d=\"{}\"", mark.path)));
+        let row = look
+            .lines()
+            .find(|line| line.contains(&format!("{id}: [")))
+            .unwrap();
+        for color in [mark.dark, mark.light] {
+            assert!(row.contains(&format!("#{:06x}", color.as_argb_encoded() & 0xffffff)));
+        }
+    }
+    assert!(platform_mark("unknown").path.is_empty());
+}
+
 fn config(profile: &Path) -> CoreConfig {
     CoreConfig {
         profile: Some(profile.into()),

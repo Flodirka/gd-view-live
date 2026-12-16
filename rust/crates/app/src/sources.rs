@@ -3,7 +3,8 @@
 use crate::locale::Locale;
 use crate::shell::{Screen, ScreenContext, ScreenView};
 use crate::{
-    AppWindow, IconName, SourceAdapterView, SourceModeView, SourceRowView, SourceStrings, SourceUi,
+    AppWindow, IconName, PlatformMark, SourceAdapterView, SourceModeView, SourceRowView,
+    SourceStrings, SourceUi,
 };
 use gdv_core::adapter::AccountRole;
 use gdv_core::{
@@ -426,9 +427,14 @@ fn adapter_view(adapter: &AdapterInfo, locale: &Locale) -> SourceAdapterView {
                 .map(|label| (key.as_str(), label))
         })
         .unwrap_or_default();
+    let title = platform_title(&adapter.id, locale);
+    let dialog_title = |key| locale.t(key).replace("{platform}", &title).into();
     SourceAdapterView {
         id: adapter.id.as_str().into(),
-        title: platform_title(&adapter.id, locale),
+        connect_title: dialog_title("shell.connect_2"),
+        edit_title: dialog_title("shell.configure"),
+        title,
+        mark: platform_mark(&adapter.id),
         limited: adapter.support == Support::Limited,
         input_label: t(match adapter.input_kind {
             InputKind::Handle => "sources.channel",
@@ -467,6 +473,7 @@ fn source_view(
     SourceRowView {
         id: source.id.0.to_string().into(),
         title: platform_title(&source.adapter_id, locale),
+        mark: platform_mark(&source.adapter_id),
         channel: source.input.value().into(),
         status: locale.t(status_key(source.enabled, state)).into(),
         mode: locale.t(mode_key(source.mode)).into(),
@@ -530,6 +537,28 @@ fn needs_app(code: CoreErrorCode) -> bool {
     )
 }
 
+// The window counterpart of app/shared/platform-look.js. An empty path uses the globe.
+fn platform_mark(id: &str) -> PlatformMark {
+    let (path, dark, light) = match id {
+        "twitch" => (
+            "M4 2h18v13l-6 6h-5l-3 3v-3H4V2zm2 2v15h4v2l2-2h4l4-4V4H6zm4 3h2v7h-2zm5 0h2v7h-2z",
+            0xa970ff,
+            0x7135ac,
+        ),
+        "youtube" => (
+            "M22 7s-.2-2-2-2.5C18 4 12 4 12 4S6 4 4 4.5C2.2 5 2 7 2 7s-.5 2-.5 5S2 17 2 17s.2 2 2 2.5c2 .5 8 .5 8 .5s6 0 8-.5c1.8-.5 2-2.5 2-2.5s.5-2 .5-5S22 7 22 7zM10 8l6 4-6 4z",
+            0xff4444,
+            0xae2525,
+        ),
+        _ => return PlatformMark::default(),
+    };
+    PlatformMark {
+        path: path.into(),
+        dark: slint::Color::from_argb_encoded(0xff000000 | dark),
+        light: slint::Color::from_argb_encoded(0xff000000 | light),
+    }
+}
+
 fn platform_title(id: &str, locale: &Locale) -> SharedString {
     locale
         .lookup(&format!("sources.platform.{id}"))
@@ -551,7 +580,12 @@ fn model<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
 fn set_strings(window: &AppWindow, locale: &Locale) {
     let strings = window.global::<SourceStrings>();
     let t = |key| SharedString::from(locale.t(key));
-    strings.set_setup(t("shell.tab.setup"));
+    strings.set_setup(t("shell.set_up_multichat"));
+    strings.set_setup_help(t("shell.connect_the_channels_you_want_to"));
+    strings.set_platforms(t("shell.platforms"));
+    strings.set_none_connected(t("shell.no_platforms_connected"));
+    strings.set_obs(t("shell.obs"));
+    strings.set_widgets(t("shell.stream_widgets"));
     strings.set_sources(t("sources.title"));
     strings.set_website_first(t("sources.website_first"));
     strings.set_apps_hint(t("sources.apps_hint"));
@@ -559,10 +593,13 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_overlays_hint(t("sources.overlays_hint"));
     strings.set_open_sources(t("sources.open_sources"));
     strings.set_open_apps(t("id.topic.platform_apps"));
-    strings.set_open_overlays(t("shell.tab.overlays"));
+    strings.set_open_overlays(t("shell.open_editor"));
     strings.set_add(t("shell.add_platform"));
     strings.set_edit(t("sources.edit"));
     strings.set_no_sources(t("sources.no_sources"));
+    strings.set_add_hint(t("shell.add_a_channel_to_collect_its"));
+    strings.set_connect(t("shell.connect"));
+    strings.set_integrations(t("id.group.integrations"));
     strings.set_loading(t("sources.loading"));
     strings.set_find(t("shell.find_a_platform"));
     strings.set_no_platforms(t("shell.no_platforms_found"));

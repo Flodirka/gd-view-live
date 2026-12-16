@@ -9,11 +9,20 @@ export struct SourceModeView {
     capabilities: string,
 }
 
+export struct PlatformMark {
+    path: string,
+    dark: color,
+    light: color,
+}
+
 export struct SourceAdapterView {
+    mark: PlatformMark,
     id: string,
     title: string,
     limited: bool,
     input-label: string,
+    connect-title: string,
+    edit-title: string,
     modes: [SourceModeView],
     preferred-mode: int,
     choice-key: string,
@@ -22,6 +31,7 @@ export struct SourceAdapterView {
 }
 
 export struct SourceRowView {
+    mark: PlatformMark,
     id: string,
     title: string,
     channel: string,
@@ -61,6 +71,11 @@ export global SourceUi {
 
 export global SourceStrings {
     in property <string> setup;
+    in property <string> setup-help;
+    in property <string> platforms;
+    in property <string> none-connected;
+    in property <string> obs;
+    in property <string> widgets;
     in property <string> sources;
     in property <string> website-first;
     in property <string> apps-hint;
@@ -72,6 +87,9 @@ export global SourceStrings {
     in property <string> add;
     in property <string> edit;
     in property <string> no-sources;
+    in property <string> add-hint;
+    in property <string> connect;
+    in property <string> integrations;
     in property <string> loading;
     in property <string> find;
     in property <string> no-platforms;

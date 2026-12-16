@@ -2,21 +2,30 @@
 // Regenerate with GDV_UPDATE_TOKENS=1 cargo build.
 // The `Icon` component in parts.slint draws these paths.
 
-export enum IconName { bot, copy, ellipsis, minus, monitor, play, plug, radio, settings, square, x }
+export enum IconName { arrow-right, bot, chevron-right, copy, ellipsis, globe, minus, monitor, play, plug, radio, search, settings, square, x }
 
 export global Icons {
     // The drawing box of every icon, in grid units.
     out property <float> grid: 24;
 
     public pure function path(name: IconName) -> string {
+        if name == IconName.arrow-right {
+            return "M5 12h14M12 5l7 7-7 7";
+        }
         if name == IconName.bot {
             return "M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2zM2 14h2M20 14h2M15 13v2M9 13v2";
+        }
+        if name == IconName.chevron-right {
+            return "M9 18l6-6-6-6";
         }
         if name == IconName.copy {
             return "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2zM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2";
         }
         if name == IconName.ellipsis {
             return "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0zM18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0zM4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z";
+        }
+        if name == IconName.globe {
+            return "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0zM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20";
         }
         if name == IconName.minus {
             return "M5 12h14";
@@ -32,6 +41,9 @@ export global Icons {
         }
         if name == IconName.radio {
             return "M16.247 7.761a6 6 0 0 1 0 8.478M19.075 4.933a10 10 0 0 1 0 14.134M4.925 19.067a10 10 0 0 1 0-14.134M7.753 16.239a6 6 0 0 1 0-8.478M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z";
+        }
+        if name == IconName.search {
+            return "M21 21l-4.34-4.34M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0z";
         }
         if name == IconName.settings {
             return "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z";
