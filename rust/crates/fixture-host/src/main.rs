@@ -95,9 +95,9 @@ async fn restart(handle: &CoreHandle, id: SourceId) -> Result<(), CoreError> {
 
 impl Host {
     /// Start the fixture's Twitch source: stand-in data, the stored main
-    /// token (none reads as a guest), then the saved source started again
-    /// and connected. A signed-in source also waits for its EventSub
-    /// subscriptions.
+    /// token (none stops the source with `session_missing`), then the saved
+    /// source started again and connected. A signed-in source also waits for
+    /// its EventSub subscriptions.
     async fn source(&self, params: Value, handle: CoreHandle) -> Result<Value, CoreError> {
         let saved = *self.source.lock().unwrap();
         if let Some(saved) = saved {
