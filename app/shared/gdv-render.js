@@ -5,9 +5,18 @@
 	// Platform names, colors and icons come from shared/platform-look.js, loaded before this file.
 	var LOOK = root.GDVPlatformLook;
 
-	function platformOf(type) {
-		var look = LOOK.get(String(type || '').toLowerCase());
-		return { name: look ? look.name : '', color: look ? look.color : LOOK.neutral.color, svg: (look && look.svg) || LOOK.neutral.svg };
+	function lookOf(visual, payload) {
+		var type = String(payload.type || '').toLowerCase();
+		var adapter = typeof payload.adapter === 'string' && payload.adapter;
+		var look = adapter ? LOOK.byId(adapter) : LOOK.get(type);
+		var id = adapter || (look ? look.id : type);
+		var own = visual.platforms[id] || {}, any = visual.platforms['*'] || {};
+		var color = look ? look.color : LOOK.neutral.color;
+		return {
+			id: id, name: look ? look.name : '', color: color, svg: (look && look.svg) || LOOK.neutral.svg,
+			nameColor: own.nameColor || any.nameColor || color,
+			textColor: own.textColor || any.textColor || visual.style.foreground
+		};
 	}
 	function alphaHex(alpha) { var v = Math.max(0, Math.min(255, Math.round(alpha * 2.55))).toString(16); return v.length < 2 ? '0' + v : v; }
 
@@ -50,10 +59,10 @@
 	}
 
 	// Filters from the editor: platform, content type, bots, commands, words, muted users, length.
-	function passes(visual, payload) {
+	function passes(visual, payload, platform) {
 		var chat = visual.chat, f = visual.filters;
 		var text = textOf(payload), lower = text.toLowerCase(), user = String(payload.chatname || '').toLowerCase();
-		if (chat.source && platformOf(payload.type).name !== chat.source) return false;
+		if (chat.source && chat.source !== '*' && platform.id !== chat.source) return false;
 		if (chat.content === 'Chat only' && isEvent(payload)) return false;
 		if (chat.content === 'Alerts only' && !isEvent(payload)) return false;
 		if (f.hideBots && payload.bot) return false;
@@ -79,27 +88,33 @@
 		return st.radius + 'px';
 	}
 
+	function shadow(kind, accent) {
+		return kind === 'Glow' ? '0 0 14px ' + accent + '77' : kind === 'Soft' ? '0 3px 12px #0005' : 'none';
+	}
+
 	function css(visual) {
 		var st = visual.style, ty = visual.typography, cv = visual.canvas, chat = visual.chat;
-		var size = visual.size, images = visual.images;
+		var size = visual.size, images = visual.images, log = chat.view === 'Log';
 		var panel = st.background === 'transparent' ? 'transparent' : st.panelColor + alphaHex(st.panelAlpha);
 		var gap = st.padding;
-		var shadow = st.shadow === 'Glow' ? '0 0 14px ' + st.accentColor + '77' : st.shadow === 'Soft' ? '0 3px 12px #0005' : 'none';
+		var inset = cv.shadow === 'None' ? 0 : 16;
 		var lines = [
 			'html,body{margin:0;background:transparent;overflow:hidden;height:100%}',
-			// The chat scrolls inside a fixed canvas: rows sit in .gdv-list, and the canvas keeps the newest row in view.
-			'.gdv-chat{position:relative;isolation:isolate;box-sizing:border-box;height:100%;overflow:hidden;padding:4px ' + ty.sidePadding + 'px;box-shadow:inset 0 0 0 2000px ' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
+			'.gdv-chat-host{position:relative}',
+			'.gdv-chat{position:absolute;top:' + inset + 'px;right:' + inset + 'px;bottom:' + inset + 'px;left:' + inset + 'px;isolation:isolate;box-sizing:border-box;overflow:hidden;border:' + cv.borderWidth + 'px solid ' + cv.borderColor + ';border-radius:' + cv.radius + 'px;box-shadow:' + shadow(cv.shadow, st.accentColor) + ';background:' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
+			'.gdv-viewport{box-sizing:border-box;height:100%;overflow:hidden;padding:' + cv.padding + 'px ' + ty.sidePadding + 'px}',
 			'.gdv-list{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;justify-content:' + (chat.alignment === 'Top' ? 'flex-start' : 'flex-end') + ';zoom:' + (chat.scale / 100) + '}',
 			'.gdv-bg{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;pointer-events:none}',
-			'.gdv-list>*+*{margin-top:' + st.spacing + 'px}',
+			'.gdv-list>*+*{margin-top:' + (log ? visual.log.lineSpacing : st.spacing) + 'px}',
 			'.gdv-item{flex:none;display:flex;align-items:flex-start;max-width:100%}',
 			'.gdv-item>.gdv-line{min-width:0;flex:0 1 auto}',
 			'.gdv-item>.gdv-dialog{width:auto;flex:1 1 auto}',
 			'.gdv-item>.gdv-portrait{width:' + images.portraitSize + 'px;height:' + images.portraitSize + 'px;margin-right:' + gap + 'px}',
-			'.gdv-line{position:relative;flex:none;display:block;box-sizing:border-box;width:fit-content;max-width:100%;overflow-wrap:anywhere;line-height:1.4;text-shadow:' + ((outline(ty.strokeWidth, ty.strokeColor) + (ty.textShadow === 'None' ? '' : '0 1px 3px #000')).replace(/,$/, '') || 'none') + ';font-size:' + size + 'px;opacity:' + cv.opacity / 100 +
-				';font-family:' + st.fontFamily + ';font-weight:' + ty.fontWeight + ';color:' + st.foreground +
-				';background:' + panel + ';border:' + st.borderWidth + 'px solid ' + st.borderColor + ';border-radius:' + radius(st) + ';padding:' + st.padding + 'px;box-shadow:' + shadow +
-				'}',
+			'.gdv-line,.gdv-log-line{position:relative;flex:none;display:block;box-sizing:border-box;width:fit-content;max-width:100%;overflow-wrap:anywhere;text-shadow:' + ((outline(ty.strokeWidth, ty.strokeColor) + (ty.textShadow === 'None' ? '' : '0 1px 3px #000')).replace(/,$/, '') || 'none') + ';font-size:' + size + 'px;opacity:' + cv.opacity / 100 +
+				';font-family:' + st.fontFamily + ';font-weight:' + ty.fontWeight + ';color:' + st.foreground + '}',
+			'.gdv-line{line-height:1.4;background:' + panel + ';border:' + st.borderWidth + 'px solid ' + st.borderColor + ';border-radius:' + radius(st) + ';padding:' + st.padding + 'px;box-shadow:' + shadow(st.shadow, st.accentColor) + '}',
+			'.gdv-log-line{line-height:' + visual.log.lineHeight / 100 + '}',
+			'.gdv-log-line>.gdv-portrait{height:1.2em;width:1.2em;vertical-align:middle;margin-right:6px}',
 			// Speech bubble: a tail on the left edge, in the border color with the panel color inside.
 			'.gdv-tail{margin-left:12px}',
 			'.gdv-tail::before,.gdv-tail::after{content:"";position:absolute;top:14px;border-style:solid;border-color:transparent}',
@@ -118,7 +133,7 @@
 			'.gdv-skin{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;box-sizing:border-box;border-style:solid;border-color:transparent;pointer-events:none}',
 			'.gdv-body{min-width:0;flex:1}',
 			'.gdv-head{margin-bottom:2px}',
-			'.gdv-line.gdv-anim{animation:gdv-appear .24s ease-out}',
+			'.gdv-line.gdv-anim,.gdv-log-line.gdv-anim{animation:gdv-appear .24s ease-out}',
 			'.gdv-out{transition:opacity .4s;opacity:0!important}',
 			'@keyframes gdv-appear{from{opacity:0;transform:translateY(4px)}to{transform:translateY(0)}}'
 		];
@@ -132,14 +147,14 @@
 		if (ty.nameColorMode === 'Custom') return ty.customNameColor;
 		if (st.authorColor === 'Accent') return st.accentColor;
 		if (st.authorColor && st.authorColor !== 'Platform') return st.foreground;
-		return platform.color;
+		return platform.nameColor;
 	}
 
 	function hash(text) { var h = 0; for (var i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0; return Math.abs(h); }
 	function avatarUrl(url) { return /^(https?:|data:image\/)/i.test(String(url || '')) ? String(url) : ''; }
 
 	// Picks one image of a set by rule. The seed is fixed per message, so a restyle keeps the choice.
-	function pick(set, rule, payload, seed) {
+	function pick(set, rule, payload, platform, seed) {
 		set = set || [];
 		if (rule === 'Avatar') {
 			var avatar = avatarUrl(payload.chatimg);
@@ -147,12 +162,12 @@
 			rule = 'Fixed per viewer';
 		}
 		if (!set.length || !rule || rule === 'Off') return '';
-		var platform = platformOf(payload.type).name, viewer = platform + ':' + String(payload.chatname || '').toLowerCase();
+		var viewer = (platform.name || platform.id) + ':' + String(payload.chatname || '').toLowerCase();
 		if (rule === 'Same for all') return mediaUrl(set[0].media);
 		if (rule === 'Random per message') return mediaUrl(set[Math.floor(seed * set.length) % set.length].media);
 		if (rule === 'By platform') {
-			var own = set.filter(function (x) { return x.platform === platform; });
-			set = own.length ? own : set.filter(function (x) { return !x.platform || x.platform === 'Any'; });
+			var own = set.filter(function (x) { return x.platform === platform.id; });
+			set = own.length ? own : set.filter(function (x) { return x.platform === '*'; });
 			if (!set.length) return '';
 		}
 		return mediaUrl(set[hash(viewer) % set.length].media);
@@ -240,32 +255,34 @@
 		line.style.backgroundClip = 'padding-box';
 	}
 
-	function accepts(visual, payload) {
-		return !!(payload && (payload.chatmessage || payload.chatname) && passes(visual, payload));
+	function accepts(visual, payload, platform) {
+		return !!(payload && (payload.chatmessage || payload.chatname) && passes(visual, payload, platform || lookOf(visual, payload)));
 	}
 
 	function row(visual, payload, seed) {
-		if (!accepts(visual, payload)) return null;
-		var chat = visual.chat, images = visual.images, platform = platformOf(payload.type);
+		if (!payload) return null;
+		var platform = lookOf(visual, payload);
+		if (!accepts(visual, payload, platform)) return null;
+		var chat = visual.chat, images = visual.images, log = chat.view === 'Log';
 		var colors = visual.messageStyles[messageKind(payload)];
 		var line = document.createElement('div');
-		line.className = 'gdv-line' + (chat.animation !== 'None' ? ' gdv-anim' : '');
-		if (colors.foreground) line.style.color = colors.foreground;
-		var fill = pick(images.boxes, images.boxRule, payload, seed || 0);
-		var frame = pick(images.frames, images.frameRule, payload, ((seed || 0) * 7919) % 1);
+		line.className = (log ? 'gdv-log-line' : 'gdv-line') + (chat.animation !== 'None' ? ' gdv-anim' : '');
+		if (colors.foreground || platform.textColor !== visual.style.foreground) line.style.color = colors.foreground || platform.textColor;
+		var fill = log ? '' : pick(images.boxes, images.boxRule, payload, platform, seed || 0);
+		var frame = log ? '' : pick(images.frames, images.frameRule, payload, platform, ((seed || 0) * 7919) % 1);
 		var sliced = fill && images.boxFit === 'Slice' ? sliceFill(line, images, fill, visual.style.padding) : null;
 		if (fill && !sliced) fillImage(line, images, fill);
 		if (frame) frameImage(line, images, frame);
-		var portraitUrl = pick(images.portraits, images.portraitRule, payload, seed || 0), portrait = null;
+		var portraitUrl = pick(images.portraits, images.portraitRule, payload, platform, seed || 0), portrait = null;
 		if (portraitUrl) {
 			portrait = document.createElement('img');
 			portrait.className = 'gdv-portrait';
 			portrait.alt = '';
 			portrait.src = portraitUrl;
 		}
-		var target = line, outside = portrait && images.portraitPlace === 'Outside';
-		if (visual.style.shape === 'Speech bubble' && !frame && !sliced) line.className += ' gdv-tail';
-		if (images.layout === 'Dialog') {
+		var target = line, outside = !log && portrait && images.portraitPlace === 'Outside';
+		if (!log && visual.style.shape === 'Speech bubble' && !frame && !sliced) line.className += ' gdv-tail';
+		if (!log && images.layout === 'Dialog') {
 			line.className += ' gdv-dialog';
 			if (portrait && !outside) line.appendChild(portrait);
 			// A 9-slice panel with a left part as wide as the portrait: the portrait sits centered in that part.
@@ -293,9 +310,13 @@
 			var name = document.createElement('b');
 			name.className = 'gdv-name';
 			name.style.color = colors.nameColor || nameColor(visual, platform);
-			name.textContent = String(payload.chatname);
+			var brackets = log && visual.log.nameFormat === 'Brackets';
+			var colon = log && visual.log.nameFormat === 'Colon';
+			var colored = log && visual.log.nameColon;
+			if (brackets && !colored) target.appendChild(document.createTextNode('['));
+			name.textContent = (brackets && colored ? '[' : '') + String(payload.chatname) + (colored ? (brackets ? ']' : colon ? ':' : '') : '');
 			target.appendChild(name);
-			target.appendChild(document.createTextNode(' '));
+			target.appendChild(document.createTextNode((!colored && brackets ? ']' : !colored && colon ? ':' : '') + ' '));
 		}
 		if (target === line) line.appendChild(cleanMessage(payload.chatmessage));
 		else {
@@ -318,15 +339,28 @@
 		if (!url) return null;
 		var layer = document.createElement('div');
 		layer.className = 'gdv-bg';
-		layer.style.backgroundImage = cssUrl(url);
-		layer.style.backgroundSize = ({ Cover: 'cover', Contain: 'contain', Stretch: '100% 100%', Tile: 'auto' })[cv.bgFit] || 'cover';
-		layer.style.backgroundRepeat = cv.bgFit === 'Tile' ? 'repeat' : 'no-repeat';
-		layer.style.backgroundPosition = cv.bgPosition.toLowerCase();
+		if (cv.bgFit === 'Slice') {
+			frameImage(layer, { frameSlice: cv.bgSlice, frameEdge: 32, frameCenter: true }, url);
+		} else {
+			layer.style.backgroundImage = cssUrl(url);
+			layer.style.backgroundSize = ({ Cover: 'cover', Contain: 'contain', Stretch: '100% 100%', Tile: 'auto' })[cv.bgFit] || 'cover';
+			layer.style.backgroundRepeat = cv.bgFit === 'Tile' ? 'repeat' : 'no-repeat';
+			layer.style.backgroundPosition = cv.bgPosition.toLowerCase();
+		}
 		layer.style.opacity = String(cv.bgImageOpacity / 100);
 		return layer;
 	}
 
-	root.GDVRender = { css: css, accepts: accepts, row: row, background: background, layout: function (id, value) {
+	function canvasFrame(container, visual) {
+		var cv = visual.canvas, url = mediaUrl(cv.frameImage);
+		container.style.borderStyle = '';
+		container.style.borderWidth = '';
+		container.style.borderImage = '';
+		container.style.backgroundClip = '';
+		if (url) frameImage(container, { frameSlice: cv.frameSlice, frameEdge: 16, frameRepeat: cv.frameRepeat }, url);
+	}
+
+	root.GDVRender = { css: css, accepts: accepts, row: row, background: background, canvasFrame: canvasFrame, layout: function (id, value) {
 		if (value) layouts[id] = value;
 		return layouts[id];
 	} };

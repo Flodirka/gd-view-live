@@ -629,7 +629,11 @@ impl HubRuntime {
     }
 
     /// Process an incoming capture message through all hub steps.
-    async fn process_capture(&mut self, mut payload: Value) -> Option<HubMessage> {
+    async fn process_capture(
+        &mut self,
+        mut payload: Value,
+        ingest_source: Option<SourceId>,
+    ) -> Option<HubMessage> {
         if crate::stream::reserved_frame(&payload) {
             return None;
         }
@@ -647,20 +651,21 @@ impl HubRuntime {
             .unwrap_or("")
             .to_string();
         let source_tid = payload.get("tid").and_then(Value::as_u64);
-        // Step 2: the adapter that owns the payload type, else the source's adapter.
-        let source_adapter_id = self
-            .registry
-            .for_type(&payload_type)
+        let type_adapter = self.registry.for_type(&payload_type);
+        // Keep the type-first key used by the duplicate filter.
+        let dedupe_adapter_id = type_adapter
+            .as_ref()
             .map(|adapter| adapter.id().to_string())
             .or_else(|| {
                 source_tid
                     .and_then(|tid| self.runner.info(SourceId(tid)))
                     .map(|info| info.adapter_id.clone())
-            })
-            .unwrap_or_else(|| "unknown".to_string());
+            });
 
         // Step 3: Duplicate check - noduplicates (CheckDuplicateSources equivalent)
-        if self.should_filter_noduplicates(&payload, &source_adapter_id) {
+        if self
+            .should_filter_noduplicates(&payload, dedupe_adapter_id.as_deref().unwrap_or("unknown"))
+        {
             return None;
         }
 
@@ -714,7 +719,12 @@ impl HubRuntime {
         }
         payload["containsBadWords"] = json!(false);
 
-        Some(self.publish(payload, &source_adapter_id, source_tid))
+        let adapter_id = ingest_source
+            .and_then(|id| self.runner.info(id))
+            .map(|info| info.adapter_id.as_str())
+            .or_else(|| type_adapter.as_ref().map(|adapter| adapter.id()))
+            .map(str::to_string);
+        Some(self.publish(payload, adapter_id.as_deref(), source_tid))
     }
 
     /// A platform delete (`"delete" in request`, `app/background.js:6819-6826`):
@@ -737,11 +747,21 @@ impl HubRuntime {
     }
 
     /// Step 7: publish on the dock channel (out:4) and tell observers.
-    fn publish(&mut self, mut payload: Value, adapter_id: &str, tid: Option<u64>) -> HubMessage {
+    fn publish(
+        &mut self,
+        mut payload: Value,
+        adapter_id: Option<&str>,
+        tid: Option<u64>,
+    ) -> HubMessage {
         payload["out"] = json!(4);
+        if let Some(adapter_id) = adapter_id {
+            payload["adapter"] = json!(adapter_id);
+        } else if let Some(fields) = payload.as_object_mut() {
+            fields.remove("adapter");
+        }
         let message = HubMessage {
             payload,
-            source_adapter_id: adapter_id.to_string(),
+            source_adapter_id: adapter_id.unwrap_or_default().to_string(),
             source_tid: tid,
         };
         let _ = self.relay.publish(message.payload.to_string());
@@ -879,7 +899,19 @@ impl HubRuntime {
             && self.extension_on()
             && show_own_replies(&settings)
             && !response.trim().is_empty();
+        let targets = self.reply_targets(frame.get("tid"));
         if shown {
+            let adapter_id = targets
+                .first()
+                .and_then(|id| self.runner.info(SourceId(*id)))
+                .map(|info| info.adapter_id.clone())
+                .filter(|adapter_id| {
+                    targets.iter().all(|id| {
+                        self.runner
+                            .info(SourceId(*id))
+                            .is_some_and(|info| &info.adapter_id == adapter_id)
+                    })
+                });
             self.next_id += 1;
             let echo = json!({
                 "id": self.next_id,
@@ -889,7 +921,7 @@ impl HubRuntime {
                 "chatmessage": response,
                 "textonly": true,
             });
-            self.publish(echo, "", None);
+            self.publish(echo, adapter_id.as_deref(), None);
         }
         // `messageOrigin` (`app/background.js:18214`): `outgoingOrigin` wins
         // over `bot`; the bot account sends a `chatbot` message.
@@ -897,7 +929,7 @@ impl HubRuntime {
             Some(origin) if !origin.is_empty() => origin == "chatbot",
             _ => bot || frame.get("botRoleControlled").is_some_and(truthy),
         };
-        for id in self.reply_targets(frame.get("tid")) {
+        for id in targets {
             self.send_to_source(id, response, bot_account, shown, None);
         }
     }
@@ -1052,7 +1084,7 @@ impl HubRuntime {
                         "textonly": true
                     }),
                 };
-                self.process_capture(payload).await;
+                self.process_capture(payload, None).await;
                 json!({ "state": self.extension_on() })
             }
             "testAlert" => {
@@ -1066,7 +1098,7 @@ impl HubRuntime {
                         self.next_id += 1;
                         payload["id"] = json!(self.next_id);
                     }
-                    self.publish(payload, "", None);
+                    self.publish(payload, None, None);
                 }
                 json!({ "state": self.extension_on() })
             }
@@ -1266,9 +1298,10 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
         loop {
             tokio::select! {
                 Some(ingest) = ingest_rx.recv() => {
+                    let source = (ingest.launch != 0).then_some(ingest.source_id);
                     match runtime.runner.signal(ingest) {
                         Some(crate::runner::Delivery::Payload(payload)) => {
-                            runtime.process_capture(payload).await;
+                            runtime.process_capture(payload, source).await;
                         }
                         Some(crate::runner::Delivery::Delete(data)) => runtime.forward_delete(data),
                         Some(crate::runner::Delivery::StreamChanged) => runtime.update_stream(*stream_demand_events.borrow() > 0),
@@ -1780,6 +1813,7 @@ mod tests {
         assert_eq!(echoes.len(), 1);
         assert_eq!(echoes[0]["host"], json!(true));
         assert_eq!(echoes[0]["chatname"], json!("Host"));
+        assert_eq!(echoes[0]["adapter"], json!("twitch"));
         assert_eq!(
             twitch.sends.lock().unwrap().clone(),
             vec![(71, "my reply".to_string(), false)]
@@ -1789,6 +1823,65 @@ mod tests {
         reflection["tid"] = json!(71);
         test.hub.inject_capture(reflection).unwrap();
         assert!(published(&mut test.events).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn publish_uses_the_resolved_adapter_and_discards_unowned_claims() {
+        let mut test = test_hub("hub-adapter-field", make_test_registry(), json!({})).await;
+        let mut known = chat("viewer", "known adapter");
+        known["adapter"] = json!("claimed");
+        let mut unknown = chat("viewer", "unowned adapter");
+        unknown["type"] = json!("unregistered");
+        unknown["adapter"] = json!("claimed");
+        test.hub.inject_capture(known).unwrap();
+        test.hub.inject_capture(unknown).unwrap();
+
+        let messages = published(&mut test.events).await;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["adapter"], json!("twitch"));
+        assert!(messages[1].get("adapter").is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_prefers_the_ingest_source_without_changing_the_duplicate_key() {
+        let adapter = Arc::new(crate::testkit::TestAdapter::default());
+        let mut registry = Registry::new();
+        registry.register(make_test_registry().get("twitch").unwrap());
+        registry.register(adapter.clone());
+        let mut test = test_hub(
+            "hub-ingest-adapter",
+            Arc::new(registry),
+            json!({ "noduplicates": { "setting": true } }),
+        )
+        .await;
+        let id = test
+            .hub
+            .start_source("test", SourceMode::Api, SourceInput::Username("x".into()))
+            .await
+            .unwrap();
+        let mut conflict = chat("viewer", "duplicate sample");
+        conflict["adapter"] = json!("twitch");
+        adapter.capture(conflict).unwrap();
+        let messages = published(&mut test.events).await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["type"], json!("twitch"));
+        assert_eq!(messages[0]["tid"], json!(id.0));
+        assert_eq!(messages[0]["adapter"], json!("test"));
+
+        test.hub
+            .inject_capture(chat("viewer", "duplicate sample"))
+            .unwrap();
+        assert!(published(&mut test.events).await.is_empty());
+
+        let mut fake = chat("viewer", "second sample");
+        fake["tid"] = json!(id.0);
+        test.hub
+            .frame(json!({ "cmd": "fakemsg", "value": fake }))
+            .await
+            .unwrap();
+        let messages = published(&mut test.events).await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["adapter"], json!("twitch"));
     }
 
     #[tokio::test]
