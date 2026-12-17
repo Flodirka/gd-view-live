@@ -124,6 +124,7 @@
 			'.gdv-platform{display:inline-flex;vertical-align:middle;width:19px;height:19px;margin-right:3px;align-items:center;justify-content:center}',
 			'.gdv-platform svg{width:15px;height:15px;fill:currentColor}',
 			'.gdv-emote{height:1.4em;vertical-align:middle}',
+			'.gdv-badge{height:1.1em;vertical-align:middle;margin-right:3px}',
 			'.gdv-portrait{flex:none;object-fit:cover;border-radius:' + (({ Rounded: '18%', Circle: '50%' })[images.portraitShape] || '0') + '}',
 			'.gdv-line>.gdv-portrait{height:1.6em;width:1.6em;vertical-align:middle;margin-right:6px}',
 			'.gdv-dialog{display:flex;align-items:flex-start;width:100%}',
@@ -152,6 +153,17 @@
 
 	function hash(text) { var h = 0; for (var i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0; return Math.abs(h); }
 	function avatarUrl(url) { return /^(https?:|data:image\/)/i.test(String(url || '')) ? String(url) : ''; }
+
+	// Badges as the adapters send them: image URLs, { type: 'img', src } or { type: 'text', text }.
+	function badges(list) {
+		return (Array.isArray(list) ? list : [list]).map(function (badge) {
+			var src = avatarUrl(typeof badge === 'string' ? badge : badge && badge.src), node;
+			if (src) { node = document.createElement('img'); node.alt = ''; node.src = src; }
+			else if (badge && badge.type === 'text' && badge.text) { node = document.createElement('span'); node.textContent = String(badge.text); }
+			if (node) node.className = 'gdv-badge';
+			return node;
+		}).filter(Boolean);
+	}
 
 	// Picks one image of a set by rule. The seed is fixed per message, so a restyle keeps the choice.
 	function pick(set, rule, payload, platform, seed) {
@@ -306,6 +318,7 @@
 			icon.innerHTML = '<svg viewBox="0 0 24 24">' + platform.svg + '</svg>';
 			target.appendChild(icon);
 		}
+		if (chat.showBadges !== false) badges(payload.chatbadges).forEach(function (node) { target.appendChild(node); });
 		if (chat.showAuthor !== false && payload.chatname) {
 			var name = document.createElement('b');
 			name.className = 'gdv-name';
