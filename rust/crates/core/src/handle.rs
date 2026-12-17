@@ -180,9 +180,14 @@ pub enum CoreEvent {
     Shutdown,
 }
 
+impl std::fmt::Debug for CoreCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(command_name(self))
+    }
+}
+
 /// Commands accepted by the core. New features add variants, not side
 /// channels. The name of each variant is in [`COMMAND_CATALOG`].
-#[derive(Debug)]
 pub enum CoreCommand {
     RelayStatus {
         reply: oneshot::Sender<Result<RelayStatus, CoreError>>,

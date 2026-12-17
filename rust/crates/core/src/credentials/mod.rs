@@ -83,7 +83,6 @@ impl OAuthClient {
 impl std::fmt::Debug for OAuthClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OAuthClient")
-            .field("client_id", &self.client_id)
             .field("has_secret", &self.secret().is_some())
             .finish()
     }
