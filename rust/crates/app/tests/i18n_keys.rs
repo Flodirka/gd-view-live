@@ -9,8 +9,10 @@
 //! A key appears in code as a string literal: `_t('area.key')`, or
 //! `_k('area.key')` in a table read later through `_t(variable)`, in the
 //! Electron window; `locale.t("area.key")` or a `*_key: "area.key"` field in
-//! the Rust window. Computed keys are not checked here.
+//! the Rust window. Keys the Rust window computes are listed per file
+//! (`RUST_COMPUTED_KEYS`) or read from the overlay editor (`editor_keys`).
 
+use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -202,9 +204,145 @@ fn literal_keys(text: &str, opener: &str, boundary: bool, quotes: &[char], keys:
     }
 }
 
+/// The Rust window reads the same files: `locale.t("area.key")`, or a
+/// `*_key: "area.key"` field.
+const RUST_SOURCES: &[&str] = &[
+    "../rust/crates/app/src/main.rs",
+    "../rust/crates/app/src/obs.rs",
+    "../rust/crates/app/src/overlays.rs",
+    "../rust/crates/app/src/shell.rs",
+    "../rust/crates/app/src/platform_apps.rs",
+    "../rust/crates/app/src/ports.rs",
+    "../rust/crates/app/src/preferences_ui.rs",
+    "../rust/crates/app/src/stream_ui.rs",
+    "../rust/crates/app/src/sources.rs",
+];
+
+/// Keys the code builds at run time, per file.
+const RUST_COMPUTED_KEYS: &[(&str, &[&str])] = &[
+    (
+        "../rust/crates/app/src/platform_apps.rs",
+        &[
+            "apps.twitch.title",
+            "apps.twitch.help",
+            "apps.youtube.title",
+            "apps.youtube.help",
+        ],
+    ),
+    (
+        "../rust/crates/app/src/sources.rs",
+        &["sources.choice.youtube_sticker_images"],
+    ),
+];
+
+/// The keys computed from the overlay editor fields, choice lists and Slint
+/// labels.
+fn editor_keys(used: &mut BTreeMap<String, &'static str>) {
+    const BINDINGS: &str = "../rust/crates/app/src/overlays/bindings.rs";
+    const SLINT: &str = "../rust/crates/app/ui/overlays.slint";
+    let read = |file: &str| std::fs::read_to_string(desktop().join(file)).unwrap();
+    let rust = read(BINDINGS);
+    let markup = read(SLINT);
+    let schema = read("../app/shared/gdv-schema.js");
+    let between = |text: &str, from: &str, to: &str| -> String {
+        let start = text.find(from).unwrap();
+        let end = text.find(to).unwrap();
+        text[start..end].to_string()
+    };
+    let fields = between(&rust, "fn fields(", "fn image_rule(");
+    let keys: Vec<String> = Regex::new(r#"=>\s*\("[^"]*",\s*"([^"]*)"\)"#)
+        .unwrap()
+        .captures_iter(&fields)
+        .flat_map(|m| {
+            m[1].split(' ')
+                .filter(|key| !key.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let options = between(
+        &rust,
+        "let choices = match key",
+        "_ if field[0] == \"enum\"",
+    );
+    // Font family names fall back to their own names. The two generic
+    // families are translated.
+    let mut labels: Vec<String> = Regex::new(r#""([^"\n]*\|[^"\n]*)"(?:,|\s*\})"#)
+        .unwrap()
+        .captures_iter(&options)
+        .flat_map(|m| {
+            if m[1].starts_with("Inter / system|") {
+                vec!["Serif".to_string(), "Monospace".to_string()]
+            } else {
+                m[1].split('|').map(str::to_string).collect()
+            }
+        })
+        .collect();
+    for m in Regex::new(r#""(\w+)":\s*\["enum",\s*"[^"\n]+",\s*(\[[^\]\n]+\])"#)
+        .unwrap()
+        .captures_iter(&schema)
+    {
+        if keys.iter().any(|key| key == &m[1]) {
+            let values: Vec<String> = serde_json::from_str(&m[2]).unwrap();
+            labels.extend(values);
+        }
+    }
+    let mut add = |key: String, file: &'static str| {
+        used.insert(format!("editor.{key}"), file);
+    };
+    for key in &keys {
+        add(key.clone(), BINDINGS);
+    }
+    for label in &labels {
+        add(
+            format!("option.{}", label.to_lowercase().replace(' ', "_")),
+            BINDINGS,
+        );
+    }
+    for m in Regex::new(r#"\b(?:self|this)\.t\("(\w+)"\)"#)
+        .unwrap()
+        .captures_iter(&rust)
+    {
+        add(m[1].to_string(), BINDINGS);
+    }
+    for key in [
+        "verticalPadding",
+        "sample1",
+        "sample2",
+        "sample3",
+        "sample4",
+        "sample5",
+    ] {
+        add(key.to_string(), BINDINGS);
+    }
+    for m in Regex::new(r#"\bEditorUi\.t\("(\w+)"\)"#)
+        .unwrap()
+        .captures_iter(&markup)
+    {
+        add(m[1].to_string(), SLINT);
+    }
+    let lists = Regex::new(
+        r#"for (?:title|section|label|mode)\b[^:]*?(\["[\s\S]*?)\s*:\s*(?:Segment|VerticalLayout)"#,
+    )
+    .unwrap();
+    let word = Regex::new(r#""(\w+)""#).unwrap();
+    for list in lists.captures_iter(&markup) {
+        for m in word.captures_iter(&list[1]) {
+            add(m[1].to_string(), SLINT);
+        }
+    }
+    for key in ["on", "off"] {
+        add(key.to_string(), SLINT);
+    }
+}
+
 /// Used keys with the first file that uses each.
 fn used_keys() -> BTreeMap<String, &'static str> {
     let mut used = BTreeMap::new();
+    let literal = Regex::new(
+        r#"(?:\bt\(|_key:)\s*"([^"]+)"|"((?:apps|obs|overlays|ports|prefs|sources|stream)\.[a-z_]+(?:\.[a-z_]+)*)""#,
+    )
+    .unwrap();
     for file in ["app.js", "index.html"] {
         let text = std::fs::read_to_string(desktop().join(file)).unwrap();
         let mut keys = Vec::new();
@@ -214,18 +352,22 @@ fn used_keys() -> BTreeMap<String, &'static str> {
             used.entry(key).or_insert(file);
         }
     }
-    for file in [
-        "../rust/crates/app/src/main.rs",
-        "../rust/crates/app/src/shell.rs",
-    ] {
+    for file in RUST_SOURCES {
         let text = std::fs::read_to_string(desktop().join(file)).unwrap();
-        let mut keys = Vec::new();
-        literal_keys(&text, "t(", true, &['"'], &mut keys);
-        literal_keys(&text, "_key:", false, &['"'], &mut keys);
-        for key in keys {
-            used.entry(key).or_insert(file);
+        // Setup also selects literal keys in match arms before looking them up.
+        for m in literal.captures_iter(&text) {
+            let key = m.get(1).or_else(|| m.get(2)).unwrap().as_str();
+            used.entry(key.to_string()).or_insert(*file);
+        }
+        for (computed_in, keys) in RUST_COMPUTED_KEYS {
+            if computed_in == file {
+                for key in *keys {
+                    used.entry(key.to_string()).or_insert(*file);
+                }
+            }
         }
     }
+    editor_keys(&mut used);
     used
 }
 

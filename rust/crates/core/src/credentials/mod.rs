@@ -9,9 +9,12 @@
 //! an event, a log line or an `Account`.
 
 mod dpapi;
+mod edge;
 pub mod oauth;
 mod vault;
+pub mod website;
 
+pub use edge::{installed_edge, EdgeSignin};
 pub use vault::Vault;
 
 use crate::adapter::{AccountRole, ApiSignin, SourceMode, WebsiteSignin};
@@ -80,7 +83,6 @@ impl OAuthClient {
 impl std::fmt::Debug for OAuthClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OAuthClient")
-            .field("client_id", &self.client_id)
             .field("has_secret", &self.secret().is_some())
             .finish()
     }
@@ -195,6 +197,8 @@ fn write<T: Serialize>(vault: &Vault, name: &str, record: &T) -> Result<(), Core
 #[derive(Clone)]
 pub struct Credentials {
     vault: Arc<Vault>,
+    defaults: Arc<Vault>,
+    public_clients: &'static [(&'static str, Option<&'static str>)],
 }
 
 impl Credentials {
@@ -202,6 +206,8 @@ impl Credentials {
     pub fn open(profile: &Path) -> Self {
         Self {
             vault: Arc::new(Vault::open(&profile.join("vault"))),
+            defaults: Arc::new(Vault::open(&profile.join("defaults/vault"))),
+            public_clients: &[],
         }
     }
 
@@ -308,8 +314,31 @@ impl Credentials {
         )
     }
 
-    /// The API client the user stored for an adapter.
+    /// Only public identifiers can be included in the distributed application.
+    pub fn set_public_clients(&mut self, clients: &'static [(&'static str, Option<&'static str>)]) {
+        self.public_clients = clients;
+    }
+
     pub fn oauth_client(&self, adapter_id: &str) -> Result<Option<OAuthClient>, CoreError> {
+        if let Some(client) = self.custom_client(adapter_id)? {
+            return Ok(Some(client));
+        }
+        if let Some(client) = read(&self.defaults, &client_namespace(adapter_id))? {
+            return Ok(Some(client));
+        }
+        Ok(self
+            .public_clients
+            .iter()
+            .find(|(id, _)| *id == adapter_id)
+            .and_then(|(_, id)| *id)
+            .filter(|id| !id.is_empty())
+            .map(|id| OAuthClient {
+                client_id: id.into(),
+                client_secret: None,
+            }))
+    }
+
+    pub(crate) fn custom_client(&self, adapter_id: &str) -> Result<Option<OAuthClient>, CoreError> {
         read(&self.vault, &client_namespace(adapter_id))
     }
 
@@ -323,6 +352,27 @@ impl Credentials {
 
     pub(crate) fn remove_oauth_client(&self, adapter_id: &str) -> Result<(), CoreError> {
         self.vault.remove(&client_namespace(adapter_id)).map(|_| ())
+    }
+
+    // A closed page must not overwrite a later sign-in or undo a sign-out.
+    pub(crate) fn replace_snapshot(
+        &self,
+        id: &str,
+        previous: &mut WebsiteSession,
+        cookies: Vec<Cookie>,
+    ) -> Result<(), CoreError> {
+        self.vault
+            .update(&namespace(id, SourceMode::Website), |stored| {
+                let stored = stored.ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+                let current: WebsiteSession = serde_json::from_value(stored)
+                    .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))?;
+                if current != *previous {
+                    return Err(CoreError::new(CoreErrorCode::SessionExpired));
+                }
+                previous.cookies = cookies;
+                serde_json::to_value(&previous)
+                    .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
+            })
     }
 
     /// Write cookies the website renewed back into the stored session: a
@@ -398,6 +448,36 @@ impl Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v18_client_uses_profile_default_unless_overridden() {
+        let dir = crate::settings::temp_profile("default-client");
+        let defaults = Credentials::open(&dir.join("defaults"));
+        let local = Credentials::open(&dir);
+        let standard = OAuthClient {
+            client_id: "standard".into(),
+            client_secret: Some("example".into()),
+        };
+        let custom = OAuthClient {
+            client_id: "custom".into(),
+            client_secret: None,
+        };
+        defaults.set_oauth_client("test", &standard).unwrap();
+        assert!(local.oauth_client("test").unwrap().as_ref() == Some(&standard));
+        local.set_oauth_client("test", &custom).unwrap();
+        assert!(local.oauth_client("test").unwrap().as_ref() == Some(&custom));
+        local.remove_oauth_client("test").unwrap();
+        assert!(local.oauth_client("test").unwrap().as_ref() == Some(&standard));
+        assert!(local.oauth_client("other").unwrap().is_none());
+        let mut shipped = Credentials::open(&dir.join("clean"));
+        shipped.set_public_clients(&[("test", Some("public-id"))]);
+        assert!(shipped.custom_client("test").unwrap().is_none());
+        let public = shipped.oauth_client("test").unwrap().unwrap();
+        assert_eq!(public.client_id, "public-id");
+        assert!(public.secret().is_none());
+        assert!(!format!("{standard:?}").contains("example"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn cookie(name: &str, value: &str) -> Cookie {
         Cookie {

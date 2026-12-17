@@ -6,9 +6,11 @@
 mod instance;
 
 use gdv_app::locale::Locale;
+use gdv_app::platform_apps::SettingsScreen;
 use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
+use gdv_app::sources::SetupScreen;
 use gdv_app::theme;
-use gdv_app::{AppWindow, Place, PlaceView, Strings, Theme};
+use gdv_app::{AppWindow, Place, PlaceView, Theme};
 use gdv_core::credentials::oauth::SigninTexts;
 use gdv_core::runtime::start_with_kit;
 use gdv_core::{settings, CoreConfig, CoreHandle, Kit};
@@ -45,7 +47,25 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let kit = Kit::open(&profile);
+    let mut kit = Kit::open(&profile);
+    kit.credentials.set_public_clients(&[
+        (
+            gdv_adapter_twitch::ADAPTER_ID,
+            option_env!("GDV_TWITCH_CLIENT_ID"),
+        ),
+        (
+            gdv_adapter_youtube::ADAPTER_ID,
+            option_env!("GDV_GOOGLE_CLIENT_ID"),
+        ),
+    ]);
+    #[cfg(windows)]
+    {
+        kit.page_host = Some(Arc::new(gdv_adapter_website::WebView2Host::new(
+            profile.join("website-pages"),
+        )));
+    }
+    kit.website_signin = gdv_core::credentials::EdgeSignin::installed(&profile)
+        .map(|flow| Arc::new(flow) as Arc<dyn gdv_core::credentials::WebsiteSigninFlow>);
     let core = match start_with_kit(
         config,
         kit.clone(),
@@ -78,7 +98,12 @@ fn main() {
 
     let window = AppWindow::new().expect("window");
     window.global::<Theme>().set_dark(dark);
-    set_strings(&window, &locale);
+    gdv_app::set_strings(&window, &locale);
+    gdv_app::stream_ui::bind(&window, core.clone(), Arc::clone(&locale));
+    gdv_app::obs::bind(&window, core.clone(), Arc::clone(&locale));
+    gdv_app::overlays::bind(&window, core.clone(), Arc::clone(&locale), profile.clone());
+    gdv_app::ports::bind(&window, core.clone(), Arc::clone(&locale));
+    gdv_app::preferences_ui::bind(&window, core.clone(), Arc::clone(&locale));
 
     // A published view reaches the window on its event loop; the window shows
     // it when its place is the current one.
@@ -92,15 +117,28 @@ fn main() {
         });
     });
     for place in PLACES {
-        shell
-            .register(place, Box::new(TestScreen::for_place(place)))
-            .expect("one screen per place");
+        let screen: Box<dyn gdv_app::shell::Screen> = match place {
+            Place::Settings => Box::new(SettingsScreen(window.as_weak())),
+            Place::Setup => Box::new(SetupScreen(window.as_weak())),
+            Place::Stream | Place::Overlays => continue,
+            Place::Automation => Box::new(TestScreen::for_place(place)),
+        };
+        shell.register(place, screen).expect("one screen per place");
     }
     let place = saved
         .get("place")
         .and_then(Value::as_str)
         .and_then(place_from_name)
-        .unwrap_or(Place::Stream);
+        .unwrap_or_else(|| {
+            if runtime
+                .block_on(core.sources())
+                .is_ok_and(|sources| sources.is_empty())
+            {
+                Place::Setup
+            } else {
+                Place::Stream
+            }
+        });
     show_place(&window, &shell, place);
 
     let weak = window.as_weak();
@@ -123,7 +161,6 @@ fn main() {
         }),
         Err(error) => log::error!("code=session_toggle data={error}"),
     }
-    window.on_session_options_clicked(|| log::info!("code=session_options_clicked"));
     let weak = window.as_weak();
     window.on_drag_window(move || {
         if let Some(window) = weak.upgrade() {
@@ -192,24 +229,17 @@ fn minimise_when_created(weak: slint::Weak<AppWindow>) {
     }
 }
 
-fn set_strings(window: &AppWindow, locale: &Locale) {
-    let strings = window.global::<Strings>();
-    strings.set_workspace(locale.t("shell.workspace").into());
-    strings.set_tab_stream(locale.t("shell.tab.stream").into());
-    strings.set_tab_setup(locale.t("shell.tab.setup").into());
-    strings.set_tab_overlays(locale.t("shell.tab.overlays").into());
-    strings.set_tab_automation(locale.t("auto.automation").into());
-    strings.set_start_session(locale.t("shell.start_session").into());
-    strings.set_stop_session(locale.t("shell.stop_session").into());
-    strings.set_add_a_platform_first(locale.t("shell.add_a_platform_first").into());
-    strings.set_session_options(locale.t("panels.session_options").into());
-    strings.set_settings(locale.t("shell.settings").into());
-}
-
 fn show_place(window: &AppWindow, shell: &Shell, place: Place) {
+    if place != Place::Settings {
+        window.set_platform_app_editor("".into());
+        window.set_workspace_place(place);
+    }
     window.set_place(place);
     if let Some(view) = shell.view(place) {
         window.set_view(place_view(&view));
+    }
+    if place == Place::Settings {
+        window.invoke_platform_apps_reload();
     }
 }
 

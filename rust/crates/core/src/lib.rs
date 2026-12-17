@@ -42,7 +42,7 @@ pub mod testkit;
 pub mod test_control;
 
 pub use adapter::{
-    engine_not_declared, not_a_channel, Adapter, ApiSignin, Capabilities, Capability,
+    engine_not_declared, not_a_channel, AccountCheck, Adapter, ApiSignin, Capabilities, Capability,
     CaptureCapabilities, Engine, Ingest, InputKind, InsertInto, Loopback, OAuthGrant,
     SendCapabilities, SendFlags, SigninCapabilities, SigninData, SiteProtocolModule, Source,
     SourceHandle, SourceId, SourceInfo, SourceInput, SourceMode, SourceSignal, SourceSink,

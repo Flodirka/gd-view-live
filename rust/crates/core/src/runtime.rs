@@ -63,6 +63,7 @@ fn stopped_relay(port: u16) -> RelayStatus {
         host: relay::DEFAULT_HOST.to_string(),
         port,
         clients: 0,
+        widgets: vec![],
     }
 }
 
@@ -361,7 +362,7 @@ fn set_signin_client(
         Some(secret) => Some(secret),
         None => kit
             .credentials
-            .oauth_client(adapter_id)?
+            .custom_client(adapter_id)?
             .and_then(|client| client.client_secret),
     };
     let client = OAuthClient {
@@ -382,7 +383,7 @@ fn signin_client_status(
     let (api, _) = client_api(registry, adapter_id)?;
     let client = kit
         .credentials
-        .oauth_client(adapter_id)?
+        .custom_client(adapter_id)?
         .unwrap_or_default();
     Ok(SigninClientStatus {
         client_id_set: !client.client_id.trim().is_empty(),
@@ -753,6 +754,7 @@ async fn run(
                 let _ = reply.send(Ok(registry.catalog()));
             }
             CoreCommand::SourceAdd {
+                label,
                 adapter_id,
                 mode,
                 input,
@@ -762,13 +764,14 @@ async fn run(
             } => {
                 let _ = match &hub {
                     Some(hub) => reply.send(
-                        hub.add_source(&adapter_id, mode, input, enabled, send)
+                        hub.add_source(&adapter_id, mode, input, enabled, send, label)
                             .await,
                     ),
                     None => reply.send(Err(no_hub())),
                 };
             }
             CoreCommand::SourceEdit {
+                label,
                 id,
                 mode,
                 input,
@@ -777,7 +780,9 @@ async fn run(
                 reply,
             } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.edit_source(id, mode, input, enabled, send).await),
+                    Some(hub) => {
+                        reply.send(hub.edit_source(id, mode, input, enabled, send, label).await)
+                    }
                     None => reply.send(Err(no_hub())),
                 };
             }

@@ -17,12 +17,35 @@ use api::Endpoints;
 use gdv_core::adapter::{
     engine_not_declared, Adapter, ApiClientField, ApiSignin, Capabilities, CaptureCapabilities,
     Engine, InputKind, Loopback, OAuthGrant, SendCapabilities, SigninCapabilities, SigninData,
-    Source, SourceInput, SourceMode, SourceSink, Support,
+    Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
+use gdv_core::adapter::{InsertInto, Submit, WebsiteChat, WebsiteData};
 use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
 
+const WEBSITE: WebsiteData = WebsiteData {
+    chat: WebsiteChat {
+        address: "https://www.youtube.com/account",
+        capture_script: include_str!("website.js"),
+    },
+    stream_script: Some(include_str!("website-stream.js")),
+    insert: InsertInto {
+        input_selector: "yt-live-chat-text-input-field-renderer #input[contenteditable]",
+        submit: Submit::Key("Enter"),
+    },
+};
+
 pub const ADAPTER_ID: &str = "youtube";
+
+/// Website sign-in: the Google sign-in for YouTube. `SAPISID` exists only
+/// for a signed-in account. No account check yet: the address that names the
+/// signed-in channel waits for the live spike (T157).
+const WEBSITE_SIGNIN: WebsiteSignin = WebsiteSignin {
+    signin_address: "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F",
+    cookie_domain: "youtube.com",
+    session_cookie: "SAPISID",
+    account_check: None,
+};
 
 /// Payload `type` of a regular source and of a Shorts source.
 pub const TYPE: &str = "youtube";
@@ -39,8 +62,7 @@ const LOOPBACK: Loopback = Loopback {
 /// The scope that allows sending and editing the broadcast.
 pub const WRITE_SCOPE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 
-/// The full access the 0.2.7 owner flow asks for (`YT_ADMIN_SCOPES`,
-/// `app/sources/websocket/youtube.html` 345-351).
+/// The full access of 0.2.7, so later functions such as the members list need no new sign-in.
 pub const SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/youtube.channel-memberships.creator",
@@ -112,10 +134,17 @@ impl Adapter for YouTube {
     }
 
     fn modes(&self) -> &[SourceMode] {
-        &[SourceMode::Api]
+        &[SourceMode::Website, SourceMode::Api]
     }
 
-    fn capabilities(&self, _mode: SourceMode) -> Capabilities {
+    fn website(&self) -> Option<WebsiteData> {
+        Some(WEBSITE)
+    }
+
+    fn capabilities(&self, mode: SourceMode) -> Capabilities {
+        if mode == SourceMode::Website {
+            return WEBSITE.capabilities(MAX_LENGTH);
+        }
         Capabilities {
             capture: CaptureCapabilities {
                 chat: true,
@@ -145,7 +174,7 @@ impl Adapter for YouTube {
 
     fn signin(&self) -> SigninData {
         SigninData {
-            website: None,
+            website: Some(WEBSITE_SIGNIN),
             api: Some(api_signin()),
             api_bot: None,
         }
@@ -159,10 +188,10 @@ impl Adapter for YouTube {
         &[stickers::SETTING]
     }
 
-    /// An API source reads the channel of the Google sign-in. A development
+    /// A source reads the channel of the signed-in account. A development
     /// build reads other channels too, so it allows several sources.
     fn channel_from_signin(&self, mode: SourceMode) -> bool {
-        mode == SourceMode::Api && cfg!(not(feature = "dev-read-other-channel"))
+        mode == SourceMode::Website || cfg!(not(feature = "dev-read-other-channel"))
     }
 
     fn start(
@@ -172,6 +201,9 @@ impl Adapter for YouTube {
         input: SourceInput,
         sink: SourceSink,
     ) -> Result<Box<dyn Source>, CoreError> {
+        if mode == SourceMode::Website && engine == Engine::Page {
+            return WEBSITE.start(&self.kit, ADAPTER_ID, WEBSITE_SIGNIN, sink);
+        }
         if mode != SourceMode::Api || engine != Engine::Api {
             return Err(engine_not_declared(engine));
         }

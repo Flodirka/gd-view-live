@@ -429,6 +429,10 @@
                 },
                 "send": {
                   "type": "boolean"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "Source row name, trimmed; empty means none."
                 }
               }
             }
@@ -472,6 +476,10 @@
                 },
                 "send": {
                   "type": "boolean"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "New source row name, trimmed; omitted keeps the saved name."
                 }
               }
             }
@@ -571,7 +579,7 @@
               }
             }
           },
-          "description": "Sign in one mode and account role of an adapter. A `main` API sign-in opens the system browser; a `bot` API sign-in opens no browser and publishes `signin_link` with the authorize address. The answer comes when the sign-in ends: null; or `adapter_missing`, `signin_not_declared` (also a role the adapter or the mode does not declare), `client_id_missing`, `signin_cancelled`, `signin_timeout`, `signin_pending`, `signin_refused`, `credential_io`, or `not_implemented` with {\"part\":\"website_signin\"} while the app gives no website sign-in flow. Every end except `signin_pending` also publishes `signin_changed` with its code: none for the full access, `signin_partial` when the provider granted less than the adapter asks for, or the error code. A sign-in of the same adapter, mode and role while one waits for the browser answers `signin_pending`; `signin_cancel` ends the waiting one."
+          "description": "Sign in one mode and account role of an adapter. A `main` API sign-in opens the system browser; a `bot` API sign-in opens no browser and publishes `signin_link` with the authorize address. The answer comes when the sign-in ends: null; or `adapter_missing`, `signin_not_declared` (also a role the adapter or the mode does not declare), `client_id_missing`, `signin_cancelled`, `signin_timeout`, `signin_pending`, `signin_refused`, `signin_browser_missing` (Website mode: the installed Edge could not be started), `credential_io`, or `not_implemented` with {\"part\":\"website_signin\"} while the app gives no website sign-in flow. Every end except `signin_pending` also publishes `signin_changed` with its code: none for the full access, `signin_partial` when the provider granted less than the adapter asks for, or the error code. A sign-in of the same adapter, mode and role while one waits for the browser answers `signin_pending`; `signin_cancel` ends the waiting one."
         },
         {
           "type": "object",
@@ -1310,6 +1318,7 @@
         "signin_timeout",
         "signin_pending",
         "signin_refused",
+        "signin_browser_missing",
         "signin_partial",
         "client_id_missing",
         "client_secret_missing",
@@ -1479,6 +1488,10 @@
         "send": {
           "type": "boolean",
           "description": "Saved send preference; true when omitted in an older sources.json."
+        },
+        "label": {
+          "type": "string",
+          "description": "Source row name; omitted when it has none."
         },
         "can_send": {
           "type": "boolean",

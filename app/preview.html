@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:auto}
+body{display:grid;place-items:safe center}
+#board{position:relative;overflow:hidden;background:repeating-conic-gradient(#eee 0 25%,#ccc 0 50%) 0 0/18px 18px}
+iframe{display:block;border:0;transform-origin:top left}
+</style>
+</head>
+<body>
+<div id="board"><iframe title="Preview"></iframe></div>
+<script>
+(function () {
+    'use strict';
+    var board = document.getElementById('board'), frame = board.firstChild;
+    var params = new URLSearchParams(location.search);
+    var width = Math.min(8192, Math.max(1, Number(params.get('width')) || 480));
+    var height = Math.min(8192, Math.max(1, Number(params.get('height')) || 720));
+    var live = params.get('live') === '1', fit = params.get('fit') !== '0';
+    var url = new URL('overlay.html', location.href);
+    ['widget', 'localserverport', 'session'].forEach(function (key) {
+        if (params.has(key) && (key !== 'session' || live)) url.searchParams.set(key, params.get(key));
+    });
+    function resize() {
+        var scale = fit ? Math.min(1, innerWidth / width, innerHeight / height) : 1;
+        board.style.width = width * scale + 'px';
+        board.style.height = height * scale + 'px';
+        frame.style.transform = 'scale(' + scale + ')';
+    }
+    function send(message) {
+        frame.contentWindow.postMessage({gdvPreview:message}, location.origin);
+    }
+    window.gdvTestMessage = send;
+    window.gdvFit = function (enabled) { fit = enabled; resize(); };
+    window.addEventListener('resize', resize);
+    frame.width = width;
+    frame.height = height;
+    resize();
+    frame.onload = function () {
+        if (live) return;
+        var platforms = params.getAll('adapter');
+        var names = ['Juniper','Ember','Robin','Sky','Kai'];
+        var text = params.getAll('sample');
+        text.forEach(function (line, i) {
+            send({type:platforms[i % platforms.length] || '', chatname:names[i], chatmessage:line, textonly:true});
+        });
+    };
+    frame.src = url.href;
+})();
+</script>
+</body>
+</html>

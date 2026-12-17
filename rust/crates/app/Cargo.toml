@@ -14,10 +14,13 @@ name = "gdv-live"
 path = "src/main.rs"
 
 [dependencies]
+rand = "0.9.5"
 gdv-core = { path = "../core" }
 gdv-adapter-twitch = { path = "../adapter-twitch" }
 gdv-adapter-youtube = { path = "../adapter-youtube" }
 serde_json = { workspace = true }
+url = "2.5.9"
+arboard = { version = "3.7.0", default-features = false }
 log = { workspace = true }
 # Blocks on the core for settings at start and at exit.
 tokio = { version = "1.54.1", features = ["rt", "sync"] }
@@ -26,12 +29,17 @@ tokio = { version = "1.54.1", features = ["rt", "sync"] }
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 
 [target.'cfg(windows)'.dependencies]
+gdv-adapter-website = { path = "../adapter-website" }
+wry = { version = "0.58", default-features = false }
 # Windows theme and single-instance activation.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # The test adapter, for the test that sends a message to the test screen.
 gdv-core = { path = "../core", features = ["testkit"] }
+i-slint-backend-testing = "=1.19.1"
+# The locale key check (tests/i18n_keys.rs).
+regex = "1.13.2"
 
 [build-dependencies]
 serde_json = "1"

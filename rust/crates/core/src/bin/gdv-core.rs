@@ -74,6 +74,7 @@ fn main() {
                 host: "127.0.0.1".into(),
                 port: 0,
                 clients: 0,
+                widgets: vec![],
             }
         }
     };

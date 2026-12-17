@@ -27,6 +27,9 @@ pub struct RelayStatus {
     pub host: String,
     pub port: u16,
     pub clients: usize,
+    /// Local overlay consumers in the active room. Never expose their IDs on the wire.
+    #[serde(skip)]
+    pub widgets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -177,9 +180,14 @@ pub enum CoreEvent {
     Shutdown,
 }
 
+impl std::fmt::Debug for CoreCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(command_name(self))
+    }
+}
+
 /// Commands accepted by the core. New features add variants, not side
 /// channels. The name of each variant is in [`COMMAND_CATALOG`].
-#[derive(Debug)]
 pub enum CoreCommand {
     RelayStatus {
         reply: oneshot::Sender<Result<RelayStatus, CoreError>>,
@@ -261,6 +269,7 @@ pub enum CoreCommand {
     /// Parse the field and save a new source. Start it if the session is running
     /// and the source is enabled.
     SourceAdd {
+        label: String,
         adapter_id: String,
         mode: SourceMode,
         input: String,
@@ -270,6 +279,7 @@ pub enum CoreCommand {
     },
     /// Parse the field and update a saved source's mode, channel and flags.
     SourceEdit {
+        label: Option<String>,
         id: SourceId,
         mode: SourceMode,
         input: String,
@@ -653,9 +663,23 @@ impl CoreHandle {
         enabled: bool,
         send: bool,
     ) -> Result<SourceId, CoreError> {
+        self.source_add_named(adapter_id, mode, input, enabled, send, "")
+            .await
+    }
+
+    pub async fn source_add_named(
+        &self,
+        adapter_id: &str,
+        mode: SourceMode,
+        input: &str,
+        enabled: bool,
+        send: bool,
+        label: &str,
+    ) -> Result<SourceId, CoreError> {
         let adapter_id = adapter_id.to_string();
         let input = input.to_string();
         self.request(|reply| CoreCommand::SourceAdd {
+            label: label.trim().to_owned(),
             adapter_id,
             mode,
             input,
@@ -674,8 +698,23 @@ impl CoreHandle {
         enabled: bool,
         send: bool,
     ) -> Result<(), CoreError> {
+        self.source_edit_named(id, mode, input, enabled, send, None)
+            .await
+    }
+
+    /// None preserves the current name when a source is retried.
+    pub async fn source_edit_named(
+        &self,
+        id: SourceId,
+        mode: SourceMode,
+        input: &str,
+        enabled: bool,
+        send: bool,
+        label: Option<&str>,
+    ) -> Result<(), CoreError> {
         let input = input.to_string();
         self.request(|reply| CoreCommand::SourceEdit {
+            label: label.map(|name| name.trim().to_owned()),
             id,
             mode,
             input,
@@ -1025,6 +1064,7 @@ mod tests {
                 reply: oneshot::channel().0,
             },
             "source_add" => CoreCommand::SourceAdd {
+                label: String::new(),
                 adapter_id: "test".into(),
                 mode: SourceMode::Api,
                 input: "test_channel".into(),
@@ -1033,6 +1073,7 @@ mod tests {
                 reply: oneshot::channel().0,
             },
             "source_edit" => CoreCommand::SourceEdit {
+                label: None,
                 id: SourceId(1),
                 mode: SourceMode::Api,
                 input: "test_channel".into(),
@@ -1124,6 +1165,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 0,
             clients: 0,
+            widgets: vec![],
         };
         match name {
             "relay_status" => CoreEvent::RelayStatus { status },
@@ -1158,6 +1200,7 @@ mod tests {
             },
             "source_state" => CoreEvent::SourceState {
                 info: SourceInfo {
+                    label: String::new(),
                     id: SourceId(1),
                     adapter_id: "test".into(),
                     mode: SourceMode::Api,
@@ -1275,6 +1318,7 @@ mod tests {
             for input in &inputs {
                 events.push(CoreEvent::SourceState {
                     info: SourceInfo {
+                        label: String::new(),
                         id: SourceId(1),
                         adapter_id: "test".into(),
                         mode: SourceMode::Website,
@@ -1291,6 +1335,7 @@ mod tests {
         // A saved source whose adapter is not registered has no engine.
         events.push(CoreEvent::SourceState {
             info: SourceInfo {
+                label: String::new(),
                 id: SourceId(1),
                 adapter_id: "missing".into(),
                 mode: SourceMode::Api,

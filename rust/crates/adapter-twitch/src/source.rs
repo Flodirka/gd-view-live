@@ -83,7 +83,15 @@ pub async fn signed_in_account(
     endpoints: &Endpoints,
     role: AccountRole,
 ) -> Result<Option<(ApiToken, Validated)>, CoreError> {
-    let Some(mut token) = kit.credentials.api_token(ADAPTER_ID, role)? else {
+    let signin = crate::api_signin(match role {
+        AccountRole::Main => crate::MAIN_SCOPES,
+        AccountRole::Bot => crate::BOT_SCOPES,
+    });
+    let Some(mut token) = kit
+        .credentials
+        .fresh_api_token(ADAPTER_ID, role, signin)
+        .await?
+    else {
         return Ok(None);
     };
     let Some(account) = helix::validate(endpoints, &token.access_token).await? else {

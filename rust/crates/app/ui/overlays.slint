@@ -1,0 +1,455 @@
+import { ComboBox, Slider } from "std-widgets.slint";
+import { Tokens } from "tokens.slint";
+import { IconName } from "icons.slint";
+import { Button, ButtonKind, Icon } from "parts.slint";
+import { Heading, Note, SettingsButton, SettingsInput } from "settings.slint";
+import { SetupStrings, SetupUi } from "sources.slint";
+
+export struct EditorField {
+    group: string, key: string, title: string, value: string, kind: string,
+    choices: [string], current: int, low: float, high: float, swatch: color,
+}
+export global EditorUi {
+    in property <[EditorField]> fields;
+    in property <[string]> styles;
+    in property <[string]> assets;
+    in property <int> view;
+    in property <bool> ready;
+    callback load();
+    callback controls();
+    changed section => { self.controls(); }
+    changed live => { self.load(); }
+    changed fit => { self.load(); }
+    in property <bool> failed;
+    in property <string> dimensions;
+    in-out property <bool> live;
+    in-out property <bool> fit: true;
+    in-out property <int> tab;
+    in-out property <string> section: "text";
+    pure callback t(string) -> string;
+    callback change(string, string, string);
+    callback action(string, string);
+    callback viewport(length, length, length, length);
+    callback dismiss();
+}
+
+export global OverlayUi {
+    in property <string> selected;
+    changed selected => { EditorUi.load(); }
+    in property <bool> adding;
+    in property <bool> busy;
+    in property <string> notice;
+    in property <bool> relay-ready;
+    in property <bool> overlay-ready;
+    in-out property <string> draft-name;
+    callback open(string);
+    callback close();
+    callback save(string, string);
+    callback copy-url(string);
+    callback retry();
+}
+
+export global OverlayStrings {
+    in property <string> my-widgets;
+    in property <string> chat;
+    in property <string> name;
+    in property <string> save-name;
+    in property <string> copy-url;
+    in property <string> browser-source-help;
+    in property <string> relay-error;
+    in property <string> server-error;
+    in property <string> retry;
+    in property <string> cancel;
+}
+
+component Segment inherits SettingsButton {
+    kind: ButtonKind.ghost;
+    radius-left: Tokens.radius-sm;
+    radius-right: Tokens.radius-sm;
+    min-width: 0;
+    @children
+}
+
+component Group inherits Rectangle {
+    border-width: Tokens.line-hairline;
+    border-color: Tokens.line-soft;
+    border-radius: Tokens.radius-md;
+    HorizontalLayout {
+        padding: Tokens.space-1;
+        spacing: Tokens.line-indicator;
+        @children
+    }
+}
+
+component Field inherits VerticalLayout {
+    in property <EditorField> item;
+    property <bool> edit-color;
+    spacing: Tokens.space-1;
+    function save(value: string) {
+        if !OverlayUi.busy { EditorUi.change(item.group, item.key, value); }
+    }
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        Text { text: root.item.title; color: Tokens.text-body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if item.kind == "color": Rectangle {
+            background: root.item.swatch;
+            accessible-role: button;
+            accessible-label: root.item.title;
+            accessible-action-default => { root.edit-color = !root.edit-color; }
+            TouchArea { clicked => { root.edit-color = !root.edit-color; } }
+            width: Tokens.space-6;
+            height: Tokens.space-4;
+            border-width: Tokens.line-hairline;
+            border-color: Tokens.line-control;
+            border-radius: Tokens.radius-sm;
+        }
+        if item.kind == "boolean": Segment {
+            text: EditorUi.t(root.item.value == "true" ? "on" : "off");
+            pressed-state: root.item.value == "true";
+            clicked => { root.save(root.item.value == "true" ? "false" : "true"); }
+        }
+        if item.kind == "range": Note { text: root.item.value; }
+    }
+    if item.kind == "range": Slider {
+        accessible-label: root.item.title;
+        minimum: root.item.low;
+        maximum: root.item.high;
+        value: root.item.value.to-float();
+        step: 1;
+        released(value) => { root.save(round(value)); }
+    }
+    if item.choices.length > 0 && item.key != "view": ComboBox {
+        model: root.item.choices;
+        current-index: root.item.current;
+        selected(value) => { root.save(self.current-index); }
+    }
+    if item.choices.length == 0 && item.kind != "boolean" && item.kind != "range" && (item.kind != "color" || root.edit-color): HorizontalLayout {
+        spacing: Tokens.space-1;
+        input := SettingsInput {
+            label: root.item.title;
+            text: root.item.value;
+            horizontal-stretch: 1;
+            min-width: 0;
+        }
+        Segment {
+            text: EditorUi.t("apply");
+            enabled: input.text != root.item.value;
+            clicked => { root.save(input.text); }
+        }
+    }
+    if item.kind == "mediaSet": HorizontalLayout {
+        spacing: Tokens.space-1;
+        Note { text: root.item.value; horizontal-stretch: 1; }
+        Segment { text: EditorUi.t("clear"); clicked => { root.save("0"); } }
+    }
+}
+
+component Inspector inherits VerticalLayout {
+    padding: Tokens.space-4;
+    padding-left: Tokens.space-5;
+    padding-right: Tokens.space-5;
+    spacing: Tokens.space-3;
+    Group {
+        for title[i] in ["style", "content", "layoutTab", "advanced"]: Segment {
+            text: EditorUi.t(title);
+            pressed-state: i == EditorUi.tab;
+            horizontal-stretch: 1;
+            clicked => {
+                EditorUi.tab = i;
+                EditorUi.section = ["text", "filters", "dimensions", "styles"][i];
+                scroll.content-y = 0;
+            }
+        }
+    }
+    scroll := Flickable {
+        content-width: self.width;
+        content-height: max(self.height, panel.preferred-height);
+        mouse-drag-pan-enabled: false;
+        vertical-stretch: 1;
+        panel := VerticalLayout {
+            width: parent.width;
+            spacing: Tokens.space-3;
+            alignment: start;
+            if EditorUi.tab == 0: HorizontalLayout {
+                alignment: space-between;
+                Text { text: EditorUi.t("view"); color: Tokens.text-strong; font-weight: Tokens.font-weight-h3; vertical-alignment: center; }
+                view-mode := Group {
+                    for label[i] in ["Cards", "Log"]: Segment {
+                        text: EditorUi.t(label);
+                        pressed-state: EditorUi.view == i;
+                        clicked => { EditorUi.change("chat","view", i); }
+                    }
+                }
+            }
+            for section in EditorUi.tab == 0 ? ["text","platforms","typography","panel","boxes","frames","portraits","log"] :
+                EditorUi.tab == 1 ? ["filters","chat"] : EditorUi.tab == 2 ? ["dimensions","canvas","layout"] : ["styles","media","customCss"]: VerticalLayout {
+                spacing: Tokens.space-2;
+                Rectangle { height: Tokens.line-hairline; background: Tokens.line-soft; }
+                Segment {
+                    icon-only: true;
+                    text: EditorUi.t(section);
+                    clicked => { EditorUi.section = EditorUi.section == section ? "" : section; }
+                    HorizontalLayout {
+                        Text { text: EditorUi.t(section); color: Tokens.text-strong; vertical-alignment: center; font-weight: Tokens.font-weight-h3; horizontal-stretch: 1; overflow: elide; }
+                        Icon { name: EditorUi.section == section ? IconName.minus : IconName.plus; color: Tokens.text-muted; y: (parent.height - self.height)/2; }
+                    }
+                }
+                if EditorUi.section == section: VerticalLayout {
+                    spacing: Tokens.space-3;
+                    if section == "filters": Note { text: EditorUi.t("filterScope"); }
+                    if section == "text" && EditorUi.fields.length == 5: VerticalLayout {
+                        spacing: Tokens.space-4;
+                        HorizontalLayout {
+                            spacing: Tokens.space-4;
+                            Field { item: EditorUi.fields[0]; horizontal-stretch: 1; }
+                            Field { item: EditorUi.fields[1]; horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: Tokens.space-4;
+                            Field { item: EditorUi.fields[2]; horizontal-stretch: 1; }
+                            Field { item: EditorUi.fields[3]; horizontal-stretch: 1; }
+                        }
+                        Field { item: EditorUi.fields[4]; }
+                    }
+                    if section != "text": VerticalLayout {
+                        spacing: Tokens.space-3;
+                        for data in EditorUi.fields: Field { item: data; }
+                    }
+                    if section == "styles": VerticalLayout {
+                        spacing: Tokens.space-2;
+                        for style[i] in EditorUi.styles: SettingsButton {
+                            text: style;
+                            clicked => { EditorUi.action("apply", i); }
+                        }
+                        style-name := SettingsInput { label: EditorUi.t("saveStyle"); placeholder: EditorUi.t("name"); }
+                        SettingsButton {
+                            enabled: style-name.text != "";
+                            text: EditorUi.t("saveStyle");
+                            clicked => { EditorUi.action("save", style-name.text); }
+                        }
+                        SettingsButton { text: EditorUi.t("reset"); clicked => { EditorUi.action("reset", ""); } }
+                    }
+                    if section == "media": VerticalLayout {
+                        spacing: Tokens.space-2;
+                        path := SettingsInput { label: EditorUi.t("path"); placeholder: EditorUi.t("path"); }
+                        SettingsButton {
+                            enabled: path.text != "";
+                            text: EditorUi.t("add");
+                            clicked => { EditorUi.action("add", path.text); }
+                        }
+                        for asset[i] in EditorUi.assets: HorizontalLayout {
+                            Note { text: asset; horizontal-stretch: 1; }
+                            Segment {
+                                text: EditorUi.t("relink");
+                                enabled: path.text != "";
+                                clicked => { EditorUi.action("relink-" + i, path.text); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+component Stage inherits VerticalLayout {
+    in property <bool> narrow;
+    callback obs();
+    padding: Tokens.space-4;
+    spacing: Tokens.space-2;
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        Text { text: OverlayUi.draft-name; color: Tokens.text-strong; font-size: Tokens.font-size-body-l; font-weight: Tokens.font-weight-h3; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Button {
+            horizontal-stretch: 0;
+            text: EditorUi.t("copy");
+            kind: ButtonKind.primary;
+            icon: IconName.copy;
+            focusable: true;
+            enabled: !OverlayUi.busy && OverlayUi.relay-ready && OverlayUi.overlay-ready;
+            clicked => { OverlayUi.copy-url(OverlayUi.selected); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Tokens.space-1;
+        Group {
+            horizontal-stretch: 0;
+            for mode[i] in ["sample","live"]: Segment {
+                text: EditorUi.t(mode);
+                pressed-state: EditorUi.live == (i == 1);
+                clicked => { EditorUi.live = i == 1; }
+            }
+        }
+        Button {
+            kind: ButtonKind.ghost;
+            icon: IconName.play;
+            horizontal-stretch: 0;
+            text: EditorUi.t("test");
+            focusable: true;
+            tooltip: self.text;
+            icon-only: root.narrow;
+            clicked => { EditorUi.action("test", ""); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Group {
+            horizontal-stretch: 0;
+            for mode[i] in [EditorUi.t("fit"),"100%"]: Segment {
+                text: mode;
+                pressed-state: EditorUi.fit == (i == 0);
+                clicked => { EditorUi.fit = i == 0; }
+            }
+        }
+    }
+    frame := Rectangle {
+        background: Tokens.surface-raised;
+        border-width: Tokens.line-hairline;
+        border-radius: Tokens.radius-md;
+        border-color: Tokens.line-soft;
+        vertical-stretch: 1;
+        if EditorUi.failed || !OverlayUi.overlay-ready || !OverlayUi.relay-ready: VerticalLayout {
+            alignment: center;
+            spacing: Tokens.space-2;
+            Note { text: !OverlayUi.relay-ready ? OverlayStrings.relay-error : !OverlayUi.overlay-ready ? OverlayStrings.server-error : EditorUi.t("failed"); horizontal-alignment: center; }
+            SettingsButton { text: OverlayStrings.retry; clicked => { OverlayUi.retry(); EditorUi.action("retry",""); } }
+        }
+        property <length> left: self.absolute-position.x + Tokens.space-3;
+        property <length> top: self.absolute-position.y + Tokens.space-3;
+        property <bool> active: EditorUi.ready && OverlayUi.overlay-ready && OverlayUi.relay-ready;
+        function sync() {
+            if self.active { EditorUi.viewport(self.left,self.top,self.width - 2*Tokens.space-3,self.height - 2*Tokens.space-3); }
+            else { EditorUi.dismiss(); }
+        }
+        changed left => { self.sync(); }
+        changed top => { self.sync(); }
+        changed width => { self.sync(); }
+        changed height => { self.sync(); }
+        changed active => { self.sync(); }
+        init => { self.sync(); }
+    }
+    HorizontalLayout {
+        Note { text: EditorUi.dimensions; color: Tokens.text-body; vertical-alignment: center; horizontal-stretch: 1; }
+        Button {
+            horizontal-stretch: 0;
+            text: EditorUi.t("obs");
+            kind: ButtonKind.ghost;
+            icon: IconName.monitor;
+            clicked => { root.obs(); }
+        }
+    }
+}
+
+export component OverlaysPage inherits VerticalLayout {
+    callback open-obs();
+    property <bool> compact: self.width < 10 * Tokens.space-9;
+    property <bool> single: self.width < 8 * Tokens.space-9;
+    property <int> pane: OverlayUi.adding || OverlayUi.selected == "" ? 0 : 1;
+    property <bool> show-list: !root.compact || root.pane == 0;
+    property <bool> show-stage: OverlayUi.selected != "" && !OverlayUi.adding && (!root.compact || root.pane == 1);
+    property <bool> show-fields: OverlayUi.selected != "" && !OverlayUi.adding && ((!root.single && !root.show-list) || !root.compact || root.pane == 2);
+    property <string> current: OverlayUi.selected;
+    property <bool> editing;
+    property <bool> removing;
+    changed show-stage => { if !root.show-stage { EditorUi.dismiss(); } }
+    changed current => { root.editing = false; root.removing = false; root.pane = root.current == "" ? 0 : 1; }
+    Rectangle {
+        height: Tokens.space-7;
+        background: Tokens.surface-raised;
+        HorizontalLayout {
+            x: 0;
+            width: parent.width;
+            alignment: start;
+            spacing: Tokens.space-2;
+            padding-left: Tokens.space-4;
+            padding-top: Tokens.space-1;
+            Segment { text: OverlayStrings.my-widgets; pressed-state: root.show-list; clicked => { root.pane = 0; } }
+            if root.compact && root.current != "": Segment { text: EditorUi.t("preview"); pressed-state: root.show-stage; clicked => { root.pane = 1; } }
+            if root.single && root.current != "": Segment { text: EditorUi.t("settings"); pressed-state: root.show-fields; clicked => { root.pane = 2; } }
+            if OverlayUi.notice != "": Note { text: OverlayUi.notice; vertical-alignment: center; }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        if root.show-list: Rectangle {
+            preferred-width: root.compact || root.current == "" ? root.width : 2 * Tokens.space-9;
+            horizontal-stretch: 0;
+            background: Tokens.surface-raised;
+            Flickable {
+                content-width: self.width;
+                content-height: max(self.height, panel.preferred-height);
+                mouse-drag-pan-enabled: false;
+                panel := VerticalLayout {
+                    width: min(parent.width, 5*Tokens.space-9);
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-2;
+                    alignment: start;
+                    HorizontalLayout {
+                        Text { text: OverlayStrings.my-widgets; font-weight: Tokens.font-weight-h3; color: Tokens.text-strong; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button {
+                            text: SetupStrings.add-widget; icon: IconName.plus; icon-only: true; tooltip: self.text;
+                            kind: ButtonKind.ghost;
+                            enabled: !OverlayUi.busy && SetupUi.widgets-loaded;
+                            clicked => { OverlayUi.open(""); }
+                        }
+                    }
+                    if SetupUi.widgets-error != "": Note { text: SetupUi.widgets-error; }
+                    if !SetupUi.widgets-loaded && SetupUi.widgets-error == "": Note { text: SetupStrings.widgets-loading; }
+                    if SetupUi.widgets-loaded && !OverlayUi.adding && SetupUi.widgets.length == 0: Note { text: SetupStrings.no-widgets; }
+                    for widget in SetupUi.widgets: HorizontalLayout {
+                        Segment {
+                            text: widget.title;
+                            pressed-state: root.current == widget.id;
+                            enabled: !OverlayUi.busy;
+                            horizontal-stretch: 1;
+                            icon-only: true;
+                            HorizontalLayout {
+                                spacing: Tokens.space-1;
+                                padding-left: Tokens.space-1;
+                                Icon { name: IconName.message-square; color: Tokens.text-muted; y: (parent.height - self.height)/2; }
+                                Text { text: widget.title; color: Tokens.text-body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            }
+                            clicked => { OverlayUi.open(widget.id); root.pane = 1; }
+                        }
+                        if root.current == widget.id: Button {
+                            icon: IconName.ellipsis; kind: ButtonKind.ghost; icon-only: true;
+                            text: EditorUi.t("name"); tooltip: self.text;
+                            clicked => { root.editing = !root.editing; root.removing = false; }
+                        }
+                    }
+                    if OverlayUi.adding || root.editing: VerticalLayout {
+                        spacing: Tokens.space-2;
+                        Note { text: OverlayStrings.name; }
+                        SettingsInput { label: OverlayStrings.name; text <=> OverlayUi.draft-name; }
+                        SettingsButton {
+                            text: OverlayUi.adding ? SetupStrings.add-widget : OverlayStrings.save-name;
+                            kind: ButtonKind.primary;
+                            enabled: !OverlayUi.busy;
+                            clicked => { OverlayUi.save(OverlayUi.selected, OverlayUi.draft-name); }
+                        }
+                        if !OverlayUi.adding: SettingsButton { text: EditorUi.t("duplicate"); clicked => { EditorUi.action("duplicate", OverlayUi.draft-name); } }
+                        if root.removing: Note { text: EditorUi.t("confirm"); }
+                        if !OverlayUi.adding: SettingsButton {
+                            text: EditorUi.t("delete");
+                            clicked => { if root.removing { EditorUi.action("delete",""); } else { root.removing = true; } }
+                        }
+                        SettingsButton {
+                            text: OverlayStrings.cancel;
+                            clicked => {
+                                if OverlayUi.adding { OverlayUi.close(); } else { OverlayUi.open(root.current); }
+                                root.editing = false; root.removing = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.show-stage: Stage {
+            horizontal-stretch: 1;
+            narrow: root.width < 12*Tokens.space-9;
+            obs => { root.open-obs(); }
+        }
+        if root.show-fields: Rectangle { width: Tokens.line-hairline; background: Tokens.line-soft; }
+        if root.show-fields: Inspector {
+            preferred-width: root.single ? root.width : min(5 * Tokens.space-9, root.width * 0.39);
+            horizontal-stretch: 0;
+        }
+    }
+}

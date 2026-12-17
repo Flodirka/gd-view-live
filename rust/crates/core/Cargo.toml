@@ -32,7 +32,7 @@ testkit = []
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
-tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros", "io-util", "fs", "signal"] }
+tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros", "io-util", "fs", "signal", "process"] }
 tokio-tungstenite = { version = "0.28", features = ["connect"] }
 futures-util = "0.3.34"
 hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
@@ -51,8 +51,8 @@ base64 = "0.23.1"
 
 [target.'cfg(windows)'.dependencies]
 # DPAPI for the token vault and the session store; ShellExecuteW for the
-# system browser.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# system browser; a job object that ends the Edge of a Website sign-in.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # Validates serialized events against contract/schema/core-handle.schema.json.

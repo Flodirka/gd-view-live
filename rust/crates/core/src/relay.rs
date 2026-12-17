@@ -118,6 +118,7 @@ impl Channel {
 #[derive(Debug, Clone, Default)]
 struct JoinInfo {
     room: Option<String>,
+    widget: Option<String>,
     inn: Option<Channel>,
     out: Option<Channel>,
 }
@@ -187,6 +188,7 @@ impl RelayHandle {
                 host: DEFAULT_HOST.to_string(),
                 port: 0,
                 clients: 0,
+                widgets: vec![],
             };
         }
         receiver.await.unwrap_or(RelayStatus {
@@ -194,6 +196,7 @@ impl RelayHandle {
             host: DEFAULT_HOST.to_string(),
             port: 0,
             clients: 0,
+            widgets: vec![],
         })
     }
 
@@ -277,7 +280,7 @@ pub async fn start(
         let mut clients: HashMap<u64, Client> = HashMap::new();
         let mut pending_callbacks: HashMap<String, oneshot::Sender<String>> = HashMap::new();
         let mut hub_handler: Option<HubHandler> = None;
-        let mut stream = None;
+        let mut stream: Option<(String, watch::Sender<usize>)> = None;
         let mut stream_frame = serde_json::to_string(&CoreEvent::StreamSnapshot {
             snapshot: StreamSnapshot::default(),
         })
@@ -295,7 +298,11 @@ pub async fn start(
                         },
                     );
                     let _ = events.send(CoreEvent::RelayStatus {
-                        status: status_from(&config, clients.len()),
+                        status: status_from(
+                            &config,
+                            &clients,
+                            stream.as_ref().map(|(room, _)| room.as_str()),
+                        ),
                     });
                 }
                 Input::RegisterHubHandler { handler } => {
@@ -311,7 +318,11 @@ pub async fn start(
                 Input::Disconnected { id } => {
                     clients.remove(&id);
                     let _ = events.send(CoreEvent::RelayStatus {
-                        status: status_from(&config, clients.len()),
+                        status: status_from(
+                            &config,
+                            &clients,
+                            stream.as_ref().map(|(room, _)| room.as_str()),
+                        ),
                     });
                 }
                 Input::Frame { id, text } => {
@@ -328,7 +339,11 @@ pub async fn start(
                                 client.join = join;
                             }
                             let _ = events.send(CoreEvent::RelayStatus {
-                                status: status_from(&config, clients.len()),
+                                status: status_from(
+                                    &config,
+                                    &clients,
+                                    stream.as_ref().map(|(room, _)| room.as_str()),
+                                ),
                             });
                         }
                         // JS returns after the first frame of an unjoined client.
@@ -375,7 +390,11 @@ pub async fn start(
                     route(&clients, 0, &text, &mut pending_callbacks);
                 }
                 Input::Status { reply } => {
-                    let _ = reply.send(status_from(&config, clients.len()));
+                    let _ = reply.send(status_from(
+                        &config,
+                        &clients,
+                        stream.as_ref().map(|(room, _)| room.as_str()),
+                    ));
                 }
                 Input::Shutdown => break,
             }
@@ -387,12 +406,28 @@ pub async fn start(
 }
 
 /// One place that builds a running relay status from the client count.
-fn status_from(config: &RelayConfig, clients: usize) -> RelayStatus {
+fn status_from(
+    config: &RelayConfig,
+    clients: &HashMap<u64, Client>,
+    room: Option<&str>,
+) -> RelayStatus {
+    let mut widgets: Vec<_> = clients
+        .values()
+        .filter(|c| {
+            room.is_some()
+                && c.join.room.as_deref() == room
+                && c.join.inn == Some(Channel::Num(4.0))
+        })
+        .filter_map(|c| c.join.widget.clone())
+        .collect();
+    widgets.sort_unstable();
+    widgets.dedup();
     RelayStatus {
         running: true,
         host: config.host.to_string(),
         port: config.port,
-        clients,
+        clients: clients.len(),
+        widgets,
     }
 }
 
@@ -517,6 +552,11 @@ fn parse_join(text: &str) -> Option<JoinInfo> {
     }
     Some(JoinInfo {
         room: Some(name),
+        widget: value
+            .get("widget")
+            .and_then(Value::as_str)
+            .filter(|id| crate::overlay::is_widget_id(id))
+            .map(str::to_owned),
         out: value.get("out").and_then(Channel::from_value),
         inn: value.get("in").and_then(Channel::from_value),
     })
@@ -639,6 +679,45 @@ mod tests {
             .await
             .unwrap();
         ws
+    }
+
+    #[tokio::test]
+    async fn setup_counts_only_connected_widgets_from_the_current_room() {
+        let (events, mut rx) = broadcast::channel(32);
+        let (relay, port) = running_relay(events).await;
+        relay.configure_stream("local".into(), watch::channel(0).0);
+        let _foreign = connect(
+            port,
+            &serde_json::json!({"join":"other","in":4,"widget":"other"}),
+        )
+        .await;
+        let _unscoped = connect(port, &serde_json::json!({"join":"local","in":4})).await;
+        let mut active = connect(
+            port,
+            &serde_json::json!({"join":"local","in":4,"widget":"chat-1"}),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let CoreEvent::RelayStatus { status } = rx.recv().await.unwrap() {
+                    if status.widgets == ["chat-1"] {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(relay.status().await.widgets, ["chat-1"]);
+        active.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !relay.status().await.widgets.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        relay.stop();
     }
 
     async fn next_text(ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>) -> String {

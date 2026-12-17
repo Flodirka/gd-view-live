@@ -79,6 +79,8 @@ string_enum! {
         SigninPending = "signin_pending",
         /// The provider refused the sign-in.
         SigninRefused = "signin_refused",
+        /// The browser that Website sign-in runs in could not be started.
+        SigninBrowserMissing = "signin_browser_missing",
         /// The provider granted only part of the access the adapter asks for;
         /// the account is signed in with less.
         SigninPartial = "signin_partial",

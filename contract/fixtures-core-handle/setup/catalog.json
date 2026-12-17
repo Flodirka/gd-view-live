@@ -5,38 +5,39 @@
     "input_kind": "handle",
     "modes": [
       {
-        "mode": "api",
+        "mode": "website",
         "channel_from_signin": true,
         "engines": [
           {
-            "engine": "api",
+            "engine": "page",
             "capabilities": {
               "capture": {
                 "chat": true,
-                "events": ["new_follower", "new_subscriber", "resub", "subscription_gift", "cheer", "powerup", "reward", "raid", "host", "watch_streak", "user_banned", "stream_online", "stream_offline", "ad_break", "hype_train"],
-                "user_id": ["api"]
+                "events": [],
+                "user_id": []
               },
-              "send": {"max_length": 500, "split": {"kept_prefixes": ["/me "]}},
-              "signin": {"website": false, "api": true},
+              "send": {
+                "max_length": 500
+              },
+              "signin": {
+                "website": true,
+                "api": false
+              },
               "stream": {
-                "read": ["live", "title", "category", "viewers", "started_at"],
-                "edit": ["title", "category"]
+                "read": [
+                  "live",
+                  "title",
+                  "viewers"
+                ],
+                "edit": []
               }
             }
           }
         ],
-        "signin_roles": ["main", "bot"]
-      }
-    ],
-    "api_client_fields": ["client_id"],
-    "redirect_address": "http://localhost:17563/auth/twitch",
-    "setup_choices": []
-  },
-  {
-    "id": "youtube",
-    "support": "tested",
-    "input_kind": "handle_or_url",
-    "modes": [
+        "signin_roles": [
+          "main"
+        ]
+      },
       {
         "mode": "api",
         "channel_from_signin": true,
@@ -46,23 +47,162 @@
             "capabilities": {
               "capture": {
                 "chat": true,
-                "events": ["superchat", "supersticker", "sponsorship", "giftpurchase", "giftredemption", "membermilestone", "user_banned"],
-                "user_id": ["api"]
+                "events": [
+                  "new_follower",
+                  "new_subscriber",
+                  "resub",
+                  "subscription_gift",
+                  "cheer",
+                  "powerup",
+                  "reward",
+                  "raid",
+                  "host",
+                  "watch_streak",
+                  "user_banned",
+                  "stream_online",
+                  "stream_offline",
+                  "ad_break",
+                  "hype_train"
+                ],
+                "user_id": [
+                  "api"
+                ]
               },
-              "send": {"max_length": 200},
-              "signin": {"website": false, "api": true},
+              "send": {
+                "max_length": 500,
+                "split": {
+                  "kept_prefixes": [
+                    "/me "
+                  ]
+                }
+              },
+              "signin": {
+                "website": false,
+                "api": true
+              },
               "stream": {
-                "read": ["live", "title", "category", "viewers", "started_at"],
-                "edit": ["title"]
+                "read": [
+                  "live",
+                  "title",
+                  "category",
+                  "viewers",
+                  "started_at"
+                ],
+                "edit": [
+                  "title",
+                  "category"
+                ]
               }
             }
           }
         ],
-        "signin_roles": ["main"]
+        "signin_roles": [
+          "main",
+          "bot"
+        ]
       }
     ],
-    "api_client_fields": ["client_id", "client_secret"],
+    "api_client_fields": [
+      "client_id"
+    ],
+    "redirect_address": "http://localhost:17563/auth/twitch",
+    "setup_choices": []
+  },
+  {
+    "id": "youtube",
+    "support": "tested",
+    "input_kind": "handle_or_url",
+    "modes": [
+      {
+        "mode": "website",
+        "channel_from_signin": true,
+        "engines": [
+          {
+            "engine": "page",
+            "capabilities": {
+              "capture": {
+                "chat": true,
+                "events": [],
+                "user_id": []
+              },
+              "send": {
+                "max_length": 200
+              },
+              "signin": {
+                "website": true,
+                "api": false
+              },
+              "stream": {
+                "read": [
+                  "live",
+                  "title",
+                  "viewers"
+                ],
+                "edit": []
+              }
+            }
+          }
+        ],
+        "signin_roles": [
+          "main"
+        ]
+      },
+      {
+        "mode": "api",
+        "channel_from_signin": true,
+        "engines": [
+          {
+            "engine": "api",
+            "capabilities": {
+              "capture": {
+                "chat": true,
+                "events": [
+                  "superchat",
+                  "supersticker",
+                  "sponsorship",
+                  "giftpurchase",
+                  "giftredemption",
+                  "membermilestone",
+                  "user_banned"
+                ],
+                "user_id": [
+                  "api"
+                ]
+              },
+              "send": {
+                "max_length": 200
+              },
+              "signin": {
+                "website": false,
+                "api": true
+              },
+              "stream": {
+                "read": [
+                  "live",
+                  "title",
+                  "category",
+                  "viewers",
+                  "started_at"
+                ],
+                "edit": [
+                  "title"
+                ]
+              }
+            }
+          }
+        ],
+        "signin_roles": [
+          "main"
+        ]
+      }
+    ],
+    "api_client_fields": [
+      "client_id",
+      "client_secret"
+    ],
     "redirect_address": "http://127.0.0.1:{port}/auth/google",
-    "setup_choices": ["youtube_sticker_images"]
+    "setup_choices": [
+      "youtube_sticker_images"
+    ]
   }
 ]

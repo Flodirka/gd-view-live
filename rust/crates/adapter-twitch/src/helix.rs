@@ -103,9 +103,7 @@ pub struct Helix {
 /// The debug form never shows the token.
 impl std::fmt::Debug for Helix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Helix")
-            .field("client_id", &self.client_id)
-            .finish_non_exhaustive()
+        f.debug_struct("Helix").finish_non_exhaustive()
     }
 }
 

@@ -1,0 +1,33 @@
+export struct PortView {
+    saved: string,
+    active: string,
+    status: string,
+    running: bool,
+    restart: bool,
+}
+
+export global PortsUi {
+    in property <PortView> relay;
+    in property <PortView> overlay;
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <string> notice;
+    in-out property <bool> confirm-rotate;
+    pure callback matches-topic(string) -> bool;
+    callback apply(bool, string);
+    callback rotate();
+}
+
+export global PortsStrings {
+    in property <string> title;
+    in property <string> help;
+    in property <string> relay;
+    in property <string> overlay;
+    in property <string> active-port;
+    in property <string> apply;
+    in property <string> restart;
+    in property <string> links;
+    in property <string> rotate;
+    in property <string> rotate-title;
+    in property <string> rotate-help;
+}

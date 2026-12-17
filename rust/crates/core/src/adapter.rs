@@ -165,7 +165,7 @@ impl Capabilities {
 pub struct WebsiteChat {
     /// Chat address with `{channel}` where the parsed input is inserted.
     pub address: &'static str,
-    /// Capture script entry, relative to the app's capture scripts.
+    /// Capture script installed at document start by the page engine.
     pub capture_script: &'static str,
 }
 
@@ -191,14 +191,34 @@ pub struct InsertInto {
 pub struct WebsiteData {
     pub chat: WebsiteChat,
     pub insert: InsertInto,
+    /// Optional async expression taking the bound channel and returning live, title and viewers.
+    pub stream_script: Option<&'static str>,
 }
 
 /// Website sign-in data (`docs/PLATFORMS.md`, Website transport, Sign-in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebsiteSignin {
     pub signin_address: &'static str,
+    /// The site the session cookies belong to; its subdomains count.
     pub cookie_domain: &'static str,
-    pub account_check: &'static str,
+    /// The cookie the website sets only for a signed-in account. Without it
+    /// the sign-in window was closed before the user signed in.
+    pub session_cookie: &'static str,
+    /// How to ask the website who is signed in, when the platform has a way.
+    pub account_check: Option<AccountCheck>,
+}
+
+/// An account check: a GET to `address` with `Authorization: <auth_scheme>
+/// <value of auth_cookie>`. The JSON answer holds the account id and name at
+/// the JSON pointers `id` and `name`. A refused answer (401, 403) means the
+/// session has expired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountCheck {
+    pub address: &'static str,
+    pub auth_cookie: &'static str,
+    pub auth_scheme: &'static str,
+    pub id: &'static str,
+    pub name: &'static str,
 }
 
 /// How the token of an API sign-in comes back (RFC 6749).
@@ -352,6 +372,9 @@ pub enum SourceState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceInfo {
     pub id: SourceId,
+    /// Local row name. Never include it in wire events.
+    #[serde(skip)]
+    pub label: String,
     pub adapter_id: String,
     pub mode: SourceMode,
     /// The engine the source runs or last ran on; `None` when the source has
@@ -614,6 +637,8 @@ impl PostingAccount {
     }
 }
 
+type PageStreamRefresh = mpsc::UnboundedSender<oneshot::Sender<Result<StreamFields, CoreError>>>;
+
 /// A concrete source handle that wraps a running capture.
 #[derive(Debug, Clone)]
 pub struct SourceHandle {
@@ -625,6 +650,7 @@ pub struct SourceHandle {
     engine: Engine,
     /// Channel to send messages to the adapter for posting.
     send_tx: SendChannel,
+    page_stream_refresh: Option<PageStreamRefresh>,
     account: Arc<std::sync::Mutex<Option<PostingAccount>>>,
 }
 
@@ -643,8 +669,13 @@ impl SourceHandle {
             mode,
             engine,
             send_tx,
+            page_stream_refresh: None,
             account: Arc::default(),
         }
+    }
+
+    pub(crate) fn set_page_stream_refresh(&mut self, refresh: PageStreamRefresh) {
+        self.page_stream_refresh = Some(refresh);
     }
 
     /// Set or clear the posting account after the source's sign-in. Clones
@@ -723,6 +754,26 @@ impl Source for SourceHandle {
 
     fn stop(&self) {
         self.stopped.send_replace(true);
+    }
+
+    fn stream_poll_interval(&self) -> Option<Duration> {
+        self.page_stream_refresh
+            .as_ref()
+            .map(|_| Duration::from_secs(30))
+    }
+
+    fn refresh_stream(&self) -> StreamOperation<StreamFields> {
+        let refresh = self.page_stream_refresh.clone();
+        Box::pin(async move {
+            let refresh = refresh.ok_or_else(|| CoreError::new(CoreErrorCode::NotImplemented))?;
+            let (reply, result) = oneshot::channel();
+            refresh
+                .send(reply)
+                .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))?;
+            result
+                .await
+                .map_err(|_| CoreError::new(CoreErrorCode::NotRunning))?
+        })
     }
 
     fn posting_account(&self) -> Option<PostingAccount> {
@@ -984,7 +1035,7 @@ mod tests {
         }
         if let Some(signin) = adapter.signin().website {
             values.push(signin.signin_address);
-            values.push(signin.account_check);
+            values.extend(signin.account_check.map(|check| check.address));
         }
         if let Some(signin) = adapter.signin().api {
             values.push(signin.authorize_address);

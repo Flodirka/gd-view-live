@@ -336,7 +336,7 @@ fn json_response(value: Value, head: bool) -> Response<OverlayBody> {
         .expect("overlay JSON response")
 }
 
-fn is_widget_id(id: &str) -> bool {
+pub fn is_widget_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()

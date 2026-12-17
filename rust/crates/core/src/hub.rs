@@ -215,9 +215,11 @@ impl HubHandle {
         input: String,
         enabled: bool,
         send: bool,
+        label: String,
     ) -> Result<SourceId, CoreError> {
         let adapter_id = adapter_id.to_string();
         self.ask(|reply| HubCommand::AddSource {
+            label,
             adapter_id,
             mode,
             input,
@@ -236,8 +238,10 @@ impl HubHandle {
         input: String,
         enabled: bool,
         send: bool,
+        label: Option<String>,
     ) -> Result<(), CoreError> {
         self.ask(|reply| HubCommand::EditSource {
+            label,
             id,
             mode,
             input,
@@ -376,6 +380,7 @@ enum HubCommand {
         reply: oneshot::Sender<Result<(), CoreError>>,
     },
     AddSource {
+        label: String,
         adapter_id: String,
         mode: SourceMode,
         input: String,
@@ -384,6 +389,7 @@ enum HubCommand {
         reply: oneshot::Sender<Result<SourceId, CoreError>>,
     },
     EditSource {
+        label: Option<String>,
         id: SourceId,
         mode: SourceMode,
         input: String,
@@ -833,6 +839,10 @@ impl HubRuntime {
             .unwrap_or("");
         if text.is_empty() {
             return false;
+        }
+
+        if setting_flag(&settings, "gdvhidecommands") && text.starts_with('!') {
+            return true;
         }
 
         // gdvblockedwords
@@ -1449,14 +1459,14 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }
-                        HubCommand::AddSource { adapter_id, mode, input, enabled, send, reply } => {
-                            let result = runtime.runner.add(&adapter_id, mode, &input, enabled, send);
+                        HubCommand::AddSource { adapter_id, mode, input, enabled, send, label, reply } => {
+                            let result = runtime.runner.add(&adapter_id, mode, &input, enabled, send, label);
                             runtime.runner.refresh_session();
                             runtime.update_stream(*stream_demand_events.borrow() > 0);
                             let _ = reply.send(result);
                         }
-                        HubCommand::EditSource { id, mode, input, enabled, send, reply } => {
-                            let result = runtime.runner.edit(id, mode, &input, enabled, send);
+                        HubCommand::EditSource { id, mode, input, enabled, send, label, reply } => {
+                            let result = runtime.runner.edit(id, mode, &input, enabled, send, label);
                             if result.is_ok() && !enabled && runtime.runner.session_running() {
                                 runtime.own_replies.forget(id.0);
                             }
@@ -2304,6 +2314,24 @@ mod tests {
             count_after(&mut test, &[bot, chat("user", "human")]).await,
             1
         );
+    }
+
+    #[tokio::test]
+    async fn hide_commands_only_filters_viewer_commands_when_enabled() {
+        let mut test = test_hub("hub-commands", make_test_registry(), json!({})).await;
+        assert_eq!(count_after(&mut test, &[chat("user", "!play")]).await, 1);
+        test.settings.set("gdvhidecommands", json!(true)).unwrap();
+        let mut host = chat("host", "!hello");
+        host["host"] = json!(true);
+        let mut donation = chat("user", "!gift");
+        donation["hasDonation"] = json!(true);
+        let rows = [
+            chat("user", "!play"),
+            chat("user", "try !play"),
+            host,
+            donation,
+        ];
+        assert_eq!(count_after(&mut test, &rows).await, 3);
     }
 
     #[tokio::test]

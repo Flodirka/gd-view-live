@@ -129,7 +129,9 @@
 			var socket = new WebSocket(root.SocialStreamLocalServer.getWebSocketUrl(params));
 			socket.onopen = function () {
 				retry = 1;
-				socket.send(JSON.stringify({ join: room, out: 3, in: 4 }));
+				var join = { join: room, out: 3, in: 4 };
+				if (settingsUrl && root.parent === root) join.widget = widget;
+				socket.send(JSON.stringify(join));
 				// A change before the first join or during a disconnect has no frame.
 				refresh();
 			};

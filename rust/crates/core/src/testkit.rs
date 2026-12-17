@@ -12,10 +12,10 @@
 pub mod obs;
 
 use crate::adapter::{
-    engine_not_declared, Adapter, ApiClientField, ApiSignin, Capabilities, CaptureCapabilities,
-    Engine, InputKind, InsertInto, Loopback, OAuthGrant, SendCapabilities, SendFlags,
-    SigninCapabilities, SigninData, SiteProtocolModule, Source, SourceHandle, SourceInput,
-    SourceMode, SourceSink, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
+    engine_not_declared, AccountCheck, Adapter, ApiClientField, ApiSignin, Capabilities,
+    CaptureCapabilities, Engine, InputKind, InsertInto, Loopback, OAuthGrant, SendCapabilities,
+    SendFlags, SigninCapabilities, SigninData, SiteProtocolModule, Source, SourceHandle,
+    SourceInput, SourceMode, SourceSink, Submit, Support, WebsiteChat, WebsiteData, WebsiteSignin,
 };
 use crate::credentials::{WebsiteSession, WebsiteSigninFlow};
 use crate::error::{CoreError, CoreErrorCode};
@@ -388,6 +388,7 @@ impl Adapter for TestAdapter {
                 address: "https://chat.test.invalid/{channel}",
                 capture_script: "capture-test.js",
             },
+            stream_script: None,
             insert: InsertInto {
                 input_selector: "#chat-input",
                 submit: Submit::Key("Enter"),
@@ -404,7 +405,14 @@ impl Adapter for TestAdapter {
             website: Some(WebsiteSignin {
                 signin_address: "https://chat.test.invalid/signin",
                 cookie_domain: "test.invalid",
-                account_check: "https://chat.test.invalid/api/me",
+                session_cookie: "session",
+                account_check: Some(AccountCheck {
+                    address: "https://chat.test.invalid/api/me",
+                    auth_cookie: "session",
+                    auth_scheme: "Test",
+                    id: "/id",
+                    name: "/login",
+                }),
             }),
             api: self.client_fields.map(|_| ApiSignin {
                 grant: OAuthGrant::CodePkce,

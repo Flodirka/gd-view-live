@@ -1,10 +1,21 @@
 // The main window: the 0.2.7 dock, the title bar overlay and one place at a time.
 
+import { StreamPage, StreamUi, StreamChatView, StreamDetailsView, StreamSourceView, StreamStrings } from "stream.slint";
+export { StreamUi, StreamChatView, StreamDetailsView, StreamSourceView, StreamStrings }
 import { Tokens, Theme } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
+import { SettingsPage, SettingsStrings, PlatformAppView, SetupPage } from "settings.slint";
+import { PortsUi, PortsStrings, PortView } from "ports.slint";
+import { DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
+import { EditorField, EditorUi, OverlayStrings, OverlayUi, OverlaysPage } from "overlays.slint";
+import { ObsUi, ObsStrings, SetupUi, SetupStrings, SetupWidgetView, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView, PlatformMark } from "sources.slint";
 
-export { Theme, IconName }
+export { Theme, IconName, SettingsStrings, PlatformAppView, SourceUi, SourceStrings,
+    SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView, PlatformMark, ObsUi, ObsStrings,
+    SetupUi, SetupStrings, SetupWidgetView, EditorField, EditorUi, OverlayStrings, OverlayUi, PortsUi, PortsStrings, PortView }
+
+export { DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi }
 
 export enum Place { stream, setup, overlays, automation, settings }
 
@@ -31,14 +42,52 @@ export global Strings {
 
 export component AppWindow inherits Window {
     in-out property <Place> place;
+    changed place => {
+        if self.place == Place.overlays { EditorUi.load(); } else { EditorUi.dismiss(); }
+    }
     in property <PlaceView> view;
+    in-out property <Place> workspace-place: Place.stream;
+    in property <[PlatformAppView]> platform-apps;
+    in property <bool> platform-apps-busy;
+    in property <bool> platform-apps-loaded;
+    in-out property <string> platform-app-notice;
+    in property <bool> platform-app-error;
+    in-out property <string> platform-app-editor;
+    property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0 || PortsUi.confirm-rotate || StreamUi.details-open;
+    in-out property <bool> settings-sources: true;
+    in-out property <bool> settings-obs;
+    in-out property <bool> settings-ports;
+    pure callback matches-settings-topic(string, bool) -> bool;
+    callback platform-apps-reload();
+    callback platform-app-save(string, string, string);
+    callback platform-app-remove(string);
+
     in property <bool> session-ready;
     in property <bool> session-running;
     callback place-selected(Place);
     callback session-clicked();
-    callback session-options-clicked();
+    function open-obs() {
+        PreferencesUi.page = PreferencePage.none;
+        root.settings-ports = false;
+        root.settings-obs = true;
+        root.place-selected(Place.settings);
+    }
     callback drag-window();
     callback close-window();
+
+    public function open-platforms(source: string) {
+        PreferencesUi.page = PreferencePage.none;
+        root.settings-ports = false;
+        root.settings-obs = false;
+        root.settings-sources = true;
+        SourceUi.open-editor(source, source == "" ? 1 : 2);
+        root.place-selected(Place.settings);
+    }
+
+    public function open-widget(widget: string) {
+        OverlayUi.open(widget);
+        root.place-selected(Place.overlays);
+    }
 
     title: "GD View Live";
     no-frame: true;
@@ -49,6 +98,7 @@ export component AppWindow inherits Window {
     // As a browser draws a border: whole physical pixels, at least one. The dock
     // keeps this rule's height out of its layout, so content centers as in 0.2.7.
     property <length> dock-rule: max(1phx, floor(Tokens.line-hairline / 1phx) * 1phx);
+    property <bool> compact-tabs: root.width < 8 * Tokens.space-9 + Tokens.space-6;
 
     // The software renderer takes only a literal window background; a themed
     // one goes on a child that fills the window.
@@ -57,6 +107,10 @@ export component AppWindow inherits Window {
     }
 
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         Rectangle {
             height: Tokens.dock-height;
             background: Tokens.surface-raised;
@@ -71,6 +125,9 @@ export component AppWindow inherits Window {
             }
 
             HorizontalLayout {
+                // The dock adapts to the window and must not determine its width.
+                x: 0;
+                width: parent.width;
                 padding-left: Tokens.space-4;
                 padding-right: 3 * Tokens.caption-button-width + Tokens.dock-gap;
                 padding-bottom: root.dock-rule;
@@ -83,26 +140,34 @@ export component AppWindow inherits Window {
                     accessible-label: Strings.workspace;
                     Tab {
                         text: Strings.tab-stream;
+                        icon-only: root.compact-tabs;
                         icon: IconName.radio;
                         selected: root.place == Place.stream;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.stream); }
                     }
                     Tab {
                         text: Strings.tab-setup;
+                        icon-only: root.compact-tabs;
                         icon: IconName.plug;
                         selected: root.place == Place.setup;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.setup); }
                     }
                     Tab {
                         text: Strings.tab-overlays;
+                        icon-only: root.compact-tabs;
                         icon: IconName.monitor;
                         selected: root.place == Place.overlays;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.overlays); }
                     }
                     Tab {
                         text: Strings.tab-automation;
+                        icon-only: root.compact-tabs;
                         icon: IconName.bot;
                         selected: root.place == Place.automation;
+                        enabled: !root.platform-dialog-open;
                         clicked => { root.place-selected(Place.automation); }
                     }
                 }
@@ -129,8 +194,10 @@ export component AppWindow inherits Window {
                                     text: root.session-running ? Strings.stop-session : Strings.start-session;
                                     icon: root.session-running ? IconName.square : IconName.play;
                                     kind: root.session-running ? ButtonKind.normal : ButtonKind.primary;
-                                    enabled: root.session-ready;
-                                    tooltip: root.session-ready ? "" : Strings.add-a-platform-first;
+                                    enabled: root.session-ready && !root.platform-dialog-open;
+                                    icon-only: root.width < 9 * Tokens.space-9 + Tokens.space-7;
+                                    tooltip: !root.session-ready ? Strings.add-a-platform-first
+                                        : self.icon-only ? self.text : "";
                                     radius-right: 0;
                                     clicked => { root.session-clicked(); }
                                 }
@@ -141,12 +208,15 @@ export component AppWindow inherits Window {
                                     Button {
                                         x: -Tokens.line-hairline;
                                         width: parent.width + Tokens.line-hairline;
-                                        icon: IconName.ellipsis;
+                                        icon: ObsUi.auto-start && !SetupUi.obs-connected ? IconName.plug : IconName.ellipsis;
+                                        tooltip: ObsUi.auto-start && !SetupUi.obs-connected ? SourceStrings.obs + " · " + SetupUi.obs-status : Strings.session-options;
+                                        ink: ObsUi.auto-start && !SetupUi.obs-connected ? Tokens.tint-amber : Tokens.text-body;
                                         icon-only: true;
                                         outlined: false;
+                                        enabled: !root.platform-dialog-open;
                                         radius-left: 0;
                                         text: Strings.session-options;
-                                        clicked => { root.session-options-clicked(); }
+                                        clicked => { root.open-obs(); }
                                     }
                                 }
                             }
@@ -163,6 +233,8 @@ export component AppWindow inherits Window {
                             width: Tokens.control-height;
                             icon: IconName.settings;
                             kind: ButtonKind.ghost;
+                            focusable: true;
+                            enabled: !root.platform-dialog-open;
                             icon-only: true;
                             pressed-state: root.place == Place.settings;
                             text: Strings.settings;
@@ -201,7 +273,54 @@ export component AppWindow inherits Window {
             }
         }
 
-        Rectangle {
+        if ObsUi.notice != "": Rectangle {
+            background: Tokens.surface-overlay;
+            HorizontalLayout {
+                padding-left: Tokens.space-4;
+                padding-right: Tokens.space-2;
+                spacing: Tokens.space-2;
+                Text { text: ObsUi.notice; color: Tokens.text-body; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+                Button {
+                    kind: ButtonKind.ghost; icon: IconName.x; icon-only: true;
+                    text: ObsStrings.dismiss;
+                    clicked => { ObsUi.dismiss(); }
+                }
+            }
+        }
+        if root.place == Place.settings: SettingsPage {
+            vertical-stretch: 1;
+            show-sources <=> root.settings-sources;
+            show-obs <=> root.settings-obs;
+            show-ports <=> root.settings-ports;
+            page-title: root.view.title;
+            page-help: root.view.text;
+            apps: root.platform-apps;
+            busy: root.platform-apps-busy;
+            loaded: root.platform-apps-loaded;
+            notice <=> root.platform-app-notice;
+            action-error: root.platform-app-error;
+            editor <=> root.platform-app-editor;
+            matches-topic(query, sources) => { return root.matches-settings-topic(query, sources); }
+            back => { root.place-selected(root.workspace-place); }
+            reload => { root.platform-apps-reload(); }
+            save(adapter, id, value) => { root.platform-app-save(adapter, id, value); }
+            remove(adapter) => { root.platform-app-remove(adapter); }
+        }
+
+        if root.place == Place.setup: SetupPage {
+            vertical-stretch: 1;
+            open-platforms(id) => { root.open-platforms(id); }
+            open-overlays(id) => { root.open-widget(id); }
+            open-obs => { root.open-obs(); }
+        }
+
+        if root.place == Place.overlays: OverlaysPage {
+            vertical-stretch: 1;
+            open-obs => { root.open-obs(); }
+        }
+
+        if root.place == Place.stream: StreamPage { vertical-stretch: 1; }
+        if root.place == Place.automation: Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Tokens.space-5;
