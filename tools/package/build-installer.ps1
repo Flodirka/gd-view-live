@@ -33,6 +33,14 @@ if ($CheckOnly -xor [bool]$AppExecutable) {
 $repo = (Resolve-Path -LiteralPath $Repository).Path
 $compiler = (Get-Command $Makensis -CommandType Application).Source
 $isTestBuild = $Variant -eq 'Test'
+# The build ships the official OAuth client IDs (docs/PLATFORMS.md, API sign-in).
+$officialClients = [ordered]@{
+    GDV_TWITCH_CLIENT_ID = -not [string]::IsNullOrWhiteSpace($env:GDV_TWITCH_CLIENT_ID)
+    GDV_GOOGLE_CLIENT_ID = -not [string]::IsNullOrWhiteSpace($env:GDV_GOOGLE_CLIENT_ID)
+}
+if (-not $isTestBuild -and -not $CheckOnly -and ($officialClients.Values -contains $false)) {
+    throw 'A public build needs GDV_TWITCH_CLIENT_ID and GDV_GOOGLE_CLIENT_ID.'
+}
 $displayVersion = if ($isTestBuild) { "$Version-test" } else { $Version }
 $baseName = "GDViewLive-setup-$displayVersion-x64"
 if ($CheckOnly) { $baseName += '-check' }
@@ -234,6 +242,7 @@ try {
         check_only = [bool]$CheckOnly
         nsis_check = if ($CheckOnly -and -not $bootstrapperRecord) { 'preprocess' } else { 'compile' }
         cargo_features = $featureEvidence
+        official_clients_set = $officialClients
         installed_files = $installedFiles
         generated_installed_files = @('uninstall.exe')
         website_capture_inputs = @($embedded)
