@@ -41,6 +41,16 @@ fn main() {
     let generated = generate(&source).expect("design/tokens.json does not convert");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let schema = manifest.join("../../../app/shared/gdv-schema.js");
+    println!("cargo:rerun-if-changed={}", schema.display());
+    let script = std::fs::read_to_string(schema).expect("read overlay schema");
+    let fields = script
+        .split_once("var fields = ")
+        .and_then(|(_, data)| data.split_once(';'))
+        .expect("overlay fields declaration")
+        .0;
+    let _: serde_json::Value = serde_json::from_str(fields).expect("overlay fields must be JSON");
+    std::fs::write(out_dir.join("overlay-fields.json"), fields).expect("write overlay fields");
     std::fs::write(out_dir.join("tokens.slint"), &generated).expect("write generated tokens");
 
     keep_current(

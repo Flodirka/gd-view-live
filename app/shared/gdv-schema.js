@@ -2,53 +2,54 @@
 	'use strict';
 
 	// Values use the same groups and keys in the editor and every layout.
+	// This object is also read as JSON by the native editor at build time.
 	var fields = {
-		root: {
-			size: ['number', 18, 10, 72], customCss: ['string', ''], platforms: ['platformColors', {}]
+		"root": {
+			"size": ["number", 18, 10, 72], "customCss": ["string", ""], "platforms": ["platformColors", {}]
 		},
-		style: {
-			font: ['string', 'Inter / system'], fontFamily: ['string', ''],
-			foreground: ['color', '#faf1cc'], accentColor: ['color', '#ee9a3a'],
-			panelColor: ['color', '#19141f'], panelAlpha: ['number', 90, 0, 100],
-			background: ['string', 'bubble'], borderWidth: ['number', 1, 0, 12], borderColor: ['color', '#6e5940'],
-			shape: ['string', 'Rounded'], radius: ['number', 8, 0, 48], padding: ['number', 12, 0, 40],
-			spacing: ['number', 8, 0, 32], shadow: ['string', 'Soft'], authorColor: ['string', 'Platform']
+		"style": {
+			"font": ["string", "Inter / system"], "fontFamily": ["string", ""],
+			"foreground": ["color", "#faf1cc"], "accentColor": ["color", "#ee9a3a"],
+			"panelColor": ["color", "#19141f"], "panelAlpha": ["number", 90, 0, 100],
+			"background": ["string", "bubble"], "borderWidth": ["number", 1, 0, 12], "borderColor": ["color", "#6e5940"],
+			"shape": ["string", "Rounded"], "radius": ["number", 8, 0, 48], "padding": ["number", 12, 0, 40],
+			"spacing": ["number", 8, 0, 32], "shadow": ["string", "Soft"], "authorColor": ["string", "Platform"]
 		},
-		typography: {
-			fontWeight: ['number', 400, 100, 900], nameWeight: ['number', 650, 100, 900],
-			nameColorMode: ['string', 'Theme'], customNameColor: ['color', '#faf1cc'],
-			strokeWidth: ['number', 0, 0, 6], strokeColor: ['color', '#000000'],
-			textShadow: ['string', 'Soft'], sidePadding: ['number', 0, 0]
+		"typography": {
+			"fontWeight": ["number", 400, 100, 900], "nameWeight": ["number", 650, 100, 900],
+			"nameColorMode": ["string", "Theme"], "customNameColor": ["color", "#faf1cc"],
+			"strokeWidth": ["number", 0, 0, 6], "strokeColor": ["color", "#000000"],
+			"textShadow": ["string", "Soft"], "sidePadding": ["number", 0, 0]
 		},
-		canvas: {
-			canvasColor: ['color', '#000000'], bgOpacity: ['number', 0, 0, 100], opacity: ['number', 100, 0, 100],
-			bgImage: ['media', null], bgFit: ['enum', 'Cover', ['Cover', 'Contain', 'Stretch', 'Tile', 'Slice']], bgPosition: ['string', 'Center'],
-			bgImageOpacity: ['number', 100, 0, 100], bgSlice: ['string', '32'],
-			borderWidth: ['number', 0, 0, 12], borderColor: ['color', '#6e5940'],
-			radius: ['number', 0, 0, 48], padding: ['number', 4, 0, 40],
-			shadow: ['enum', 'None', ['None', 'Soft', 'Glow']],
-			frameImage: ['media', null], frameSlice: ['string', '16'],
-			frameRepeat: ['enum', 'Stretch', ['Stretch', 'Repeat']]
+		"canvas": {
+			"canvasColor": ["color", "#000000"], "bgOpacity": ["number", 0, 0, 100], "opacity": ["number", 100, 0, 100],
+			"bgImage": ["media", null], "bgFit": ["enum", "Cover", ["Cover", "Contain", "Stretch", "Tile", "Slice"]], "bgPosition": ["string", "Center"],
+			"bgImageOpacity": ["number", 100, 0, 100], "bgSlice": ["string", "32"],
+			"borderWidth": ["number", 0, 0, 12], "borderColor": ["color", "#6e5940"],
+			"radius": ["number", 0, 0, 48], "padding": ["number", 4, 0, 40],
+			"shadow": ["enum", "None", ["None", "Soft", "Glow"]],
+			"frameImage": ["media", null], "frameSlice": ["string", "16"],
+			"frameRepeat": ["enum", "Stretch", ["Stretch", "Repeat"]]
 		},
-		chat: {
-			view: ['enum', 'Cards', ['Cards', 'Log']], alignment: ['string', 'Bottom'], scale: ['number', 100, 50, 200], limit: ['number', 8, 1, 20],
-			showtime: ['number', 0, 0], overflow: ['string', 'Scroll'], animation: ['string', 'None'],
-			showPlatform: ['boolean', true], showAuthor: ['boolean', true], source: ['platformId', ''], content: ['string', 'All']
+		"chat": {
+			"view": ["enum", "Cards", ["Cards", "Log"]], "alignment": ["string", "Bottom"], "scale": ["number", 100, 50, 200], "limit": ["number", 8, 1, 20],
+			"showtime": ["number", 0, 0], "overflow": ["string", "Scroll"], "animation": ["string", "None"],
+			"showPlatform": ["boolean", true], "showAuthor": ["boolean", true], "source": ["platformId", ""], "content": ["string", "All"]
 		},
-		log: {
-			lineSpacing: ['number', 2, 0, 16], lineHeight: ['number', 140, 100, 200],
-			nameFormat: ['enum', 'Brackets', ['Brackets', 'Colon', 'Plain']], nameColon: ['boolean', false]
+		"log": {
+			"lineSpacing": ["number", 2, 0, 16], "lineHeight": ["number", 140, 100, 200],
+			"nameFormat": ["enum", "Brackets", ["Brackets", "Colon", "Plain"]], "nameColon": ["boolean", false]
 		},
-		images: {
-			layout: ['string', 'Line'], boxes: ['mediaSet', []], boxRule: ['string', 'Off'], boxFit: ['string', 'Stretch'],
-			boxSlice: ['string', '32'], boxScale: ['number', 100, 1], frames: ['mediaSet', []], frameRule: ['string', 'Off'],
-			frameSlice: ['string', ''], frameEdge: ['number', 16, 0], frameRepeat: ['string', 'Stretch'],
-			frameCenter: ['boolean', false], portraits: ['mediaSet', []], portraitRule: ['string', 'Off'],
-			portraitSize: ['number', 72, 1], portraitShape: ['string', 'Square'], portraitPlace: ['string', 'Inside']
+		"images": {
+			"layout": ["string", "Line"], "boxes": ["mediaSet", []], "boxRule": ["string", "Off"], "boxFit": ["string", "Stretch"],
+			"boxSlice": ["string", "32"], "boxScale": ["number", 100, 1], "frames": ["mediaSet", []], "frameRule": ["string", "Off"],
+			"frameSlice": ["string", ""], "frameEdge": ["number", 16, 0], "frameRepeat": ["string", "Stretch"],
+			"frameCenter": ["boolean", false], "portraits": ["mediaSet", []], "portraitRule": ["string", "Off"],
+			"portraitSize": ["number", 72, 1], "portraitShape": ["string", "Square"], "portraitPlace": ["string", "Inside"]
 		},
-		filters: {
-			hideBots: ['boolean', false], hideCommands: ['boolean', false], muted: ['list', []],
-			words: ['list', []], minLength: ['number', 0, 0]
+		"filters": {
+			"hideBots": ["boolean", false], "hideCommands": ["boolean", false], "muted": ["list", []],
+			"words": ["list", []], "minLength": ["number", 0, 0]
 		}
 	};
 	var colorFields = { foreground: ['color', ''], nameColor: ['color', ''] };

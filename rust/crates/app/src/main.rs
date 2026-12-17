@@ -100,6 +100,7 @@ fn main() {
     window.global::<Theme>().set_dark(dark);
     gdv_app::set_strings(&window, &locale);
     gdv_app::stream_ui::bind(&window, core.clone(), Arc::clone(&locale));
+    gdv_app::overlays::bind(&window, core.clone(), Arc::clone(&locale), profile.clone());
 
     // A published view reaches the window on its event loop; the window shows
     // it when its place is the current one.

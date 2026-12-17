@@ -11,6 +11,7 @@ mod design_tokens;
 #[cfg(test)]
 mod icons;
 pub mod locale;
+pub mod overlays;
 pub mod platform_apps;
 pub mod session;
 pub mod shell;

@@ -36,6 +36,9 @@ export global Strings {
 
 export component AppWindow inherits Window {
     in-out property <Place> place;
+    changed place => {
+        if self.place == Place.overlays { EditorUi.load(); } else { EditorUi.dismiss(); }
+    }
     in property <PlaceView> view;
     in-out property <Place> workspace-place: Place.stream;
     in property <[PlatformAppView]> platform-apps;

@@ -1740,12 +1740,14 @@ dependencies = [
  "gdv-core",
  "i-slint-backend-testing",
  "log",
+ "rand",
  "serde_json",
  "slint",
  "slint-build",
  "tokio",
  "url",
  "windows-sys 0.61.2",
+ "wry",
 ]
 
 [[package]]
