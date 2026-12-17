@@ -27,6 +27,9 @@ pub struct RelayStatus {
     pub host: String,
     pub port: u16,
     pub clients: usize,
+    /// Local overlay consumers in the active room. Never expose their IDs on the wire.
+    #[serde(skip)]
+    pub widgets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1157,6 +1160,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 0,
             clients: 0,
+            widgets: vec![],
         };
         match name {
             "relay_status" => CoreEvent::RelayStatus { status },

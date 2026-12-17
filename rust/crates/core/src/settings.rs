@@ -25,6 +25,7 @@ pub const CORE_KEYS: &[&str] = &[
     "localMediaLibrary",
     "localWebSocket",
     WIDGET_SETTINGS_KEY,
+    "overlay_styles",
     "streamID",
     "state",
     "app_window",

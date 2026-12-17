@@ -63,6 +63,7 @@ fn stopped_relay(port: u16) -> RelayStatus {
         host: relay::DEFAULT_HOST.to_string(),
         port,
         clients: 0,
+        widgets: vec![],
     }
 }
 
