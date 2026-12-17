@@ -22,8 +22,12 @@ serde_json = { workspace = true }
 url = "2.5.9"
 arboard = { version = "3.7.0", default-features = false }
 log = { workspace = true }
-# Blocks on the core for settings at start and at exit.
-tokio = { version = "1.54.1", features = ["rt", "sync"] }
+# Blocks on the core for settings at start and at exit; runs the chat image
+# fetches on their loader thread.
+tokio = { version = "1.54.1", features = ["rt", "sync", "net", "time"] }
+# Decodes chat emotes and badge images. Slint already links the PNG, JPEG,
+# GIF and WebP decoders it uses.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The window: winit backend, software renderer, winit access for the frameless
 # window (drag, monitor list).
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }

@@ -5,14 +5,35 @@ import { Button, ButtonKind, EmptyState, Icon } from "parts.slint";
 import { Heading, Note, SettingsInput } from "settings.slint";
 import { PlatformMark } from "sources.slint";
 
+// A word or an image of a rich message, or one badge. An image that is
+// still loading, or failed, shows its text.
+export struct ChatPart {
+    image: bool,
+    text: string,
+    link: string,
+    source: string,
+    picture: image,
+    frames: int,
+    frame-width: int,
+    frame-height: int,
+    frame-ms: int,
+}
+
+// Milliseconds for animated chat images; it runs while a row has one.
+export global ChatClock {
+    in property <int> ms;
+}
+
 export struct StreamChatView {
     id: string,
     author: string,
     body: styled-text,
+    rich: bool,
+    parts: [ChatPart],
     author-color: color,
     custom-author-color: bool,
     mark: PlatformMark,
-    badges: string,
+    badges: [ChatPart],
     stamp: string,
     event-label: string,
     skipped: string,
@@ -129,6 +150,44 @@ component PlatformIcon inherits Rectangle {
     }
 }
 
+component ChatPicture inherits Image {
+    in property <ChatPart> part;
+    in property <length> size;
+    source: root.part.picture;
+    height: root.size;
+    width: root.part.frame-height > 0 ? root.size * root.part.frame-width / root.part.frame-height : root.size;
+    source-clip-x: root.part.frames > 1 ? Math.mod(floor(ChatClock.ms / max(1, root.part.frame-ms)), root.part.frames) * root.part.frame-width : 0;
+    source-clip-y: 0;
+    source-clip-width: root.part.frame-width;
+    source-clip-height: root.part.frame-height;
+    accessible-role: image;
+    accessible-label: root.part.text;
+}
+
+component ChatWord inherits HorizontalLayout {
+    in property <ChatPart> part;
+    if root.part.image: ChatPicture {
+        part: root.part;
+        size: 2 * Tokens.font-size-ui;
+    }
+    if !root.part.image && root.part.link == "": Text {
+        text: root.part.text;
+        color: Tokens.text-body;
+        font-size: Tokens.font-size-ui;
+        vertical-alignment: center;
+    }
+    if !root.part.image && root.part.link != "": Text {
+        text: root.part.text;
+        color: Tokens.text-accent;
+        font-size: Tokens.font-size-ui;
+        vertical-alignment: center;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { StreamUi.open-link(root.part.link); }
+        }
+    }
+}
+
 component StreamInput inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
@@ -203,12 +262,18 @@ component MessageRow inherits Rectangle {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
-            if root.message.badges != "": Text {
-                text: root.message.badges;
-                color: Tokens.text-muted;
-                font-size: Tokens.font-size-caption;
-                vertical-alignment: center;
-                overflow: elide;
+            for badge in root.message.badges: HorizontalLayout {
+                if badge.image: ChatPicture {
+                    part: badge;
+                    size: Tokens.icon-ui;
+                }
+                if !badge.image && badge.text != "": Text {
+                    text: badge.text;
+                    color: Tokens.text-muted;
+                    font-size: Tokens.font-size-caption;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
             if root.message.event-label != "": Text {
                 text: root.message.event-label;
@@ -240,7 +305,13 @@ component MessageRow inherits Rectangle {
             }
         }
 
-        if root.message.skipped == "": StyledText {
+        if root.message.skipped == "" && root.message.rich: FlexboxLayout {
+            spacing-horizontal: Tokens.space-1;
+            spacing-vertical: Tokens.space-1;
+            for part in root.message.parts: ChatWord { part: part; }
+        }
+
+        if root.message.skipped == "" && !root.message.rich: StyledText {
             text: root.message.body;
             default-color: Tokens.text-body;
             default-font-size: Tokens.font-size-ui;

@@ -21,6 +21,8 @@ pub struct ChatMessage {
     pub author: String,
     /// Plain content for copying and search. The dock payload retains rich content.
     pub text: String,
+    /// Text and image parts when the content holds an image, else empty.
+    pub parts: Vec<ContentPart>,
     pub payload: Value,
     pub received_at: std::time::SystemTime,
     pub pinned: bool,
@@ -287,10 +289,15 @@ impl StreamModel {
                 if content.is_empty() && field(&payload, "contentimg").is_empty() && !has_event {
                     return None;
                 }
-                let text = if payload["textonly"].as_bool() == Some(true) {
-                    content.to_owned()
+                let (text, parts) = if payload["textonly"].as_bool() == Some(true) {
+                    (content.to_owned(), Vec::new())
                 } else {
-                    plain_content(content)
+                    let parts = content_parts(content);
+                    let text = plain_text(&parts);
+                    let images = parts
+                        .iter()
+                        .any(|part| matches!(part, ContentPart::Image { .. }));
+                    (text, if images { parts } else { Vec::new() })
                 };
                 let author = field(&payload, "chatname").to_owned();
                 let search_text = format!("{author} {text}").to_lowercase();
@@ -301,6 +308,7 @@ impl StreamModel {
                     source,
                     author,
                     text,
+                    parts,
                     payload,
                     pinned: false,
                     search_text,
@@ -407,25 +415,31 @@ fn field<'a>(payload: &'a Value, key: &str) -> &'a str {
     payload.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn plain_content(html: &str) -> String {
-    #[derive(Default)]
-    struct Plain(String);
+/// A piece of rich chat content: text, or an image with its text label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContentPart {
+    Text(String),
+    Image { source: String, label: String },
+}
 
-    impl TagSink for Plain {
-        fn text(&mut self, text: &str) {
-            let mut chunks = text.split('&');
-            self.0.push_str(chunks.next().unwrap_or_default());
-            for chunk in chunks {
-                if let Some((entity, rest)) = chunk.split_once(';') {
-                    if let Some(ch) = decode_entity(entity) {
-                        self.0.push(ch);
-                        self.0.push_str(rest);
-                        continue;
-                    }
-                }
-                self.0.push('&');
-                self.0.push_str(chunk);
+/// The text and image parts of rich content, in order. Entities are decoded;
+/// `<br>` is a line break; other tags keep only their text.
+fn content_parts(html: &str) -> Vec<ContentPart> {
+    #[derive(Default)]
+    struct Parts(Vec<ContentPart>);
+
+    impl Parts {
+        fn push_text(&mut self, text: &str) {
+            match self.0.last_mut() {
+                Some(ContentPart::Text(last)) => last.push_str(text),
+                _ => self.0.push(ContentPart::Text(text.to_owned())),
             }
+        }
+    }
+
+    impl TagSink for Parts {
+        fn text(&mut self, text: &str) {
+            self.push_text(&decode_entities(text));
         }
 
         fn tag(&mut self, name: &str, html: &str, closing: bool) {
@@ -433,25 +447,57 @@ fn plain_content(html: &str) -> String {
                 return;
             }
             match name {
-                "br" => self.0.push('\n'),
+                "br" => self.push_text("\n"),
                 "img" => {
                     let attrs = parse_attr(&get_attrs(html).0);
-                    if let Some((_, label)) = ["alt", "title"].iter().find_map(|attr| {
+                    let value = |attr: &str| {
                         attrs
                             .iter()
-                            .find(|(name, value)| name == *attr && !value.is_empty())
-                    }) {
-                        self.text(label);
-                    }
+                            .find(|(name, value)| name == attr && !value.is_empty())
+                            .map(|(_, value)| decode_entities(value))
+                    };
+                    self.0.push(ContentPart::Image {
+                        source: value("src").unwrap_or_default(),
+                        label: value("alt").or_else(|| value("title")).unwrap_or_default(),
+                    });
                 }
                 _ => {}
             }
         }
     }
 
-    let mut plain = Plain::default();
-    scan(html, &mut plain);
-    plain.0
+    let mut parts = Parts::default();
+    scan(html, &mut parts);
+    parts.0
+}
+
+/// The text of content parts, with each image as its label.
+fn plain_text(parts: &[ContentPart]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            ContentPart::Text(text) => text.as_str(),
+            ContentPart::Image { label, .. } => label.as_str(),
+        })
+        .collect()
+}
+
+fn decode_entities(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut chunks = text.split('&');
+    decoded.push_str(chunks.next().unwrap_or_default());
+    for chunk in chunks {
+        if let Some((entity, rest)) = chunk.split_once(';') {
+            if let Some(ch) = decode_entity(entity) {
+                decoded.push(ch);
+                decoded.push_str(rest);
+                continue;
+            }
+        }
+        decoded.push('&');
+        decoded.push_str(chunk);
+    }
+    decoded
 }
 
 fn decode_entity(entity: &str) -> Option<char> {
@@ -548,6 +594,17 @@ mod tests {
         let row_id = match model.rows().last().unwrap() {
             ChatRow::Message(message) => {
                 assert_eq!(message.text, "two Wave & more");
+                assert_eq!(
+                    message.parts,
+                    [
+                        ContentPart::Text("two ".into()),
+                        ContentPart::Image {
+                            source: "https://example.test/emote.png".into(),
+                            label: "Wave".into(),
+                        },
+                        ContentPart::Text(" & more".into()),
+                    ]
+                );
                 assert_eq!(message.source, Some(SourceId(1)));
                 assert_eq!(message.payload["adapter"], "fixture");
                 assert_eq!(message.payload["event"], "test_event");
