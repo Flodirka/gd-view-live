@@ -100,7 +100,6 @@ npx electron-builder --win --publish never
 The output is in `desktop\dist`. Checks that run without a desktop session:
 
 ```powershell
-npm run test:i18n
 npm run test:local-media
 ```
 
