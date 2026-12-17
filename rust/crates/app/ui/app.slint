@@ -6,10 +6,16 @@ import { Tokens, Theme } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
 import { SettingsPage, SettingsStrings, PlatformAppView, SetupPage } from "settings.slint";
-import { SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourceRowView, PlatformMark } from "sources.slint";
+import { PortsUi, PortsStrings, PortView } from "ports.slint";
+import { DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
+import { EditorField, EditorUi, OverlayStrings, OverlayUi, OverlaysPage } from "overlays.slint";
+import { ObsUi, ObsStrings, SetupUi, SetupStrings, SetupWidgetView, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView, PlatformMark } from "sources.slint";
 
 export { Theme, IconName, SettingsStrings, PlatformAppView, SourceUi, SourceStrings,
-    SourceAdapterView, SourceModeView, SourceRowView, PlatformMark }
+    SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView, PlatformMark, ObsUi, ObsStrings,
+    SetupUi, SetupStrings, SetupWidgetView, EditorField, EditorUi, OverlayStrings, OverlayUi, PortsUi, PortsStrings, PortView }
+
+export { DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi }
 
 export enum Place { stream, setup, overlays, automation, settings }
 
@@ -49,6 +55,8 @@ export component AppWindow inherits Window {
     in-out property <string> platform-app-editor;
     property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0 || PortsUi.confirm-rotate || StreamUi.details-open;
     in-out property <bool> settings-sources: true;
+    in-out property <bool> settings-obs;
+    in-out property <bool> settings-ports;
     pure callback matches-settings-topic(string, bool) -> bool;
     callback platform-apps-reload();
     callback platform-app-save(string, string, string);
@@ -58,7 +66,12 @@ export component AppWindow inherits Window {
     in property <bool> session-running;
     callback place-selected(Place);
     callback session-clicked();
-    callback session-options-clicked();
+    function open-obs() {
+        PreferencesUi.page = PreferencePage.none;
+        root.settings-ports = false;
+        root.settings-obs = true;
+        root.place-selected(Place.settings);
+    }
     callback drag-window();
     callback close-window();
 
@@ -195,13 +208,15 @@ export component AppWindow inherits Window {
                                     Button {
                                         x: -Tokens.line-hairline;
                                         width: parent.width + Tokens.line-hairline;
-                                        icon: IconName.ellipsis;
+                                        icon: ObsUi.auto-start && !SetupUi.obs-connected ? IconName.plug : IconName.ellipsis;
+                                        tooltip: ObsUi.auto-start && !SetupUi.obs-connected ? SourceStrings.obs + " · " + SetupUi.obs-status : Strings.session-options;
+                                        ink: ObsUi.auto-start && !SetupUi.obs-connected ? Tokens.tint-amber : Tokens.text-body;
                                         icon-only: true;
                                         outlined: false;
                                         enabled: !root.platform-dialog-open;
                                         radius-left: 0;
                                         text: Strings.session-options;
-                                        clicked => { root.session-options-clicked(); }
+                                        clicked => { root.open-obs(); }
                                     }
                                 }
                             }
@@ -258,9 +273,25 @@ export component AppWindow inherits Window {
             }
         }
 
+        if ObsUi.notice != "": Rectangle {
+            background: Tokens.surface-overlay;
+            HorizontalLayout {
+                padding-left: Tokens.space-4;
+                padding-right: Tokens.space-2;
+                spacing: Tokens.space-2;
+                Text { text: ObsUi.notice; color: Tokens.text-body; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+                Button {
+                    kind: ButtonKind.ghost; icon: IconName.x; icon-only: true;
+                    text: ObsStrings.dismiss;
+                    clicked => { ObsUi.dismiss(); }
+                }
+            }
+        }
         if root.place == Place.settings: SettingsPage {
             vertical-stretch: 1;
             show-sources <=> root.settings-sources;
+            show-obs <=> root.settings-obs;
+            show-ports <=> root.settings-ports;
             page-title: root.view.title;
             page-help: root.view.text;
             apps: root.platform-apps;

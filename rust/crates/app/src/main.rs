@@ -100,6 +100,7 @@ fn main() {
     window.global::<Theme>().set_dark(dark);
     gdv_app::set_strings(&window, &locale);
     gdv_app::stream_ui::bind(&window, core.clone(), Arc::clone(&locale));
+    gdv_app::obs::bind(&window, core.clone(), Arc::clone(&locale));
     gdv_app::overlays::bind(&window, core.clone(), Arc::clone(&locale), profile.clone());
     gdv_app::ports::bind(&window, core.clone(), Arc::clone(&locale));
     gdv_app::preferences_ui::bind(&window, core.clone(), Arc::clone(&locale));
@@ -160,7 +161,6 @@ fn main() {
         }),
         Err(error) => log::error!("code=session_toggle data={error}"),
     }
-    window.on_session_options_clicked(|| log::info!("code=session_options_clicked"));
     let weak = window.as_weak();
     window.on_drag_window(move || {
         if let Some(window) = weak.upgrade() {

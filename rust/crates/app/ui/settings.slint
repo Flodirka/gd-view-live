@@ -4,7 +4,7 @@ import { PortsUi, PortsStrings, PortView } from "ports.slint";
 import { PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
 import { IconName, Icons } from "icons.slint";
 import { Button, ButtonKind, Icon, EmptyState } from "parts.slint";
-import { PlatformMark, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourceRowView } from "sources.slint";
+import { ObsStrings, ObsUi, PlatformMark, SetupStrings, SetupUi, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView } from "sources.slint";
 
 export struct PlatformAppView {
     id: string,
@@ -544,9 +544,9 @@ component PlatformsList inherits VerticalLayout {
 }
 
 export component SetupPage inherits Flickable {
-    callback open-sources();
-    callback open-apps();
-    callback open-overlays();
+    callback open-platforms(string);
+    callback open-overlays(string);
+    callback open-obs();
     content-height: max(self.height, overview.preferred-height);
     content-width: self.width;
     mouse-drag-pan-enabled: false;
@@ -570,8 +570,29 @@ export component SetupPage inherits Flickable {
             }
             Note {
                 text: SourceStrings.setup-help;
-                min-height: Tokens.line-height-small;
-                vertical-alignment: center;
+                font-size: Tokens.font-size-ui;
+            }
+        }
+        SummaryPanel {
+            height: Tokens.control-height + Tokens.tab-gap + 2 * Tokens.line-hairline;
+            HorizontalLayout {
+                padding-left: Tokens.space-4;
+                padding-right: Tokens.space-4;
+                spacing: Tokens.dock-gap;
+                Icon {
+                    name: IconName.plug;
+                    color: Tokens.text-muted;
+                    y: (parent.height - self.height) / 2;
+                }
+                SummaryTitle { text: SourceStrings.obs; }
+                StatusMark { label: SetupUi.obs-status; connected: SetupUi.obs-connected; }
+                SettingsButton {
+                    text: SetupUi.obs-configured ? SetupStrings.configure : SetupStrings.connect-obs;
+                    kind: SetupUi.obs-configured ? ButtonKind.ghost : ButtonKind.primary;
+                    horizontal-stretch: 0;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.open-obs(); }
+                }
             }
         }
         Rectangle {
@@ -1073,8 +1094,351 @@ component SourcesPage inherits Rectangle {
     }
 }
 
+component ObsSettingsPage inherits Flickable {
+    property <string> host;
+    property <string> port;
+    property <string> password;
+    property <bool> auto-start;
+    property <bool> auto-stop;
+    property <bool> loaded: ObsUi.loaded;
+
+    content-height: max(self.height, form.preferred-height);
+    content-width: self.width;
+    mouse-drag-pan-enabled: false;
+
+    function load-fields() {
+        root.host = ObsUi.host;
+        root.port = ObsUi.port;
+        root.auto-start = ObsUi.auto-start;
+        root.auto-stop = ObsUi.auto-stop;
+    }
+
+    init => { root.load-fields(); }
+    changed loaded => { if self.loaded { root.load-fields(); } }
+
+    form := SettingsContent {
+        available: parent.width;
+        Heading { text: SourceStrings.obs; font-weight: Tokens.font-weight-display; }
+        Note { text: ObsStrings.help; }
+        StatusMark { label: SetupUi.obs-status; connected: SetupUi.obs-connected; }
+        if ObsUi.local-fallback: SettingsButton {
+            text: ObsStrings.use-local;
+            enabled: !ObsUi.busy;
+            clicked => {
+                root.host = "127.0.0.1";
+                root.port = ObsUi.port;
+                root.auto-start = ObsUi.auto-start;
+                root.auto-stop = ObsUi.auto-stop;
+                ObsUi.save(root.host, ObsUi.port, "", ObsUi.auto-start, ObsUi.auto-stop);
+            }
+        }
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            SummaryHeading { text: ObsStrings.host; }
+            SettingsInput {
+                label: ObsStrings.host;
+                text <=> root.host;
+                enabled: !ObsUi.busy && ObsUi.loaded;
+            }
+        }
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            SummaryHeading { text: ObsStrings.port; }
+            SettingsInput {
+                label: ObsStrings.port;
+                text <=> root.port;
+                enabled: !ObsUi.busy && ObsUi.loaded;
+            }
+        }
+        CredentialField {
+            label: ObsStrings.password;
+            help: SetupUi.obs-configured ? ObsStrings.keep-password : "";
+            text <=> root.password;
+            enabled: !ObsUi.busy && ObsUi.loaded;
+        }
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            SourceSwitch {
+                text: ObsStrings.auto-start;
+                checked: root.auto-start;
+                enabled: !ObsUi.busy && ObsUi.loaded;
+                clicked => { root.auto-start = !root.auto-start; }
+            }
+            SourceSwitch {
+                text: ObsStrings.auto-stop;
+                checked: root.auto-stop;
+                enabled: !ObsUi.busy && ObsUi.loaded;
+                clicked => { root.auto-stop = !root.auto-stop; }
+            }
+            Note { text: ObsStrings.automation-help; }
+        }
+        if ObsUi.error != "": Note { text: ObsUi.error; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+            SettingsButton {
+                text: SetupUi.obs-configured || !(root.auto-start || root.auto-stop)
+                    ? SettingsStrings.save : ObsStrings.connect;
+                kind: ButtonKind.primary;
+                enabled: !ObsUi.busy && ObsUi.loaded;
+                clicked => {
+                    ObsUi.save(root.host, root.port, root.password, root.auto-start, root.auto-stop);
+                    root.password = "";
+                }
+            }
+            if SetupUi.obs-configured: SettingsButton {
+                text: ObsStrings.disconnect;
+                enabled: !ObsUi.busy;
+                clicked => { ObsUi.disconnect(); root.password = ""; }
+            }
+        }
+    }
+}
+
+component PortField inherits VerticalLayout {
+    in property <PortView> port;
+    in property <string> label;
+    in property <bool> overlay;
+    property <string> draft: root.port.saved;
+    spacing: Tokens.space-2;
+
+    SummaryHeading { text: root.label; }
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        SettingsInput {
+            label: root.label;
+            text <=> root.draft;
+            enabled: PortsUi.loaded && !PortsUi.busy && !PortsUi.confirm-rotate;
+            horizontal-stretch: 1;
+        }
+        SettingsButton {
+            text: PortsStrings.apply;
+            accessible-label: PortsStrings.apply + " · " + root.label;
+            enabled: PortsUi.loaded && !PortsUi.busy && !PortsUi.confirm-rotate
+                && root.draft != root.port.saved;
+            clicked => { PortsUi.apply(root.overlay, root.draft); }
+        }
+    }
+    if PortsUi.loaded: HorizontalLayout {
+        spacing: Tokens.space-2;
+        alignment: start;
+        StatusMark { label: root.port.status; connected: root.port.running; }
+        if root.port.running: Note { text: PortsStrings.active-port + " " + root.port.active; }
+    }
+    if root.port.restart: Note { text: PortsStrings.restart; }
+}
+
+component PortsSettingsPage inherits Flickable {
+    content-height: max(self.height, form.preferred-height);
+    content-width: self.width;
+    mouse-drag-pan-enabled: false;
+    interactive: !PortsUi.confirm-rotate;
+
+    form := SettingsContent {
+        available: parent.width;
+        Heading { text: PortsStrings.title; font-weight: Tokens.font-weight-display; }
+        Note { text: PortsStrings.help; }
+        PortField { port: PortsUi.relay; label: PortsStrings.relay; }
+        PortField { port: PortsUi.overlay; label: PortsStrings.overlay; overlay: true; }
+        SummaryRule {}
+        Heading { text: PortsStrings.links; font-size: Tokens.font-size-body-l; }
+        Note { text: PortsStrings.rotate-help; }
+        HorizontalLayout {
+            alignment: start;
+            SettingsButton {
+                text: PortsStrings.rotate;
+                enabled: PortsUi.loaded && PortsUi.overlay.running && !PortsUi.busy && !PortsUi.confirm-rotate;
+                clicked => { PortsUi.confirm-rotate = true; }
+            }
+        }
+        if PortsUi.notice != "": Note { text: PortsUi.notice; }
+    }
+}
+
+component PreferencesStatus inherits VerticalLayout {
+    spacing: Tokens.space-2;
+    if PreferencesUi.busy && !PreferencesUi.loaded: Note { text: SettingsStrings.loading; }
+    if PreferencesUi.notice != "": Note { text: PreferencesUi.notice; }
+    if !PreferencesUi.busy && !PreferencesUi.loaded: HorizontalLayout {
+        alignment: start;
+        SettingsButton {
+            text: SettingsStrings.retry;
+            clicked => { PreferencesUi.load(); }
+        }
+    }
+}
+
+component PreferencesGeneralPage inherits Flickable {
+    content-height: max(self.height, form.preferred-height);
+    content-width: self.width;
+    mouse-drag-pan-enabled: false;
+
+    form := SettingsContent {
+        available: parent.width;
+        Heading { text: PreferencesStrings.general; font-weight: Tokens.font-weight-display; }
+        PreferencesStatus {}
+        if PreferencesUi.loaded: VerticalLayout {
+            spacing: Tokens.space-4;
+            VerticalLayout {
+                spacing: Tokens.space-2;
+                SummaryHeading { text: PreferencesStrings.theme; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+                    for option[index] in [PreferencesStrings.system, PreferencesStrings.light, PreferencesStrings.dark]: SettingsButton {
+                        text: option;
+                        pressed-state: PreferencesUi.theme-index == index;
+                        enabled: !PreferencesUi.busy;
+                        clicked => { PreferencesUi.choose-theme(index); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: Tokens.space-2;
+                SummaryHeading { text: PreferencesStrings.language; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+                    for option[index] in ["English", "Русский"]: SettingsButton {
+                        text: option;
+                        pressed-state: PreferencesUi.language-index == index;
+                        enabled: !PreferencesUi.busy;
+                        clicked => { PreferencesUi.choose-language(index); }
+                    }
+                }
+                if PreferencesUi.language-notice != "": Note { text: PreferencesUi.language-notice; }
+            }
+            if PreferencesUi.login-loaded: SourceSwitch {
+                text: PreferencesStrings.launch-at-login;
+                checked: PreferencesUi.launch-at-login;
+                enabled: !PreferencesUi.busy;
+                clicked => { PreferencesUi.set-launch-at-login(!self.checked); }
+            }
+        }
+    }
+}
+
+component PreferenceFilterField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> saved;
+    property <string> draft: root.saved;
+    callback save(string);
+
+    spacing: Tokens.space-2;
+    SummaryHeading { text: root.label; }
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        SettingsInput {
+            label: root.label;
+            text <=> root.draft;
+            placeholder: PreferencesStrings.comma-separated;
+            enabled: !PreferencesUi.busy;
+            horizontal-stretch: 1;
+        }
+        SettingsButton {
+            text: SettingsStrings.save;
+            accessible-label: SettingsStrings.save + " · " + root.label;
+            enabled: !PreferencesUi.busy && root.draft != root.saved;
+            clicked => { root.save(root.draft); }
+        }
+    }
+}
+
+component PreferencesFiltersPage inherits Flickable {
+    content-height: max(self.height, form.preferred-height);
+    content-width: self.width;
+    mouse-drag-pan-enabled: false;
+
+    form := SettingsContent {
+        available: parent.width;
+        Heading { text: PreferencesStrings.chat-filters; font-weight: Tokens.font-weight-display; }
+        Note { text: PreferencesStrings.chat-help; }
+        PreferencesStatus {}
+        if PreferencesUi.loaded: VerticalLayout {
+            spacing: Tokens.space-3;
+            SourceSwitch {
+                text: PreferencesStrings.hide-bots;
+                checked: PreferencesUi.hide-bots;
+                enabled: !PreferencesUi.busy;
+                clicked => { PreferencesUi.set-hide-bots(!self.checked); }
+            }
+            SourceSwitch {
+                text: PreferencesStrings.hide-commands;
+                checked: PreferencesUi.hide-commands;
+                enabled: !PreferencesUi.busy;
+                clicked => { PreferencesUi.set-hide-commands(!self.checked); }
+            }
+            PreferenceFilterField {
+                label: PreferencesStrings.blocked-words;
+                saved: PreferencesUi.blocked-words;
+                save(value) => { PreferencesUi.set-blocked-words(value); }
+            }
+            PreferenceFilterField {
+                label: PreferencesStrings.muted-users;
+                saved: PreferencesUi.muted-users;
+                save(value) => { PreferencesUi.set-muted-users(value); }
+            }
+        }
+    }
+}
+
+component PreferenceLogLine inherits HorizontalLayout {
+    in property <string> age;
+    in property <string> level;
+    in property <string> code;
+
+    spacing: Tokens.space-2;
+    Note { text: root.age; width: Tokens.space-8; vertical-alignment: center; }
+    Note { text: root.level; width: Tokens.space-8; vertical-alignment: center; }
+    Note { text: root.code; horizontal-stretch: 1; vertical-alignment: center; }
+}
+
+component PreferencesDiagnosticsPage inherits Flickable {
+    content-height: max(self.height, form.preferred-height);
+    content-width: self.width;
+    mouse-drag-pan-enabled: false;
+
+    form := SettingsContent {
+        available: parent.width;
+        Heading { text: PreferencesStrings.diagnostics; font-weight: Tokens.font-weight-display; }
+        HorizontalLayout {
+            alignment: start;
+            SettingsButton {
+                text: PreferencesStrings.refresh;
+                enabled: !PreferencesUi.diagnostics-busy;
+                clicked => { PreferencesUi.refresh-diagnostics(); }
+            }
+        }
+        if PreferencesUi.diagnostics-busy: Note { text: SettingsStrings.loading; }
+        if PreferencesUi.diagnostics-error != "": Note { text: PreferencesUi.diagnostics-error; }
+        for row in PreferencesUi.diagnostic-rows: HorizontalLayout {
+            spacing: Tokens.space-3;
+            SummaryHeading { text: row.label; horizontal-stretch: 1; }
+            StatusMark { label: row.status; connected: row.active; small: false; }
+        }
+        SummaryRule {}
+        Heading { text: PreferencesStrings.log; font-size: Tokens.font-size-body-l; }
+        if PreferencesUi.log-error != "": Note { text: PreferencesUi.log-error; }
+        if !PreferencesUi.diagnostics-busy && PreferencesUi.log-error == "" && PreferencesUi.log-rows.length == 0: Note {
+            text: PreferencesStrings.log-empty;
+        }
+        if PreferencesUi.log-rows.length > 0: PreferenceLogLine {
+            age: PreferencesStrings.age;
+            level: PreferencesStrings.level;
+            code: PreferencesStrings.code;
+        }
+        for row in PreferencesUi.log-rows: PreferenceLogLine {
+            age: row.age;
+            level: row.level;
+            code: row.code;
+        }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in-out property <bool> show-sources;
+    in-out property <bool> show-obs;
+    in-out property <bool> show-ports;
     in property <string> page-title;
     in property <string> page-help;
     in property <[PlatformAppView]> apps;
@@ -1157,7 +1521,8 @@ export component SettingsPage inherits Rectangle {
                     enabled: !root.editing;
                     height: Tokens.control-height + Tokens.space-1;
                 }
-                if root.matches-sources || root.matches-apps: HorizontalLayout {
+                if root.matches-sources || root.matches-obs || root.matches-ports || root.matches-general
+                    || root.matches-filters || root.matches-diagnostics: HorizontalLayout {
                     padding-top: Tokens.space-3;
                     padding-left: Tokens.space-2;
                     Note { text: SourceStrings.application; font-size: Tokens.font-size-caption; }
@@ -1165,7 +1530,7 @@ export component SettingsPage inherits Rectangle {
                 if root.matches-sources: SettingsTopic {
                     text: SourceStrings.platforms;
                     icon: IconName.plug;
-                    pressed-state: root.show-sources;
+                    pressed-state: root.show-existing-page && root.show-sources && !root.show-obs && !root.show-ports;
                     enabled: !root.editing;
                     clicked => {
                         root.show-ports = false;
@@ -1220,7 +1585,7 @@ export component SettingsPage inherits Rectangle {
                 if root.matches-apps: SettingsTopic {
                     text: SettingsStrings.platform-apps;
                     icon: IconName.globe;
-                    pressed-state: !root.show-sources;
+                    pressed-state: root.show-existing-page && !root.show-sources && !root.show-obs && !root.show-ports;
                     enabled: !root.editing;
                     clicked => {
                         root.show-ports = false;
@@ -1251,7 +1616,7 @@ export component SettingsPage inherits Rectangle {
             open-apps => { root.show-sources = false; search.text = ""; }
             clear-search => { search.text = ""; }
         }
-        if !root.show-sources: Flickable {
+        if root.show-existing-page && !root.show-sources && !root.show-obs && !root.show-ports: Flickable {
             interactive: !root.editing;
             mouse-drag-pan-enabled: false;
             horizontal-stretch: 1;
