@@ -753,6 +753,7 @@ async fn run(
                 let _ = reply.send(Ok(registry.catalog()));
             }
             CoreCommand::SourceAdd {
+                label,
                 adapter_id,
                 mode,
                 input,
@@ -762,13 +763,14 @@ async fn run(
             } => {
                 let _ = match &hub {
                     Some(hub) => reply.send(
-                        hub.add_source(&adapter_id, mode, input, enabled, send)
+                        hub.add_source(&adapter_id, mode, input, enabled, send, label)
                             .await,
                     ),
                     None => reply.send(Err(no_hub())),
                 };
             }
             CoreCommand::SourceEdit {
+                label,
                 id,
                 mode,
                 input,
@@ -777,7 +779,9 @@ async fn run(
                 reply,
             } => {
                 let _ = match &hub {
-                    Some(hub) => reply.send(hub.edit_source(id, mode, input, enabled, send).await),
+                    Some(hub) => {
+                        reply.send(hub.edit_source(id, mode, input, enabled, send, label).await)
+                    }
                     None => reply.send(Err(no_hub())),
                 };
             }

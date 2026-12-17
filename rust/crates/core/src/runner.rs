@@ -49,6 +49,8 @@ const SEEN_LIMIT: usize = 256;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSource {
     pub id: SourceId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
     pub adapter_id: String,
     pub mode: SourceMode,
     pub input: SourceInput,
@@ -431,6 +433,7 @@ impl SourceRunner {
         };
         SourceInfo {
             id: saved.id,
+            label: saved.label.clone(),
             adapter_id: saved.adapter_id.clone(),
             mode: saved.mode,
             engine,
@@ -580,6 +583,7 @@ impl SourceRunner {
         let id = SourceId(self.next_id);
         let mut info = SourceInfo {
             id,
+            label: String::new(),
             adapter_id: adapter_id.into(),
             mode,
             engine: None,
@@ -703,12 +707,14 @@ impl SourceRunner {
         input: &str,
         enabled: bool,
         send: bool,
+        label: String,
     ) -> Result<SourceId, CoreError> {
         let adapter = self.adapter_for(adapter_id, mode)?;
         self.refuse_second(adapter.as_ref(), mode)?;
         let input = adapter.parse_input(input)?;
         let saved = SavedSource {
             id: SourceId(self.next_id),
+            label,
             adapter_id: adapter_id.to_string(),
             mode,
             input,
@@ -764,6 +770,7 @@ impl SourceRunner {
         input: &str,
         enabled: bool,
         send: bool,
+        label: Option<String>,
     ) -> Result<(), CoreError> {
         let saved = self
             .store
@@ -779,6 +786,7 @@ impl SourceRunner {
         let new_input = saved.input != input;
         let new_connection = saved.mode != mode || new_input;
         let saved = SavedSource {
+            label: label.unwrap_or(saved.label),
             mode,
             input,
             enabled,
@@ -797,6 +805,7 @@ impl SourceRunner {
             } else {
                 entry.info.enabled = enabled;
                 entry.info.send = send;
+                entry.info.label.clone_from(&saved.label);
                 Self::update_can_send(&self.registry, &mut entry.info);
             }
             if new_input {
@@ -1410,7 +1419,14 @@ mod tests {
         let mut bench = bench("runner-bind");
         let id = bench
             .runner
-            .add("test", SourceMode::Api, "test_channel", true, true)
+            .add(
+                "test",
+                SourceMode::Api,
+                "test_channel",
+                true,
+                true,
+                "Evening".into(),
+            )
             .unwrap();
         bench.runner.restart(id).unwrap();
         while bench.events.try_recv().is_ok() {}
@@ -1431,12 +1447,14 @@ mod tests {
             .find(|info| info.id == id)
             .unwrap();
         assert_eq!(info.input, SourceInput::Username("own_channel".into()));
+        assert_eq!(info.label, "Evening");
         assert!(bench.runner.sources[&id].source.is_some());
         let changes = std::iter::from_fn(|| bench.events.try_recv().ok())
             .filter(|event| matches!(event, CoreEvent::SourcesChanged))
             .count();
         assert_eq!(changes, 1);
         let stored = SourceStore::open(&bench.dir);
+        assert_eq!(stored.get(id).unwrap().label, "Evening");
         assert_eq!(
             stored.get(id).unwrap().input,
             SourceInput::Username("own_channel".into())
@@ -1451,25 +1469,39 @@ mod tests {
         let mut bench = bench_with("runner-one-signin", TestAdapter::with_signin_channel());
         let first = bench
             .runner
-            .add("test", SourceMode::Api, "test_channel", true, true)
+            .add(
+                "test",
+                SourceMode::Api,
+                "test_channel",
+                true,
+                true,
+                String::new(),
+            )
             .unwrap();
         let second = bench
             .runner
-            .add("test", SourceMode::Api, "other", true, true)
+            .add("test", SourceMode::Api, "other", true, true, String::new())
             .unwrap_err();
         assert_eq!(second.code, CoreErrorCode::SourceExists);
         let website = bench
             .runner
-            .add("test", SourceMode::Website, "other", true, true)
+            .add(
+                "test",
+                SourceMode::Website,
+                "other",
+                true,
+                true,
+                String::new(),
+            )
             .unwrap();
         let edited = bench
             .runner
-            .edit(website, SourceMode::Api, "other", true, true)
+            .edit(website, SourceMode::Api, "other", true, true, None)
             .unwrap_err();
         assert_eq!(edited.code, CoreErrorCode::SourceExists);
         bench
             .runner
-            .edit(first, SourceMode::Api, "own", true, true)
+            .edit(first, SourceMode::Api, "own", true, true, None)
             .unwrap();
         assert_eq!(bench.runner.list().len(), 2);
     }
@@ -1689,6 +1721,7 @@ mod tests {
         store
             .put(SavedSource {
                 id: SourceId(5),
+                label: String::new(),
                 adapter_id: "missing".into(),
                 mode: SourceMode::Api,
                 input: SourceInput::Username("a".into()),

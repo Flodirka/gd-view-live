@@ -598,7 +598,14 @@ mod tests {
         })
         .await;
         let source = hub
-            .add_source("test", SourceMode::Api, "test_channel".into(), true, true)
+            .add_source(
+                "test",
+                SourceMode::Api,
+                "test_channel".into(),
+                true,
+                true,
+                String::new(),
+            )
             .await
             .unwrap();
         let mut service = Service::open(&profile, events.clone());

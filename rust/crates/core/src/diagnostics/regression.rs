@@ -7,6 +7,7 @@ const SOURCE_ID: u64 = 912_345_679;
 fn source_state(id: u64, mode: SourceMode, state: SourceState) -> CoreEvent {
     CoreEvent::SourceState {
         info: SourceInfo {
+            label: "fixture_private_label".into(),
             id: SourceId(id),
             adapter_id: "fixture_private_adapter".into(),
             mode,

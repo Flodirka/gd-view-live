@@ -509,6 +509,7 @@ async fn a_legacy_profile_keeps_both_rows_and_starts_one_twitch_source() {
     let second = SourceId(72);
     let saved =
         [(second, "old_other_channel"), (first, "test_channel")].map(|(id, login)| SavedSource {
+            label: String::new(),
             id,
             adapter_id: "twitch".into(),
             mode: SourceMode::Api,

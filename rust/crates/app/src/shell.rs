@@ -383,6 +383,7 @@ mod tests {
 
     fn source(id: u64, state: SourceState) -> gdv_core::SourceInfo {
         gdv_core::SourceInfo {
+            label: String::new(),
             id: SourceId(id),
             adapter_id: "test".into(),
             mode: SourceMode::Website,

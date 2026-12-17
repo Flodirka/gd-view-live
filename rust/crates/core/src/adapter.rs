@@ -372,6 +372,9 @@ pub enum SourceState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceInfo {
     pub id: SourceId,
+    /// Local row name. Never include it in wire events.
+    #[serde(skip)]
+    pub label: String,
     pub adapter_id: String,
     pub mode: SourceMode,
     /// The engine the source runs or last ran on; `None` when the source has
