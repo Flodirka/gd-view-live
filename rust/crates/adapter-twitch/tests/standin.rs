@@ -1286,6 +1286,53 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
     );
     assert_eq!(snapshot.sources[0].fields.live, Some(false));
 
+    let error = core
+        .handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: Some("  ".into()),
+                category: Some("Just Chatting Extra".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::StreamEditRefused);
+    assert_eq!(
+        standin
+            .requests()
+            .iter()
+            .filter(|request| request.method == "PATCH")
+            .count(),
+        1,
+        "an empty title must refuse the whole edit"
+    );
+
+    core.handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                title: Some("Title after clearing category".into()),
+                category: Some("  ".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let patch = standin
+        .requests()
+        .into_iter()
+        .rfind(|request| request.method == "PATCH")
+        .expect("a channel edit");
+    assert_eq!(
+        patch.body,
+        json!({ "title": "Title after clearing category", "game_id": "0" })
+    );
+    let snapshot = Core::snapshot_where(&mut subscription, |snapshot| {
+        snapshot.sources[0].fields.title.as_deref() == Some("Title after clearing category")
+    })
+    .await;
+    assert_eq!(snapshot.sources[0].fields.category, None);
+
     // A category Twitch does not know is refused with its name.
     standin.edit_answers(|answers| answers.categories = json!([]));
     let error = core

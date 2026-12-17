@@ -190,7 +190,7 @@ impl StreamState {
 
     /// Edit title and category as the channel owner, then read the state
     /// Twitch confirms (`updateChannelInformation`, `twitch.js` 5530-5600):
-    /// blank fields are not sent, a category name becomes its id.
+    /// Twitch refuses an empty title; an empty category unsets the game.
     pub async fn edit(&self, kit: &Kit, edit: StreamEdit) -> Result<StreamFields, CoreError> {
         let refused = || CoreError::new(CoreErrorCode::StreamEditRefused);
         let access = self
@@ -203,26 +203,23 @@ impl StreamState {
             return Err(CoreError::new(CoreErrorCode::NotRunning));
         }
         let mut body = Map::new();
-        if let Some(title) = edit
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-        {
+        if let Some(title) = edit.title.as_deref().map(str::trim) {
+            if title.is_empty() {
+                return Err(refused());
+            }
             body.insert("title".into(), json!(title));
         }
-        if let Some(category) = edit
-            .category
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-        {
-            let id = access.helix.category_id(category).await?.ok_or_else(|| {
-                CoreError::with_data(
-                    CoreErrorCode::StreamEditRefused,
-                    json!({ "category_not_found": category }),
-                )
-            })?;
+        if let Some(category) = edit.category.as_deref().map(str::trim) {
+            let id = if category.is_empty() {
+                "0".into()
+            } else {
+                access.helix.category_id(category).await?.ok_or_else(|| {
+                    CoreError::with_data(
+                        CoreErrorCode::StreamEditRefused,
+                        json!({ "category_not_found": category }),
+                    )
+                })?
+            };
             body.insert("game_id".into(), json!(id));
         }
         if body.is_empty() {
@@ -266,7 +263,9 @@ fn fields(
     StreamFields {
         live: Some(live.is_some() || held.is_some()),
         title: text(channel, "title").or_else(|| text(stream, "title")),
-        category: text(channel, "game_name").or_else(|| text(stream, "game_name")),
+        category: text(channel, "game_name")
+            .or_else(|| text(stream, "game_name"))
+            .filter(|name| !name.is_empty()),
         viewers: live
             .and_then(|stream| stream["viewer_count"].as_u64())
             .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
