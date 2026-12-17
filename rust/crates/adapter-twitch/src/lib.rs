@@ -66,7 +66,7 @@ const LOOPBACK: Loopback = Loopback {
 
 const AUTHORIZE_ADDRESS: &str = "https://id.twitch.tv/oauth2/authorize";
 
-/// Main account access for chat, EventSub and editing the broadcast.
+/// Main account access: the full 0.2.7 list, so later moderation, chatter and ads functions need no new sign-in.
 pub const MAIN_SCOPES: &[&str] = &[
     "chat:read",
     "chat:edit",
@@ -74,11 +74,15 @@ pub const MAIN_SCOPES: &[&str] = &[
     "channel:bot",
     "bits:read",
     "moderator:read:followers",
+    "moderator:read:chatters",
     "channel:read:subscriptions",
     "channel:read:hype_train",
     "channel:moderate",
+    "moderator:manage:banned_users",
+    "moderator:manage:chat_messages",
     "channel:manage:broadcast",
     "channel:read:ads",
+    "channel:manage:ads",
     "channel:read:redemptions",
 ];
 

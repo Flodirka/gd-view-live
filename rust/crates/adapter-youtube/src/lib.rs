@@ -62,9 +62,10 @@ const LOOPBACK: Loopback = Loopback {
 /// The scope that allows sending and editing the broadcast.
 pub const WRITE_SCOPE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 
-/// Reading the channel, live chat, and editing the broadcast.
+/// The full access of 0.2.7, so later functions such as the members list need no new sign-in.
 pub const SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/youtube.readonly",
+    "https://www.googleapis.com/auth/youtube.channel-memberships.creator",
     WRITE_SCOPE,
 ];
 
