@@ -1741,6 +1741,7 @@ dependencies = [
  "i-slint-backend-testing",
  "log",
  "rand",
+ "regex",
  "serde_json",
  "slint",
  "slint-build",

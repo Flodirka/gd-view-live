@@ -4,8 +4,9 @@
 //! no adapter. The fixture runner starts it as it starts `gdv-core` (same
 //! environment, same test-control port). Its extension methods, reached by
 //! the fixture step `platform`, start a source on a stand-in, feed the
-//! stand-in raw frames (Twitch IRC and EventSub, YouTube chat answers) and
-//! report the sends.
+//! stand-in raw frames (Twitch IRC and EventSub, YouTube chat answers),
+//! drop the stand-in chat connection and report the sends. The end-to-end
+//! bench in `tests/` (T195) starts it the same way.
 
 use gdv_adapter_twitch::standin::{Answers, Standin};
 use gdv_adapter_twitch::Twitch;
@@ -69,21 +70,28 @@ fn answers(value: &Value) -> Answers {
 
 /// Start a saved source again and wait until it is connected.
 async fn restart(handle: &CoreHandle, id: SourceId) -> Result<(), CoreError> {
-    let mut events = handle.subscribe();
+    let events = handle.subscribe();
     handle.source_restart(id).await?;
+    connected(events, id, false).await
+}
+
+/// Wait until the source reports `connected`; with `after_loss`, only a
+/// `connected` that follows another state counts.
+async fn connected(
+    mut events: tokio::sync::broadcast::Receiver<CoreEvent>,
+    id: SourceId,
+    after_loss: bool,
+) -> Result<(), CoreError> {
     tokio::time::timeout(WAIT, async {
+        let mut lost = !after_loss;
         loop {
             match events.recv().await {
-                Ok(CoreEvent::SourceState { info })
-                    if info.id == id && info.state == SourceState::Connected =>
-                {
-                    return Ok(())
-                }
-                Ok(CoreEvent::SourceState { info }) if info.id == id => {
-                    if let SourceState::Error { code } = info.state {
-                        return Err(CoreError::new(code));
-                    }
-                }
+                Ok(CoreEvent::SourceState { info }) if info.id == id => match info.state {
+                    SourceState::Connected if lost => return Ok(()),
+                    SourceState::Connected => {}
+                    SourceState::Error { code } => return Err(CoreError::new(code)),
+                    _ => lost = true,
+                },
                 Err(RecvError::Closed) => return Err(CoreError::new(CoreErrorCode::NotRunning)),
                 _ => {}
             }
@@ -174,6 +182,16 @@ impl Host {
         Ok(json!({ "state": true }))
     }
 
+    /// Close the chat connection of the saved source and wait until the
+    /// source reconnects.
+    async fn drop_chat(&self, handle: CoreHandle) -> Result<Value, CoreError> {
+        let id = (*self.source.lock().unwrap()).ok_or_else(|| bad_params("no source"))?;
+        let events = handle.subscribe();
+        self.standin.say("CLOSE");
+        connected(events, id, true).await?;
+        Ok(json!({ "state": true }))
+    }
+
     /// The bodies of the Helix chat sends so far, oldest first.
     fn sends(&self) -> Value {
         self.standin
@@ -193,7 +211,13 @@ impl Host {
     /// chat answer, the backlog, is one item older than every fixture item.
     async fn youtube_source(&self, params: Value, handle: CoreHandle) -> Result<Value, CoreError> {
         let input = params["input"].as_str().unwrap_or_default().to_string();
-        let saved: Vec<SourceId> = self.youtube_sources.lock().unwrap().values().copied().collect();
+        let saved: Vec<SourceId> = self
+            .youtube_sources
+            .lock()
+            .unwrap()
+            .values()
+            .copied()
+            .collect();
         for saved in saved {
             handle.source_stop(saved).await?;
         }
@@ -201,11 +225,17 @@ impl Host {
         standin.reset();
         standin.owner_live();
         standin.answer("GET /liveChat/messages/stream", Answer::Live);
-        standin.answer("POST /liveChat/messages", Answer::Json(200, json!({ "id": "sent" })));
+        standin.answer(
+            "POST /liveChat/messages",
+            Answer::Json(200, json!({ "id": "sent" })),
+        );
         let stickers = params["stickers"].as_object();
-        let list = stickers.into_iter().flatten().fold(String::new(), |list, (id, address)| {
-            format!("{list}{id},{}\n", address.as_str().unwrap_or_default())
-        });
+        let list = stickers
+            .into_iter()
+            .flatten()
+            .fold(String::new(), |list, (id, address)| {
+                format!("{list}{id},{}\n", address.as_str().unwrap_or_default())
+            });
         standin.answer("GET /stickers.csv", Answer::Text(list));
         let scopes = params["scopes"].as_array().into_iter().flatten();
         self.kit.credentials.set_api_token(
@@ -213,7 +243,10 @@ impl Host {
             AccountRole::Main,
             &ApiToken {
                 access_token: "fixture-google-token".into(),
-                scopes: scopes.filter_map(Value::as_str).map(str::to_string).collect(),
+                scopes: scopes
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
                 ..ApiToken::default()
             },
         )?;
@@ -278,9 +311,18 @@ impl ControlExtension for Extension {
             "twitch_source" => Box::pin(async move { host.source(params, handle).await }),
             "twitch_frames" => Box::pin(async move { host.frames(&params) }),
             "twitch_sends" => Box::pin(async move { Ok(host.sends()) }),
+            "twitch_drop" => Box::pin(async move { host.drop_chat(handle).await }),
             "youtube_source" => Box::pin(async move { host.youtube_source(params, handle).await }),
             "youtube_items" => Box::pin(async move { host.youtube_items(&params) }),
             "youtube_sends" => Box::pin(async move { Ok(host.youtube_sends()) }),
+            // The OBS link and the session, as the app window drives them.
+            "obs_configure" => Box::pin(async move {
+                let config = serde_json::from_value(params).map_err(|_| bad_params("obs"))?;
+                handle.obs_configure(Some(config), None).await?;
+                Ok(json!({ "state": true }))
+            }),
+            "session_state" => Box::pin(async move { Ok(json!(handle.session_state().await?)) }),
+            "session_stop" => Box::pin(async move { Ok(json!(handle.session_stop().await?)) }),
             _ => return None,
         })
     }

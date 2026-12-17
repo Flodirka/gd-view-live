@@ -100,7 +100,6 @@ npx electron-builder --win --publish never
 Результат появится в `desktop\dist`. Проверки, которым не нужен рабочий стол:
 
 ```powershell
-npm run test:i18n
 npm run test:local-media
 ```
 

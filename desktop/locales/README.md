@@ -16,7 +16,7 @@ Each file starts with `"_meta": {"name": "<language name in that language>", "di
 2. Set `_meta.name` to the language's own name, for example `"Русский"`.
 3. Translate the values. Do not change the keys.
 4. Add the code to `languages.json`.
-5. Run `npm run test:i18n`. It fails on unknown keys and on placeholders or plural branches that differ from English.
+5. Run `cargo test -p gdv-app --test i18n_keys` in `rust/`. It fails on unknown keys and on placeholders or plural branches that differ from English.
 
 A key that is missing from a locale falls back to English, so a partial translation still works.
 
@@ -32,7 +32,7 @@ Some English texts are also saved values or comparison ids: settings topics, wid
 
 ## Checks
 
-- `npm run test:i18n`: every used key exists, every key is used, ICU syntax is valid, other locales match English.
+- `cargo test -p gdv-app --test i18n_keys` in `rust/`: every used key exists, every key is used, ICU syntax is valid, other locales match English.
 - `npm run test:i18n:e2e`: starts the app with the pseudo-locale and visits every page. Every visible string must be marked; anything unmarked is hard-coded.
 
 The pseudo-locale (`qps`) is generated from English at runtime. The picker offers it only when the app runs from source, or when `localStorage['gdv-i18n-dev']` is `'1'`.

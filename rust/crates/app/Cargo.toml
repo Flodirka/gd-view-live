@@ -38,6 +38,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 # The test adapter, for the test that sends a message to the test screen.
 gdv-core = { path = "../core", features = ["testkit"] }
 i-slint-backend-testing = "=1.19.1"
+# The locale key check (tests/i18n_keys.rs).
+regex = "1.13.2"
 
 [build-dependencies]
 serde_json = "1"

@@ -626,7 +626,7 @@ mod tests {
     const AUDIO: &[u8] = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00data\x04\x00\x00\x00\x80\x81\x82\x83";
 
     /// The settings frame carries none of the top-level keys that the legacy `in:4`
-    /// pages read. The page behavior itself is tested in overlay-legacy-frames.test.js.
+    /// pages read. The page behavior itself is tested in `fixture-host/tests/overlay_legacy_frames.rs`.
     #[test]
     fn settings_frame_is_dropped_by_legacy_pages() {
         // Top-level keys that the legacy pages in app/ (events, dock, hype, battle, emotes,

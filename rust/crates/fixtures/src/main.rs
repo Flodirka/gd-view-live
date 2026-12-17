@@ -11,12 +11,7 @@
 //! WebSocket (B1) and the test-control port (CDP Runtime.evaluate against the
 //! same functions the capture listener and the command handler call).
 
-mod cdp;
-mod fixture;
-mod relay;
-mod rust_target;
-mod schema;
-mod target;
+use gdv_fixtures::{fixture, rust_target, schema, target};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -324,7 +319,7 @@ fn run_electron_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recordin
 }
 
 fn run_rust_suite(args: &Args, mut fixtures: Vec<fixture::Fixture>, recording: bool) -> i32 {
-    use crate::target::FixtureTarget;
+    use target::FixtureTarget;
     let started = Instant::now();
     let core = match rust_target::locate_core(args.core.as_deref()) {
         Ok(path) => path,

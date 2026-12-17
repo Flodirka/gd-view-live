@@ -23,11 +23,13 @@ pub struct RustTarget {
     child: Child,
     pub profile_dir: PathBuf,
     pub relay_port: u16,
+    pub overlay_port: u16,
     control_port: u16,
     pub room: String,
 }
 
-fn free_port() -> u16 {
+/// A loopback port that is free now; the caller hands it to the process it starts.
+pub fn free_port() -> u16 {
     TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
@@ -189,8 +191,10 @@ impl RustTarget {
             }
         }
         let overlay_port = free_port();
+        // The control port keeps profiles apart when several cores start at
+        // once (the end-to-end bench runs its scenarios in parallel).
         let run_id = format!(
-            "gdv-fixtures-rust-{}",
+            "gdv-fixtures-rust-{}-{control_port}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
@@ -218,6 +222,7 @@ impl RustTarget {
             child,
             profile_dir,
             relay_port,
+            overlay_port,
             control_port,
             room: String::new(),
         };
