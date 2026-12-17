@@ -12,6 +12,11 @@ path = "src/lib.rs"
 name = "gdv-core"
 path = "src/bin/gdv-core.rs"
 
+# Reads the test-build recorder output and the relay regression output.
+[[bin]]
+name = "gdv-diagnostics-report"
+path = "src/bin/gdv-diagnostics-report.rs"
+
 [features]
 default = []
 diagnostics = [

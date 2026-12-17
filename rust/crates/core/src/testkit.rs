@@ -9,6 +9,8 @@
 //! Compiled for unit tests and with `--features test-control`. No release
 //! build contains it.
 
+pub mod obs;
+
 use crate::adapter::{
     engine_not_declared, Adapter, ApiClientField, ApiSignin, Capabilities, CaptureCapabilities,
     Engine, InputKind, InsertInto, Loopback, OAuthGrant, SendCapabilities, SendFlags,

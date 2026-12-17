@@ -6,7 +6,7 @@
     "modes": [
       {
         "mode": "api",
-        "channel_from_signin": false,
+        "channel_from_signin": true,
         "engines": [
           {
             "engine": "api",

@@ -140,7 +140,16 @@ async fn setup_client_status_returns_only_presence_and_redirect() {
             "redirect_address": "http://localhost:17563/auth/twitch"
         })
     );
-    for (secret, secret_set) in [(None, false), (Some("synthetic-secret"), true)] {
+    // Google needs a secret; a later edit without one keeps the saved secret.
+    assert_eq!(
+        handle
+            .signin_client_set("youtube", "synthetic-client", None)
+            .await
+            .unwrap_err()
+            .code,
+        CoreErrorCode::ClientSecretMissing
+    );
+    for (secret, secret_set) in [(Some("synthetic-secret"), true), (None, true)] {
         handle
             .signin_client_set("youtube", "synthetic-client", secret)
             .await
