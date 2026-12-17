@@ -2,12 +2,13 @@ import { ComboBox, Slider } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Icon } from "parts.slint";
-import { Heading, Note, SettingsButton, SettingsInput } from "settings.slint";
-import { SetupStrings, SetupUi } from "sources.slint";
+import { Heading, Note, PlatformIcon, SettingsButton, SettingsInput } from "settings.slint";
+import { PlatformMark, SetupStrings, SetupUi } from "sources.slint";
 
 export struct EditorField {
     group: string, key: string, title: string, value: string, kind: string,
     choices: [string], current: int, low: float, high: float, swatch: color,
+    mark: PlatformMark, placeholder: string,
 }
 export global EditorUi {
     in property <[EditorField]> fields;
@@ -90,7 +91,14 @@ component Field inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: Tokens.space-2;
+        if item.kind == "platform": PlatformIcon { mark: root.item.mark; y: (parent.height - self.height) / 2; }
         Text { text: root.item.title; color: Tokens.text-body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if item.kind == "color" && item.value == "": Note { text: root.item.placeholder; vertical-alignment: center; }
+        if item.kind == "platform": Segment {
+            text: EditorUi.t("resetColors");
+            enabled: root.item.value != "";
+            clicked => { root.save(""); }
+        }
         if item.kind == "color": Rectangle {
             background: root.item.swatch;
             accessible-role: button;
@@ -123,10 +131,11 @@ component Field inherits VerticalLayout {
         current-index: root.item.current;
         selected(value) => { root.save(self.current-index); }
     }
-    if item.choices.length == 0 && item.kind != "boolean" && item.kind != "range" && (item.kind != "color" || root.edit-color): HorizontalLayout {
+    if item.choices.length == 0 && item.kind != "boolean" && item.kind != "range" && item.kind != "platform" && (item.kind != "color" || root.edit-color): HorizontalLayout {
         spacing: Tokens.space-1;
         input := SettingsInput {
             label: root.item.title;
+            placeholder: root.item.placeholder;
             text: root.item.value;
             horizontal-stretch: 1;
             min-width: 0;

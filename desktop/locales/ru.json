@@ -1982,6 +1982,8 @@
  "editor.size": "Размер текста (пкс)",
  "editor.customCss": "Свой CSS",
  "editor.platforms": "Цвета платформ",
+ "editor.allPlatforms": "Все платформы",
+ "editor.resetColors": "Сбросить",
  "editor.font": "Шрифт",
  "editor.foreground": "Цвет текста",
  "editor.accentColor": "Акцент",

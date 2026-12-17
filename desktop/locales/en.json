@@ -1984,6 +1984,8 @@
  "editor.size": "Text size (px)",
  "editor.customCss": "Custom CSS",
  "editor.platforms": "Platform colors",
+ "editor.allPlatforms": "All platforms",
+ "editor.resetColors": "Reset",
  "editor.font": "Font",
  "editor.foreground": "Text color",
  "editor.accentColor": "Accent color",

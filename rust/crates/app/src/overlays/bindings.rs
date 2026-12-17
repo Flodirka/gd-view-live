@@ -113,19 +113,68 @@ impl Panel {
         let (group, keys) = fields(&section);
         let mut rows = Vec::new();
         if section == "platforms" {
-            for id in self.adapters.borrow().iter() {
-                for (key, label) in [("nameColor", "authorColor"), ("textColor", "foreground")] {
-                    let value = editor.value("root", "platforms")[id][key]
-                        .as_str()
-                        .unwrap_or_default();
+            // The same fallback order as `lookOf` in gdv-render.js: own color, then `*`, then
+            // the built-in name color or the style text color.
+            let colors = editor.value("root", "platforms");
+            let color = |id: &str, key: &str| colors[id][key].as_str().unwrap_or_default();
+            let foreground = editor
+                .value("style", "foreground")
+                .as_str()
+                .unwrap_or_default();
+            let adapters = self.adapters.borrow();
+            for id in std::iter::once("*").chain(adapters.iter().map(String::as_str)) {
+                let (name, mark) = if id == "*" {
+                    (self.t("allPlatforms"), Default::default())
+                } else {
+                    crate::sources::platform(id)
+                };
+                let built_in = if mark.path.is_empty() {
+                    self.t("option.platform").to_string()
+                } else {
+                    let c = mark.dark;
+                    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+                };
+                let inherited = |key: &str, last: &str| match color("*", key) {
+                    any if id != "*" && !any.is_empty() => any.to_owned(),
+                    _ => last.to_owned(),
+                };
+                let set = ["nameColor", "textColor"]
+                    .iter()
+                    .any(|k| !color(id, k).is_empty());
+                rows.push(EditorField {
+                    group: "platforms".into(),
+                    key: id.into(),
+                    title: name.clone(),
+                    kind: "platform".into(),
+                    value: if set { "set" } else { "" }.into(),
+                    mark,
+                    ..Default::default()
+                });
+                for (key, label, placeholder) in [
+                    (
+                        "nameColor",
+                        "authorColor",
+                        inherited("nameColor", &built_in),
+                    ),
+                    (
+                        "textColor",
+                        "foreground",
+                        inherited("textColor", foreground),
+                    ),
+                ] {
+                    let value = color(id, key);
                     rows.push(EditorField {
                         group: "platforms".into(),
                         key: format!("{id}.{key}").into(),
-                        title: format!("{} · {}", crate::sources::platform(id).0, self.t(label))
-                            .into(),
+                        title: format!("{name} · {}", self.t(label)).into(),
                         kind: "color".into(),
                         value: value.into(),
-                        swatch: swatch(value),
+                        swatch: swatch(if value.is_empty() {
+                            &placeholder
+                        } else {
+                            value
+                        }),
+                        placeholder: placeholder.into(),
                         ..Default::default()
                     });
                 }
@@ -232,6 +281,7 @@ impl Panel {
                 swatch: swatch(&text),
                 low: field[2].as_f64().unwrap_or_default() as f32,
                 high: high as f32,
+                ..Default::default()
             });
             if per_platform {
                 let adapters = self.adapters.borrow();
@@ -291,9 +341,16 @@ impl Panel {
             };
         }
         if group == "platforms" {
-            let (id, part) = key.split_once('.').ok_or_else(invalid)?;
+            let (id, part) = key.split_once('.').unwrap_or((key, ""));
+            if id != "*" && !self.adapters.borrow().iter().any(|a| a == id) {
+                return Err(invalid());
+            }
             let mut colors = editor.value("root", "platforms").clone();
-            colors[id][part] = json!(text);
+            if part.is_empty() {
+                colors.as_object_mut().ok_or_else(invalid)?.remove(id);
+            } else {
+                colors[id][part] = json!(text);
+            }
             return editor.set("root", "platforms", colors);
         }
         if group == "imagePlatform" {
@@ -649,7 +706,14 @@ impl Panel {
 
 fn swatch(value: &str) -> Color {
     let hex = value.strip_prefix('#').unwrap_or_default();
-    Color::from_argb_encoded(0xff000000 | u32::from_str_radix(hex, 16).unwrap_or_default())
+    let hex = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 => hex.to_owned(),
+        _ => String::new(),
+    };
+    u32::from_str_radix(&hex, 16).map_or(Color::default(), |rgb| {
+        Color::from_argb_encoded(0xff000000 | rgb)
+    })
 }
 
 fn option_key(name: &str) -> String {
@@ -778,6 +842,80 @@ mod tests {
             let saved = Editor::open(&core, widget).await.unwrap();
             assert_eq!(saved.value("images", key), &images);
         }
+        core.shutdown().await.unwrap();
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[tokio::test]
+    async fn platform_colors_accept_registered_adapters_and_reset_one_row() {
+        let profile = temp_profile("app-overlay-platform-colors");
+        let core = start_with_adapters(
+            CoreConfig {
+                profile: Some(profile.clone()),
+                relay_port: Some(0),
+                overlay_port: Some(0),
+                overlay_root: Some(profile.clone()),
+                ..CoreConfig::default()
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        let widget = "chat-test";
+        core.settings_set(
+            &format!("{WIDGETS}.{widget}"),
+            json!({"name":"Fixture", "layout":"chat"}),
+        )
+        .await
+        .unwrap();
+        let panel = Panel {
+            window: Weak::default(),
+            core: core.clone(),
+            locale: Arc::new(Locale::new("en")),
+            profile: profile.clone(),
+            request: Cell::default(),
+            bounds: Cell::default(),
+            url: RefCell::default(),
+            #[cfg(windows)]
+            preview: RefCell::default(),
+            adapters: RefCell::new(vec!["twitch".into(), "youtube".into()]),
+            styles: RefCell::default(),
+            assets: RefCell::default(),
+            editor: RefCell::default(),
+        };
+        let mut editor = Editor::open(&core, widget).await.unwrap();
+        for (key, text) in [
+            ("kick.nameColor", "#123456"),
+            ("kick", ""),
+            ("twitch.nameColor", "red"),
+            ("twitch.size", "#123456"),
+        ] {
+            assert!(
+                panel.change(&mut editor, "platforms", key, text).is_err(),
+                "{key}"
+            );
+        }
+        for (key, text) in [
+            ("twitch.nameColor", "#123456"),
+            ("twitch.textColor", "#654321"),
+            ("youtube.textColor", "#0f0"),
+            ("*.textColor", "#abc"),
+        ] {
+            panel.change(&mut editor, "platforms", key, text).unwrap();
+        }
+        panel
+            .change(&mut editor, "platforms", "youtube", "")
+            .unwrap();
+        editor.save(&core).await.unwrap();
+        let saved = Editor::open(&core, widget).await.unwrap();
+        assert_eq!(
+            saved.value("root", "platforms"),
+            &json!({
+                "twitch": {"nameColor": "#123456", "textColor": "#654321"},
+                "*": {"textColor": "#abc"}
+            })
+        );
+        assert_eq!(swatch("#abc"), Color::from_rgb_u8(0xaa, 0xbb, 0xcc));
+        assert_eq!(swatch(""), Color::default());
         core.shutdown().await.unwrap();
         std::fs::remove_dir_all(profile).unwrap();
     }
