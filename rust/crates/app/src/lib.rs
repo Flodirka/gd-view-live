@@ -15,6 +15,8 @@ pub mod platform_apps;
 pub mod session;
 pub mod shell;
 pub mod sources;
+pub mod stream;
+pub mod stream_ui;
 pub mod theme;
 
 pub fn set_strings(window: &AppWindow, locale: &locale::Locale) {

@@ -99,6 +99,7 @@ fn main() {
     let window = AppWindow::new().expect("window");
     window.global::<Theme>().set_dark(dark);
     gdv_app::set_strings(&window, &locale);
+    gdv_app::stream_ui::bind(&window, core.clone(), Arc::clone(&locale));
 
     // A published view reaches the window on its event loop; the window shows
     // it when its place is the current one.
@@ -115,7 +116,8 @@ fn main() {
         let screen: Box<dyn gdv_app::shell::Screen> = match place {
             Place::Settings => Box::new(SettingsScreen(window.as_weak())),
             Place::Setup => Box::new(SetupScreen(window.as_weak())),
-            _ => Box::new(TestScreen::for_place(place)),
+            Place::Stream | Place::Overlays => continue,
+            Place::Automation => Box::new(TestScreen::for_place(place)),
         };
         shell.register(place, screen).expect("one screen per place");
     }

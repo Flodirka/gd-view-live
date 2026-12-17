@@ -18,6 +18,8 @@ gdv-core = { path = "../core" }
 gdv-adapter-twitch = { path = "../adapter-twitch" }
 gdv-adapter-youtube = { path = "../adapter-youtube" }
 serde_json = { workspace = true }
+url = "2.5.9"
+arboard = { version = "3.7.0", default-features = false }
 log = { workspace = true }
 # Blocks on the core for settings at start and at exit.
 tokio = { version = "1.54.1", features = ["rt", "sync"] }

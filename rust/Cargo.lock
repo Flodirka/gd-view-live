@@ -1733,6 +1733,7 @@ dependencies = [
 name = "gdv-app"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "gdv-adapter-twitch",
  "gdv-adapter-website",
  "gdv-adapter-youtube",
@@ -1743,6 +1744,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "url",
  "windows-sys 0.61.2",
 ]
 
