@@ -260,7 +260,11 @@ fn editor_keys(used: &mut BTreeMap<String, &'static str>) {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let options = between(&rust, "let choices = match key", "_ if field[0] == \"enum\"");
+    let options = between(
+        &rust,
+        "let choices = match key",
+        "_ if field[0] == \"enum\"",
+    );
     // Font family names fall back to their own names. The two generic
     // families are translated.
     let mut labels: Vec<String> = Regex::new(r#""([^"\n]*\|[^"\n]*)"(?:,|\s*\})"#)

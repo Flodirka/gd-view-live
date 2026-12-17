@@ -429,6 +429,10 @@
                 },
                 "send": {
                   "type": "boolean"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "Source row name, trimmed; empty means none."
                 }
               }
             }
@@ -472,6 +476,10 @@
                 },
                 "send": {
                   "type": "boolean"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "New source row name, trimmed; omitted keeps the saved name."
                 }
               }
             }
@@ -1480,6 +1488,10 @@
         "send": {
           "type": "boolean",
           "description": "Saved send preference; true when omitted in an older sources.json."
+        },
+        "label": {
+          "type": "string",
+          "description": "Source row name; omitted when it has none."
         },
         "can_send": {
           "type": "boolean",
