@@ -1,109 +1,20 @@
-//! A local obs-websocket 5 fixture. No OBS process or real broadcast.
+//! OBS tests against the obs-websocket stand-in (`testkit::obs`).
 use super::{start_with_adapters, CoreConfig};
+use crate::testkit::obs::{fixture, send, Server};
 use crate::testkit::TestAdapter;
 use crate::{
-    temp_profile, CoreErrorCode, CoreEvent, CoreHandle, Engine, ObsConfig, ObsState, ObsStatus,
-    SessionState, SourceMode,
+    temp_profile, CoreErrorCode, CoreEvent, CoreHandle, Engine, ObsState, ObsStatus, SessionState,
+    SourceMode,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
-use tokio_tungstenite::WebSocketStream;
 
 const WAIT: Duration = Duration::from_secs(5);
-
-fn fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../../contract/fixtures-core-handle/obs/stream.json"
-    ))
-    .unwrap()
-}
-
-struct Server(TcpListener);
-
-impl Server {
-    async fn local() -> Self {
-        Self(TcpListener::bind("127.0.0.1:0").await.unwrap())
-    }
-
-    fn config(&self) -> ObsConfig {
-        ObsConfig {
-            host: "127.0.0.1".into(),
-            port: self.0.local_addr().unwrap().port(),
-            auto_start: true,
-            auto_stop: true,
-        }
-    }
-
-    async fn identify(&self, auth: bool) -> (WebSocketStream<TcpStream>, bool) {
-        timeout(WAIT, async {
-            let (socket, _) = self.0.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            let data = fixture();
-            let mut hello = data["hello"].clone();
-            if !auth {
-                hello["d"].as_object_mut().unwrap().remove("authentication");
-            }
-            socket.send(Message::text(hello.to_string())).await.unwrap();
-            let identify = read(&mut socket).await;
-            assert_eq!(identify["op"], 1);
-            assert_eq!(identify["d"]["rpcVersion"], 1);
-            assert_eq!(identify["d"]["eventSubscriptions"], 64);
-            let accepted = if auth {
-                identify["d"]["authentication"] == data["authentication"]
-            } else {
-                identify["d"].get("authentication").is_none()
-            };
-            (socket, accepted)
-        })
-        .await
-        .expect("no OBS Identify")
-    }
-
-    async fn connect(&self, auth: bool, active: bool) -> WebSocketStream<TcpStream> {
-        self.connect_with_event(auth, active, None).await
-    }
-
-    async fn connect_with_event(
-        &self,
-        auth: bool,
-        active: bool,
-        event: Option<&str>,
-    ) -> WebSocketStream<TcpStream> {
-        let (mut socket, accepted) = self.identify(auth).await;
-        assert!(accepted);
-        send(&mut socket, "identified").await;
-        let request = timeout(WAIT, read(&mut socket)).await.unwrap();
-        assert_eq!(request["op"], 6);
-        assert_eq!(request["d"]["requestType"], "GetStreamStatus");
-        if let Some(key) = event {
-            send(&mut socket, key).await;
-        }
-        let reply = json!({"op":7,"d":{
-            "requestType":"GetStreamStatus","requestId":request["d"]["requestId"],
-            "requestStatus":{"result":true,"code":100},"responseData":{"outputActive":active}
-        }});
-        socket.send(Message::text(reply.to_string())).await.unwrap();
-        socket
-    }
-}
-
-async fn read(socket: &mut WebSocketStream<TcpStream>) -> Value {
-    let frame = socket.next().await.unwrap().unwrap();
-    serde_json::from_str(frame.to_text().unwrap()).unwrap()
-}
-
-async fn send(socket: &mut WebSocketStream<TcpStream>, key: &str) {
-    socket
-        .send(Message::text(fixture()[key].to_string()))
-        .await
-        .unwrap();
-}
 
 async fn wait_for(
     events: &mut broadcast::Receiver<CoreEvent>,
