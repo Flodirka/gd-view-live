@@ -48,6 +48,12 @@ fn main() {
         }
     };
     let mut kit = Kit::open(&profile);
+    #[cfg(windows)]
+    {
+        kit.page_host = Some(Arc::new(gdv_adapter_website::WebView2Host::new(
+            profile.join("website-pages"),
+        )));
+    }
     kit.website_signin = gdv_core::credentials::EdgeSignin::installed(&profile)
         .map(|flow| Arc::new(flow) as Arc<dyn gdv_core::credentials::WebsiteSigninFlow>);
     let core = match start_with_kit(

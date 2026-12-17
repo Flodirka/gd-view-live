@@ -293,4 +293,123 @@ async fn hidden_pages_capture_send_restart_and_isolate_sessions() {
             .code,
         CoreErrorCode::SourceMissing
     );
+
+    verify_chat_source(host, &dir.0, &site).await;
+}
+
+async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site: &FakeSite) {
+    use gdv_core::adapter::{
+        Engine, InsertInto, SendFlags, SourceId, SourceSignal, SourceSink, Submit, WebsiteChat,
+        WebsiteData, WebsiteSignin,
+    };
+    use gdv_core::credentials::WebsiteSession;
+    let mut kit = gdv_core::Kit::open(profile);
+    kit.page_host = Some(Arc::new(host));
+    let signin = WebsiteSignin {
+        signin_address: "http://127.0.0.1",
+        cookie_domain: "127.0.0.1",
+        session_cookie: "session",
+        account_check: None,
+    };
+    let data = WebsiteData {
+        chat: WebsiteChat {
+            address: Box::leak(site.address.clone().into_boxed_str()),
+            capture_script: r#"
+                window.addEventListener("load", () => {
+                    const list = document.createElement('main');
+                    document.body.append(list);
+                    observeChat("local",list,"div","b","span");
+                    document.querySelector("textarea").onkeydown = event => {
+                        if (event.key !== "Enter") return;
+                        const row = document.createElement('div');
+                        row.innerHTML = "<b>local</b><span></span>";
+                        row.lastChild.textContent = event.target.value;
+                        list.append(row);
+                    };
+                });
+            "#,
+        },
+        stream_script: Some(
+            r#"async (channel) => {
+            if (channel !== "local") throw new Error("unexpected channel");
+            window.fixtureStreamRead = (window.fixtureStreamRead || 0) + 1;
+            return window.fixtureStreamRead === 1
+                ? {live: true, title: "Test stream", viewers: 0}
+                : {live: false, viewers: 999};
+        }"#,
+        ),
+        insert: InsertInto {
+            input_selector: "textarea",
+            submit: Submit::Key("Enter"),
+        },
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = SourceSink::new(SourceId(123), Engine::Page, 1, tx);
+    assert!(
+        matches!(data.start(&kit, "test", signin, sink.clone()), Err(e) if e.code == CoreErrorCode::SessionMissing)
+    );
+    let session = WebsiteSession {
+        account: None,
+        cookies: vec![Cookie {
+            name: "session".into(),
+            domain: "127.0.0.1".into(),
+            value: "test".into(),
+            path: "/".into(),
+            expires: None,
+            http_only: true,
+            secure: false,
+        }],
+    };
+    kit.credentials
+        .set_website_session("test", &session)
+        .unwrap();
+    let source = data.start(&kit, "test", signin, sink).unwrap();
+    timeout(WAIT, async {
+        while let Some(event) = rx.recv().await {
+            if matches!(event.signal, SourceSignal::Connected) {
+                return;
+            }
+            assert!(!matches!(event.signal, SourceSignal::Failed(_)));
+        }
+        panic!("source closed before ready");
+    })
+    .await
+    .unwrap();
+    use gdv_core::stream::{StreamField, StreamFields};
+    let declared = data.capabilities(100).stream.unwrap();
+    assert_eq!(
+        declared.read,
+        [StreamField::Live, StreamField::Title, StreamField::Viewers]
+    );
+    assert!(declared.edit.is_empty());
+    assert_eq!(
+        source.refresh_stream().await.unwrap(),
+        StreamFields {
+            live: Some(true),
+            title: Some("Test stream".into()),
+            viewers: Some(0),
+            ..StreamFields::default()
+        }
+    );
+    assert_eq!(
+        source.refresh_stream().await.unwrap(),
+        StreamFields {
+            live: Some(false),
+            ..StreamFields::default()
+        }
+    );
+    assert!(source.send("bot", SendFlags { bot: true }).await.is_err());
+    source
+        .send("hello <b> & '", SendFlags { bot: false })
+        .await
+        .unwrap();
+    let event = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+    let SourceSignal::Payload(value) = event.signal else {
+        panic!("expected chat")
+    };
+    assert_eq!(value["chatmessage"], "hello &lt;b&gt; &amp; '");
+    assert_eq!(value["type"], "test");
+    assert_eq!(value["tid"], 123);
+    source.stop();
+    assert!(timeout(WAIT, rx.recv()).await.unwrap().is_none());
 }

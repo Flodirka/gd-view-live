@@ -26,6 +26,7 @@ tokio = { version = "1.54.1", features = ["rt", "sync"] }
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 
 [target.'cfg(windows)'.dependencies]
+gdv-adapter-website = { path = "../adapter-website" }
 # Windows theme and single-instance activation.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 

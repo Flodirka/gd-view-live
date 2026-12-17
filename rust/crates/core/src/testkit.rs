@@ -386,6 +386,7 @@ impl Adapter for TestAdapter {
                 address: "https://chat.test.invalid/{channel}",
                 capture_script: "capture-test.js",
             },
+            stream_script: None,
             insert: InsertInto {
                 input_selector: "#chat-input",
                 submit: Submit::Key("Enter"),

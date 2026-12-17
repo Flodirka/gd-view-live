@@ -328,6 +328,27 @@ impl Credentials {
         self.vault.remove(&client_namespace(adapter_id)).map(|_| ())
     }
 
+    // A closed page must not overwrite a later sign-in or undo a sign-out.
+    pub(crate) fn replace_snapshot(
+        &self,
+        id: &str,
+        previous: &mut WebsiteSession,
+        cookies: Vec<Cookie>,
+    ) -> Result<(), CoreError> {
+        self.vault
+            .update(&namespace(id, SourceMode::Website), |stored| {
+                let stored = stored.ok_or_else(|| CoreError::new(CoreErrorCode::SessionMissing))?;
+                let current: WebsiteSession = serde_json::from_value(stored)
+                    .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))?;
+                if current != *previous {
+                    return Err(CoreError::new(CoreErrorCode::SessionExpired));
+                }
+                previous.cookies = cookies;
+                serde_json::to_value(&previous)
+                    .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
+            })
+    }
+
     /// Write cookies the website renewed back into the stored session: a
     /// cookie with the same name, domain and path is replaced, a new one is
     /// added. Without a stored session this answers `session_missing`.

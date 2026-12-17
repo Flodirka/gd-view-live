@@ -10,6 +10,7 @@ pub mod backoff;
 pub mod connect;
 pub mod http;
 pub mod page;
+mod page_source;
 pub mod rate;
 pub mod ws;
 

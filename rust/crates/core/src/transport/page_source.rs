@@ -1,0 +1,278 @@
+//! Website chat uses the session of the signed-in account. A loaded page
+//! alone never counts as a connection.
+use super::{PageEvent, PageHost, PageId, PageSpec};
+use crate::adapter::{
+    Capabilities, CaptureCapabilities, Engine, InsertInto, SendCapabilities, SigninCapabilities,
+    Source, SourceHandle, SourceInput, SourceMode, SourceSink, Submit, WebsiteData, WebsiteSignin,
+};
+use crate::stream::{StreamCapabilities, StreamField, StreamFields};
+use crate::{CoreError, CoreErrorCode as Code, Kit};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{sleep, timeout};
+
+fn channel(value: &str) -> bool {
+    (1..=100).contains(&value.len())
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+impl WebsiteData {
+    pub fn capabilities(&self, max_length: usize) -> Capabilities {
+        Capabilities {
+            capture: CaptureCapabilities {
+                chat: true,
+                ..Default::default()
+            },
+            send: Some(SendCapabilities {
+                max_length: Some(max_length),
+                split: None,
+            }),
+            signin: SigninCapabilities {
+                website: true,
+                api: false,
+            },
+            stream: self.stream_script.map(|_| StreamCapabilities {
+                read: vec![StreamField::Live, StreamField::Title, StreamField::Viewers],
+                edit: vec![],
+            }),
+        }
+    }
+
+    pub fn start(
+        &self,
+        kit: &Kit,
+        id: &'static str,
+        signin: WebsiteSignin,
+        sink: SourceSink,
+    ) -> Result<Box<dyn Source>, CoreError> {
+        let host = kit
+            .page_host
+            .clone()
+            .ok_or_else(|| CoreError::new(Code::ConnectFailed))?;
+        let vault = kit.credentials.clone();
+        let mut session = vault
+            .website_session(id)?
+            .ok_or_else(|| CoreError::new(Code::SessionMissing))?;
+        let valid = move |cookies: &[crate::credentials::Cookie]| {
+            cookies.iter().any(|c| {
+                c.name == signin.session_cookie
+                    && !c.value.is_empty()
+                    && (c.domain.trim_start_matches('.') == signin.cookie_domain
+                        || c.domain.ends_with(&format!(".{}", signin.cookie_domain)))
+            })
+        };
+        if !valid(&session.cookies) {
+            return Err(CoreError::new(Code::SessionExpired));
+        }
+        let account = session
+            .account
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let address = self.chat.address;
+        if address.contains("{channel}") && !channel(&account) {
+            return Err(CoreError::new(Code::SessionExpired));
+        }
+        let spec = PageSpec {
+            address: address.replace("{channel}", &account),
+            document_start: vec![
+                include_str!("chat.js").into(),
+                self.chat.capture_script.into(),
+            ],
+            chrome_shim: false,
+            cookies: session.cookies.clone(),
+        };
+        let (tx, mut sends) = mpsc::unbounded_channel();
+        let (refresh, mut reads) = mpsc::unbounded_channel::<oneshot::Sender<_>>();
+        let mut source = SourceHandle::new(
+            sink.source_id(),
+            id.into(),
+            SourceMode::Website,
+            Engine::Page,
+            tx,
+        );
+        let stream_script = self.stream_script;
+        if stream_script.is_some() {
+            source.set_page_stream_refresh(refresh);
+        }
+        let stopped = source.stopped();
+        let insert = self.insert;
+        tokio::spawn(async move {
+            let (events, mut rx) = mpsc::unbounded_channel();
+            let page = match host.open(spec, events).await {
+                Ok(page) => page,
+                Err(error) => return sink.failed(error),
+            };
+            let run = async {
+                let mut ready = false;
+                let mut bound_channel = String::new();
+                let mut restarted = false;
+                let deadline = sleep(Duration::from_secs(60));
+                tokio::pin!(deadline);
+                loop {
+                    tokio::select! {
+                        _ = &mut deadline, if !ready => return Err(CoreError::new(Code::ConnectFailed)),
+                        Some((text, flags, reply)) = sends.recv() => {
+                            let outcome = if !ready || flags.bot {
+                                Err(CoreError::new(Code::SendNotDeclared))
+                            } else {
+                                timeout(Duration::from_secs(8), post(&*host, page, insert, text)).await
+                                    .unwrap_or_else(|_| Err(CoreError::new(Code::ConnectionLost)))
+                            };
+                            let _ = reply.send(outcome);
+                        }
+                        Some(reply) = reads.recv() => {
+                            if !reply.is_closed() {
+                                let outcome = match stream_script {
+                                    Some(script) if ready => {
+                                        timeout(Duration::from_secs(8), read_stream(&*host, page, script, &bound_channel)).await
+                                            .unwrap_or_else(|_| Err(CoreError::new(Code::ConnectionLost)))
+                                    }
+                                    _ => Err(CoreError::new(Code::NotRunning)),
+                                };
+                                let _ = reply.send(outcome);
+                            }
+                        }
+                        event = rx.recv() => match event {
+                            None => return Err(CoreError::new(Code::ConnectionLost)),
+                            Some(PageEvent::Crashed {..}) => {
+                                if restarted {return Err(CoreError::new(Code::ConnectionLost));}
+                                restarted = true;
+                                ready = false;
+                                sink.lost(CoreError::new(Code::ConnectionLost));
+                                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(60));
+                                host.restart(page).await?;
+                            }
+                            Some(PageEvent::CookiesChanged {cookies, ..}) => {
+                                let active = valid(&cookies);
+                                vault.replace_snapshot(id, &mut session, cookies)?;
+                                if !active {return Err(CoreError::new(Code::SessionExpired));}
+                            }
+                            Some(PageEvent::Loaded {..}) => {}
+                            Some(PageEvent::Message {data, ..}) => match data["event"].as_str() {
+                                Some("ready") if !ready => {
+                                    let name = data["channel"].as_str().unwrap_or("");
+                                    if !channel(name) || (!account.is_empty() && account != name) {
+                                        return Err(CoreError::new(Code::InputNotAChannel));
+                                    }
+                                    bound_channel = name.to_owned();
+                                    sink.bound(SourceInput::Username(bound_channel.clone()));
+                                    sink.connected();
+                                    ready = true;
+                                }
+                                Some("offline") => return Err(CoreError::new(Code::StreamNotLive)),
+                                Some("signedOut") => return Err(CoreError::new(Code::SessionExpired)),
+                                Some("lost") => return Err(CoreError::new(Code::ConnectionLost)),
+                                Some("chat") if ready => {
+                                    if let Some(message) = message(id, &data) { sink.push(message); }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = stopped => {}
+                result = run => {let result: Result<(), CoreError> = result; if let Err(error) = result {sink.failed(error);}},
+            }
+            let _ = host.close(page).await;
+        });
+        Ok(Box::new(source))
+    }
+}
+
+async fn read_stream(
+    host: &dyn PageHost,
+    page: PageId,
+    script: &str,
+    channel: &str,
+) -> Result<StreamFields, CoreError> {
+    let expression = format!("({script})({})", json!(channel));
+    let result = host
+        .devtools(
+            page,
+            "Runtime.evaluate".into(),
+            json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
+        )
+        .await?;
+    if result.get("exceptionDetails").is_some() {
+        return Err(CoreError::new(Code::ProtocolError));
+    }
+    let value = result
+        .pointer("/result/value")
+        .ok_or_else(|| CoreError::new(Code::ProtocolError))?;
+    let fields = serde_json::from_value::<StreamFields>(value.clone())
+        .map_err(|_| CoreError::new(Code::ProtocolError))?;
+    Ok(StreamFields {
+        live: fields.live,
+        title: fields.title.and_then(|title| {
+            let title = title.trim();
+            (!title.is_empty() && title.len() <= 2048).then(|| title.to_owned())
+        }),
+        viewers: fields.viewers.filter(|_| fields.live == Some(true)),
+        ..StreamFields::default()
+    })
+}
+
+// Only forward bounded text. A website cannot supply relay commands, HTML,
+// sender metadata or a different adapter's payload type.
+fn message(id: &str, data: &Value) -> Option<Value> {
+    let name = data["name"].as_str()?.trim();
+    let text = data["text"].as_str()?.trim();
+    if name.is_empty() || name.len() > 512 || text.is_empty() || text.len() > 8192 {
+        return None;
+    }
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    Some(json!({"type":id,"chatname":escape(name),"chatmessage":escape(text),"textonly":true}))
+}
+
+async fn post(
+    host: &dyn PageHost,
+    page: PageId,
+    insert: InsertInto,
+    text: String,
+) -> Result<(), CoreError> {
+    let selector = json!(insert.input_selector);
+    let focus = format!("(() => {{const el=document.querySelector({selector}); if(!el || !el.isConnected || el.disabled || el.getAttribute('aria-disabled')==='true' || !(el.isContentEditable || el.tagName==='TEXTAREA') || (el.value || el.innerText || '').trim()) return false; el.focus(); return document.activeElement===el}})()");
+    let check = |expression: String| async move {
+        let result = host
+            .devtools(
+                page,
+                "Runtime.evaluate".into(),
+                json!({"expression":expression, "returnByValue":true}),
+            )
+            .await?;
+        if result.pointer("/result/value") == Some(&Value::Bool(true)) {
+            Ok(())
+        } else {
+            Err(CoreError::new(Code::SendNotDeclared))
+        }
+    };
+    check(focus).await?;
+    host.devtools(page, "Input.insertText".into(), json!({"text":text}))
+        .await?;
+    check(format!(
+        "document.activeElement===document.querySelector({selector})"
+    ))
+    .await?;
+    match insert.submit {
+        Submit::Key("Enter") => {
+            for event in ["keyDown","keyUp"] {
+                host.devtools(page, "Input.dispatchKeyEvent".into(),
+                    json!({"type":event,"key":"Enter","code":"Enter","windowsVirtualKeyCode":13})).await?;
+            }
+        }
+        Submit::Click(button) => check(format!("(() => {{const b=document.querySelector({}); if(!b || b.disabled)return false; b.click();return true}})()",json!(button))).await?,
+        _ => return Err(CoreError::new(Code::SendNotDeclared)),
+    }
+    Ok(())
+}

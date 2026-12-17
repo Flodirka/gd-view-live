@@ -1,4 +1,4 @@
-//! The Twitch adapter, API mode (`docs/PLATFORMS.md`): chat over Twitch IRC on
+//! The Twitch adapter, Website and API modes (`docs/PLATFORMS.md`): chat over Twitch IRC on
 //! WebSocket, events over EventSub, sending and the stream state through
 //! Helix. The platform data (addresses, scopes, limits) is declared here; the
 //! core runs it through the kit. Nothing of the adapter runs until a source
@@ -22,9 +22,22 @@ use gdv_core::adapter::{
     Engine, InputKind, Loopback, OAuthGrant, SendCapabilities, SendSplit, SigninCapabilities,
     SigninData, Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
+use gdv_core::adapter::{InsertInto, Submit, WebsiteChat, WebsiteData};
 use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
 use helix::Endpoints;
+
+const WEBSITE: WebsiteData = WebsiteData {
+    chat: WebsiteChat {
+        address: "https://www.twitch.tv/popout/{channel}/chat?popout=",
+        capture_script: include_str!("website.js"),
+    },
+    stream_script: Some(include_str!("website-stream.js")),
+    insert: InsertInto {
+        input_selector: "[data-a-target='chat-input']",
+        submit: Submit::Key("Enter"),
+    },
+};
 
 pub const ADAPTER_ID: &str = "twitch";
 
@@ -173,14 +186,21 @@ impl Adapter for Twitch {
     }
 
     fn modes(&self) -> &[SourceMode] {
-        &[SourceMode::Api]
+        &[SourceMode::Website, SourceMode::Api]
     }
 
     fn channel_from_signin(&self, mode: SourceMode) -> bool {
-        mode == SourceMode::Api && cfg!(not(feature = "dev-read-other-channel"))
+        mode == SourceMode::Website || cfg!(not(feature = "dev-read-other-channel"))
     }
 
-    fn capabilities(&self, _mode: SourceMode) -> Capabilities {
+    fn website(&self) -> Option<WebsiteData> {
+        Some(WEBSITE)
+    }
+
+    fn capabilities(&self, mode: SourceMode) -> Capabilities {
+        if mode == SourceMode::Website {
+            return WEBSITE.capabilities(MAX_LENGTH);
+        }
         Capabilities {
             capture: CaptureCapabilities {
                 chat: true,
@@ -225,6 +245,9 @@ impl Adapter for Twitch {
         input: SourceInput,
         sink: SourceSink,
     ) -> Result<Box<dyn Source>, CoreError> {
+        if mode == SourceMode::Website && engine == Engine::Page {
+            return WEBSITE.start(&self.kit, ADAPTER_ID, WEBSITE_SIGNIN, sink);
+        }
         if mode != SourceMode::Api || engine != Engine::Api {
             return Err(engine_not_declared(engine));
         }

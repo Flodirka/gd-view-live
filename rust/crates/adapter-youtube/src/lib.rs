@@ -19,8 +19,21 @@ use gdv_core::adapter::{
     Engine, InputKind, Loopback, OAuthGrant, SendCapabilities, SigninCapabilities, SigninData,
     Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
+use gdv_core::adapter::{InsertInto, Submit, WebsiteChat, WebsiteData};
 use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
 use gdv_core::{CoreError, Kit};
+
+const WEBSITE: WebsiteData = WebsiteData {
+    chat: WebsiteChat {
+        address: "https://www.youtube.com/account",
+        capture_script: include_str!("website.js"),
+    },
+    stream_script: Some(include_str!("website-stream.js")),
+    insert: InsertInto {
+        input_selector: "yt-live-chat-text-input-field-renderer #input[contenteditable]",
+        submit: Submit::Key("Enter"),
+    },
+};
 
 pub const ADAPTER_ID: &str = "youtube";
 
@@ -122,10 +135,17 @@ impl Adapter for YouTube {
     }
 
     fn modes(&self) -> &[SourceMode] {
-        &[SourceMode::Api]
+        &[SourceMode::Website, SourceMode::Api]
     }
 
-    fn capabilities(&self, _mode: SourceMode) -> Capabilities {
+    fn website(&self) -> Option<WebsiteData> {
+        Some(WEBSITE)
+    }
+
+    fn capabilities(&self, mode: SourceMode) -> Capabilities {
+        if mode == SourceMode::Website {
+            return WEBSITE.capabilities(MAX_LENGTH);
+        }
         Capabilities {
             capture: CaptureCapabilities {
                 chat: true,
@@ -169,10 +189,10 @@ impl Adapter for YouTube {
         &[stickers::SETTING]
     }
 
-    /// An API source reads the channel of the Google sign-in. A development
+    /// A source reads the channel of the signed-in account. A development
     /// build reads other channels too, so it allows several sources.
     fn channel_from_signin(&self, mode: SourceMode) -> bool {
-        mode == SourceMode::Api && cfg!(not(feature = "dev-read-other-channel"))
+        mode == SourceMode::Website || cfg!(not(feature = "dev-read-other-channel"))
     }
 
     fn start(
@@ -182,6 +202,9 @@ impl Adapter for YouTube {
         input: SourceInput,
         sink: SourceSink,
     ) -> Result<Box<dyn Source>, CoreError> {
+        if mode == SourceMode::Website && engine == Engine::Page {
+            return WEBSITE.start(&self.kit, ADAPTER_ID, WEBSITE_SIGNIN, sink);
+        }
         if mode != SourceMode::Api || engine != Engine::Api {
             return Err(engine_not_declared(engine));
         }
