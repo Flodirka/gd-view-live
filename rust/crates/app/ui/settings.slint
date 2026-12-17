@@ -1,4 +1,7 @@
 import { Tokens, Theme } from "tokens.slint";
+import { ComboBox } from "std-widgets.slint";
+import { PortsUi, PortsStrings, PortView } from "ports.slint";
+import { PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
 import { IconName, Icons } from "icons.slint";
 import { Button, ButtonKind, Icon, EmptyState } from "parts.slint";
 import { PlatformMark, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourceRowView } from "sources.slint";
@@ -1088,9 +1091,25 @@ export component SettingsPage inherits Rectangle {
 
     property <bool> matches-apps: root.matches-topic(search.text, false);
     property <bool> matches-sources: root.matches-topic(search.text, true);
+    property <bool> matches-obs: ObsUi.matches-topic(search.text);
+    property <bool> matches-ports: PortsUi.matches-topic(search.text);
+    property <bool> matches-general: PreferencesUi.matches-topic(search.text, PreferencePage.general);
+    property <bool> matches-filters: PreferencesUi.matches-topic(search.text, PreferencePage.chat-filters);
+    property <bool> matches-diagnostics: PreferencesUi.matches-topic(search.text, PreferencePage.diagnostics);
+    property <bool> show-existing-page: PreferencesUi.page == PreferencePage.none;
     property <PlatformAppView> selected;
     property <bool> removing;
-    property <bool> editing: root.editor != "" || SourceUi.editor != 0;
+    property <bool> editing: root.editor != "" || SourceUi.editor != 0 || PortsUi.confirm-rotate;
+
+    function open-preferences(page: PreferencePage) {
+        PreferencesUi.page = page;
+        search.text = "";
+        if page == PreferencePage.diagnostics {
+            PreferencesUi.refresh-diagnostics();
+        } else {
+            PreferencesUi.load();
+        }
+    }
 
     function open(app: PlatformAppView, remove-app: bool) {
         root.notice = "";
@@ -1148,14 +1167,72 @@ export component SettingsPage inherits Rectangle {
                     icon: IconName.plug;
                     pressed-state: root.show-sources;
                     enabled: !root.editing;
-                    clicked => { root.show-sources = true; search.text = ""; }
+                    clicked => {
+                        root.show-ports = false;
+                        root.show-obs = false;
+                        root.show-sources = true;
+                        PreferencesUi.page = PreferencePage.none;
+                        search.text = "";
+                    }
+                }
+                if root.matches-obs: SettingsTopic {
+                    text: SourceStrings.obs;
+                    icon: IconName.monitor;
+                    pressed-state: root.show-existing-page && root.show-obs;
+                    enabled: !root.editing;
+                    clicked => { root.show-ports = false; root.show-obs = true; PreferencesUi.page = PreferencePage.none; search.text = ""; }
+                }
+                if root.matches-ports: SettingsTopic {
+                    text: PortsStrings.title;
+                    icon: IconName.plug;
+                    wrap-label: true;
+                    height: Tokens.control-height + Tokens.space-2;
+                    pressed-state: root.show-existing-page && root.show-ports;
+                    enabled: !root.editing;
+                    clicked => { root.show-obs = false; root.show-ports = true; PreferencesUi.page = PreferencePage.none; search.text = ""; }
+                }
+                if root.matches-general: SettingsTopic {
+                    text: PreferencesStrings.general;
+                    icon: IconName.settings;
+                    pressed-state: PreferencesUi.page == PreferencePage.general;
+                    enabled: !root.editing;
+                    clicked => { root.open-preferences(PreferencePage.general); }
+                }
+                if root.matches-filters: SettingsTopic {
+                    text: PreferencesStrings.chat-filters;
+                    icon: IconName.message-square;
+                    pressed-state: PreferencesUi.page == PreferencePage.chat-filters;
+                    enabled: !root.editing;
+                    clicked => { root.open-preferences(PreferencePage.chat-filters); }
+                }
+                if root.matches-diagnostics: SettingsTopic {
+                    text: PreferencesStrings.diagnostics;
+                    icon: IconName.radio;
+                    pressed-state: PreferencesUi.page == PreferencePage.diagnostics;
+                    enabled: !root.editing;
+                    clicked => { root.open-preferences(PreferencePage.diagnostics); }
+                }
+                if root.matches-apps: HorizontalLayout {
+                    padding-top: Tokens.space-3;
+                    padding-left: Tokens.space-2;
+                    Note { text: SourceStrings.integrations; font-size: Tokens.font-size-caption; }
                 }
                 if root.matches-apps: SettingsTopic {
                     text: SettingsStrings.platform-apps;
                     icon: IconName.globe;
                     pressed-state: !root.show-sources;
                     enabled: !root.editing;
-                    clicked => { root.show-sources = false; search.text = ""; }
+                    clicked => {
+                        root.show-ports = false;
+                        root.show-obs = false;
+                        root.show-sources = false;
+                        PreferencesUi.page = PreferencePage.none;
+                        search.text = "";
+                    }
+                }
+                if !root.matches-sources && !root.matches-apps && !root.matches-obs && !root.matches-ports
+                    && !root.matches-general && !root.matches-filters && !root.matches-diagnostics: Note {
+                    text: SettingsStrings.no-settings;
                 }
             }
             Rectangle {
@@ -1164,7 +1241,12 @@ export component SettingsPage inherits Rectangle {
                 background: Tokens.line-soft;
             }
         }
-        if root.show-sources: SourcesPage {
+        if PreferencesUi.page == PreferencePage.general: PreferencesGeneralPage { horizontal-stretch: 1; }
+        if PreferencesUi.page == PreferencePage.chat-filters: PreferencesFiltersPage { horizontal-stretch: 1; }
+        if PreferencesUi.page == PreferencePage.diagnostics: PreferencesDiagnosticsPage { horizontal-stretch: 1; }
+        if root.show-existing-page && root.show-obs: ObsSettingsPage { horizontal-stretch: 1; }
+        if root.show-existing-page && root.show-ports: PortsSettingsPage { horizontal-stretch: 1; }
+        if root.show-existing-page && root.show-sources && !root.show-obs && !root.show-ports: SourcesPage {
             horizontal-stretch: 1;
             open-apps => { root.show-sources = false; search.text = ""; }
             clear-search => { search.text = ""; }
@@ -1202,6 +1284,54 @@ export component SettingsPage inherits Rectangle {
                     retry => { root.reload(); }
                 }
                 if root.loaded && root.apps.length > 0: Note { text: SettingsStrings.signin-help; }
+            }
+        }
+    }
+
+    if PortsUi.confirm-rotate: Rectangle {
+        y: -Tokens.dock-height;
+        height: root.height + Tokens.dock-height;
+        background: Tokens.color-surface-0.darker(60%).transparentize(50%);
+        TouchArea {}
+        confirm := FocusScope {
+            width: min(parent.width - 2 * Tokens.space-4, 5 * Tokens.space-9 - Tokens.line-height-ui);
+            height: confirmation.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            accessible-role: groupbox;
+            accessible-label: PortsStrings.rotate-title;
+            init => { self.focus(); }
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    PortsUi.confirm-rotate = false;
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                border-radius: Tokens.radius-lg;
+                background: Tokens.surface-overlay;
+                border-color: Tokens.line-control;
+                border-width: Tokens.line-hairline;
+                confirmation := VerticalLayout {
+                    padding: Tokens.space-4;
+                    spacing: Tokens.space-3;
+                    Heading { text: PortsStrings.rotate-title; font-size: Tokens.font-size-body-l; }
+                    Note { text: PortsStrings.rotate-help; }
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: Tokens.space-2;
+                        SettingsButton {
+                            text: SettingsStrings.cancel;
+                            clicked => { PortsUi.confirm-rotate = false; }
+                        }
+                        SettingsButton {
+                            text: PortsStrings.rotate;
+                            kind: ButtonKind.primary;
+                            clicked => { PortsUi.rotate(); PortsUi.confirm-rotate = false; }
+                        }
+                    }
+                }
             }
         }
     }

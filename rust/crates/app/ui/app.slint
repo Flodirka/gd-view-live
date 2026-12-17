@@ -47,7 +47,7 @@ export component AppWindow inherits Window {
     in-out property <string> platform-app-notice;
     in property <bool> platform-app-error;
     in-out property <string> platform-app-editor;
-    property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0;
+    property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0 || PortsUi.confirm-rotate || StreamUi.details-open;
     in-out property <bool> settings-sources: true;
     pure callback matches-settings-topic(string, bool) -> bool;
     callback platform-apps-reload();

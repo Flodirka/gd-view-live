@@ -1,0 +1,69 @@
+export enum PreferencePage { none, general, chat-filters, diagnostics }
+
+export struct DiagnosticRow {
+    label: string,
+    status: string,
+    active: bool,
+}
+
+export struct PreferenceLogRow {
+    age: string,
+    level: string,
+    code: string,
+}
+
+export global PreferencesUi {
+    in-out property <PreferencePage> page: PreferencePage.none;
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <string> notice;
+    in property <string> language-notice;
+    in property <int> theme-index;
+    in property <int> language-index;
+    in property <bool> login-loaded;
+    in property <bool> launch-at-login;
+    in property <bool> hide-bots;
+    in property <bool> hide-commands;
+    in property <string> blocked-words;
+    in property <string> muted-users;
+    in property <bool> diagnostics-busy;
+    in property <string> diagnostics-error;
+    in property <string> log-error;
+    in property <[DiagnosticRow]> diagnostic-rows;
+    in property <[PreferenceLogRow]> log-rows;
+
+    pure callback matches-topic(string, PreferencePage) -> bool;
+    callback load();
+    callback choose-theme(int);
+    callback choose-language(int);
+    callback set-launch-at-login(bool);
+    callback set-hide-bots(bool);
+    callback set-hide-commands(bool);
+    callback set-blocked-words(string);
+    callback set-muted-users(string);
+    callback refresh-diagnostics();
+}
+
+export global PreferencesStrings {
+    in property <string> general;
+    in property <string> chat-filters;
+    in property <string> diagnostics;
+    in property <string> theme;
+    in property <string> system;
+    in property <string> light;
+    in property <string> dark;
+    in property <string> language;
+    in property <string> launch-at-login;
+    in property <string> hide-bots;
+    in property <string> hide-commands;
+    in property <string> blocked-words;
+    in property <string> muted-users;
+    in property <string> comma-separated;
+    in property <string> chat-help;
+    in property <string> refresh;
+    in property <string> log;
+    in property <string> log-empty;
+    in property <string> age;
+    in property <string> level;
+    in property <string> code;
+}

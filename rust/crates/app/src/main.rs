@@ -101,6 +101,8 @@ fn main() {
     gdv_app::set_strings(&window, &locale);
     gdv_app::stream_ui::bind(&window, core.clone(), Arc::clone(&locale));
     gdv_app::overlays::bind(&window, core.clone(), Arc::clone(&locale), profile.clone());
+    gdv_app::ports::bind(&window, core.clone(), Arc::clone(&locale));
+    gdv_app::preferences_ui::bind(&window, core.clone(), Arc::clone(&locale));
 
     // A published view reaches the window on its event loop; the window shows
     // it when its place is the current one.
