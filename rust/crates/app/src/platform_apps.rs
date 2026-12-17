@@ -70,8 +70,8 @@ fn bind(window: &AppWindow, context: ScreenContext, view: ScreenView) {
 
     let topic = view.title.to_lowercase();
     let help = view.text.to_lowercase();
-    let source_topic = context.locale.t("sources.title").to_lowercase();
-    let source_help = context.locale.t("sources.website_first").to_lowercase();
+    let source_topic = context.locale.t("shell.platforms").to_lowercase();
+    let source_help = context.locale.t("sources.platforms_help").to_lowercase();
     window.on_matches_settings_topic(move |query, sources| {
         let term = query.trim().to_lowercase();
         if sources {

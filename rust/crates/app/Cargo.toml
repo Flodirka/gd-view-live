@@ -33,6 +33,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 [dev-dependencies]
 # The test adapter, for the test that sends a message to the test screen.
 gdv-core = { path = "../core", features = ["testkit"] }
+i-slint-backend-testing = "=1.19.1"
 
 [build-dependencies]
 serde_json = "1"

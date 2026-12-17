@@ -10,7 +10,7 @@ use gdv_app::platform_apps::SettingsScreen;
 use gdv_app::shell::{place_from_name, place_name, ScreenView, Shell, TestScreen, PLACES};
 use gdv_app::sources::SetupScreen;
 use gdv_app::theme;
-use gdv_app::{AppWindow, Place, PlaceView, Strings, Theme};
+use gdv_app::{AppWindow, Place, PlaceView, Theme};
 use gdv_core::credentials::oauth::SigninTexts;
 use gdv_core::runtime::start_with_kit;
 use gdv_core::{settings, CoreConfig, CoreHandle, Kit};
@@ -98,7 +98,7 @@ fn main() {
 
     let window = AppWindow::new().expect("window");
     window.global::<Theme>().set_dark(dark);
-    set_strings(&window, &locale);
+    gdv_app::set_strings(&window, &locale);
 
     // A published view reaches the window on its event loop; the window shows
     // it when its place is the current one.
@@ -123,7 +123,16 @@ fn main() {
         .get("place")
         .and_then(Value::as_str)
         .and_then(place_from_name)
-        .unwrap_or(Place::Stream);
+        .unwrap_or_else(|| {
+            if runtime
+                .block_on(core.sources())
+                .is_ok_and(|sources| sources.is_empty())
+            {
+                Place::Setup
+            } else {
+                Place::Stream
+            }
+        });
     show_place(&window, &shell, place);
 
     let weak = window.as_weak();
@@ -213,20 +222,6 @@ fn minimise_when_created(weak: slint::Weak<AppWindow>) {
             minimise_when_created(weak)
         });
     }
-}
-
-fn set_strings(window: &AppWindow, locale: &Locale) {
-    let strings = window.global::<Strings>();
-    strings.set_workspace(locale.t("shell.workspace").into());
-    strings.set_tab_stream(locale.t("shell.tab.stream").into());
-    strings.set_tab_setup(locale.t("shell.tab.setup").into());
-    strings.set_tab_overlays(locale.t("shell.tab.overlays").into());
-    strings.set_tab_automation(locale.t("auto.automation").into());
-    strings.set_start_session(locale.t("shell.start_session").into());
-    strings.set_stop_session(locale.t("shell.stop_session").into());
-    strings.set_add_a_platform_first(locale.t("shell.add_a_platform_first").into());
-    strings.set_session_options(locale.t("panels.session_options").into());
-    strings.set_settings(locale.t("shell.settings").into());
 }
 
 fn show_place(window: &AppWindow, shell: &Shell, place: Place) {

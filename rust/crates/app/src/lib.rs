@@ -16,3 +16,18 @@ pub mod session;
 pub mod shell;
 pub mod sources;
 pub mod theme;
+
+pub fn set_strings(window: &AppWindow, locale: &locale::Locale) {
+    use slint::ComponentHandle;
+    let strings = window.global::<Strings>();
+    strings.set_workspace(locale.t("shell.workspace").into());
+    strings.set_tab_stream(locale.t("shell.tab.stream").into());
+    strings.set_tab_setup(locale.t("shell.tab.setup").into());
+    strings.set_tab_overlays(locale.t("shell.tab.overlays").into());
+    strings.set_tab_automation(locale.t("auto.automation").into());
+    strings.set_start_session(locale.t("shell.start_session").into());
+    strings.set_stop_session(locale.t("shell.stop_session").into());
+    strings.set_add_a_platform_first(locale.t("shell.add_a_platform_first").into());
+    strings.set_session_options(locale.t("panels.session_options").into());
+    strings.set_settings(locale.t("shell.settings").into());
+}

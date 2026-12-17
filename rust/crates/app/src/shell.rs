@@ -285,6 +285,14 @@ mod tests {
 
     #[test]
     fn the_test_screen_fills_every_place_once() {
+        struct InitialScreen;
+
+        impl Screen for InitialScreen {
+            fn attach(self: Box<Self>, context: ScreenContext) {
+                context.publish(TestScreenState::default().view(IconName::Radio, &context.locale));
+            }
+        }
+
         let locale = Arc::new(Locale::new("en"));
         let heard = Arc::new(Mutex::new(Vec::new()));
         let mut shell = Shell::new(idle_core(), Arc::clone(&locale), {
@@ -294,7 +302,7 @@ mod tests {
         for place in PLACES {
             assert!(shell.view(place).is_none());
             shell
-                .register(place, Box::new(TestScreen::for_place(place)))
+                .register(place, Box::new(InitialScreen))
                 .expect("free place");
             let view = shell.view(place).expect("filled place");
             assert_eq!(view.title, locale.t("shell.screen_pending"));
@@ -306,7 +314,7 @@ mod tests {
         }
         assert_eq!(*heard.lock().unwrap(), PLACES.to_vec());
         assert_eq!(
-            shell.register(Place::Setup, Box::new(TestScreen::new(IconName::Plug))),
+            shell.register(Place::Setup, Box::new(InitialScreen)),
             Err(ShellError::PlaceTaken(Place::Setup))
         );
     }

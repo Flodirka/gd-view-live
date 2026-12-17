@@ -55,7 +55,7 @@ export component Button {
     // shadow under a translucent face shows through it. CSS never paints a box
     // shadow under the box: a disabled button casts none.
     property <bool> casts-shadow: root.kind != ButtonKind.ghost && root.enabled;
-    property <brush> ink: root.pressed-state ? Tokens.text-accent
+    in property <brush> ink: root.pressed-state ? Tokens.text-accent
         : root.kind == ButtonKind.primary ? Tokens.text-on-accent : Tokens.text-body;
 
     accessible-role: button;
@@ -179,6 +179,7 @@ export component Button {
 export component Tab {
     in property <string> text;
     in property <IconName> icon;
+    in property <bool> icon-only;
     in property <bool> selected;
     in property <bool> enabled: true;
     callback clicked;
@@ -200,7 +201,7 @@ export component Tab {
             color: root.selected ? Tokens.text-accent : Tokens.text-muted;
             y: (parent.height - Tokens.line-indicator - self.height) / 2;
         }
-        Text {
+        if !root.icon-only: Text {
             text: root.text;
             color: root.selected ? Tokens.text-body : Tokens.text-muted;
             // The software renderer truncates a font size to whole physical pixels

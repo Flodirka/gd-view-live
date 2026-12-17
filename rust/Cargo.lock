@@ -1737,6 +1737,7 @@ dependencies = [
  "gdv-adapter-website",
  "gdv-adapter-youtube",
  "gdv-core",
+ "i-slint-backend-testing",
  "log",
  "serde_json",
  "slint",

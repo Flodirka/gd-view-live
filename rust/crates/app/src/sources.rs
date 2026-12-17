@@ -3,8 +3,8 @@
 use crate::locale::Locale;
 use crate::shell::{Screen, ScreenContext, ScreenView};
 use crate::{
-    AppWindow, IconName, PlatformMark, SourceAdapterView, SourceModeView, SourceRowView,
-    SourceStrings, SourceUi,
+    AppWindow, IconName, PlatformMark, SetupStrings, SourceAdapterView, SourceModeView,
+    SourcePickerView, SourceRowView, SourceStrings, SourceUi,
 };
 use gdv_core::adapter::AccountRole;
 use gdv_core::{
@@ -17,6 +17,8 @@ use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 
 pub struct SetupScreen(pub slint::Weak<AppWindow>);
+
+const PLATFORM_CATALOG: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/platform-picker.rs"));
 
 impl Screen for SetupScreen {
     fn attach(self: Box<Self>, context: ScreenContext) {
@@ -34,14 +36,36 @@ impl Screen for SetupScreen {
 fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     set_strings(window, &locale);
     let ui = window.global::<SourceUi>();
-    ui.on_filter_adapters(|adapters, query| {
+    ui.on_find_source(|rows, id| rows.iter().find(|row| row.id == id).unwrap_or_default());
+    let categories: Vec<_> = [
+        ("", "shell.all"),
+        ("streaming", "sources.category_streaming"),
+        ("meetings", "sources.category_meetings"),
+        ("communities", "sources.category_communities"),
+        ("adult", "sources.category_adult"),
+        ("shopping", "sources.category_shopping"),
+    ]
+    .into_iter()
+    .filter(|(id, _)| id.is_empty() || PLATFORM_CATALOG.iter().any(|entry| entry.1 == *id))
+    .collect();
+    window.global::<SourceStrings>().set_categories(model(
+        categories
+            .iter()
+            .map(|(_, key)| locale.t(key).into())
+            .collect(),
+    ));
+    ui.on_filter_platforms(move |platforms, query, category| {
+        let category = categories
+            .get(category as usize)
+            .map_or("", |entry| entry.0);
         let query = query.trim().to_lowercase();
         model(
-            adapters
+            platforms
                 .iter()
-                .enumerate()
-                .filter(|(_, adapter)| adapter.title.to_lowercase().contains(&query))
-                .map(|(index, _)| index as i32)
+                .filter(|platform| {
+                    (category.is_empty() || platform.category == category)
+                        && platform.title.to_lowercase().contains(&query)
+                })
                 .collect(),
         )
     });
@@ -58,9 +82,19 @@ fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     };
     let save = run.clone();
     ui.on_save(
-        move |id, adapter, mode, input, enabled, send, choice, selected, channel_from_signin| {
+        move |id,
+              adapter,
+              mode,
+              input,
+              label,
+              enabled,
+              send,
+              choice,
+              selected,
+              channel_from_signin| {
             save(Action::Save {
                 id,
+                label,
                 adapter,
                 mode,
                 input,
@@ -118,6 +152,7 @@ fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
 enum Action {
     Save {
         id: SharedString,
+        label: SharedString,
         adapter: SharedString,
         mode: SharedString,
         input: SharedString,
@@ -139,6 +174,7 @@ impl Action {
         match self {
             Self::Save {
                 id,
+                label,
                 adapter,
                 mode,
                 input,
@@ -149,6 +185,11 @@ impl Action {
                 channel_from_signin,
             } => {
                 let mode = parse_mode(&mode)?;
+                if channel_from_signin
+                    && main_account(&core.accounts().await?, &adapter, mode.as_str()).is_none()
+                {
+                    return Err(CoreError::new(CoreErrorCode::SessionMissing));
+                }
                 if !id.is_empty() {
                     let id = parse_id(&id)?;
                     let input = if channel_from_signin {
@@ -161,12 +202,20 @@ impl Action {
                     } else {
                         input.to_string()
                     };
-                    core.source_edit(id, mode, &input, enabled, send).await?;
+                    core.source_edit_named(id, mode, &input, enabled, send, Some(&label))
+                        .await?;
                 } else {
                     let input = if channel_from_signin { "" } else { &input };
                     // Let the adapter validate the add before changing its shared choice.
                     let id = core
-                        .source_add(&adapter, mode, input, enabled && choice.is_empty(), send)
+                        .source_add_named(
+                            &adapter,
+                            mode,
+                            input,
+                            enabled && choice.is_empty(),
+                            send,
+                            &label,
+                        )
                         .await?;
                     if !choice.is_empty() {
                         if let Err(error) = core.settings_set(&choice, selected.into()).await {
@@ -296,21 +345,14 @@ async fn refresh(weak: &slint::Weak<AppWindow>, core: &CoreHandle, locale: &Loca
     let ui = window.global::<SourceUi>();
     match snapshot {
         Ok(view) => {
-            let connected = view
-                .rows
-                .iter()
-                .filter(|row| row.connected)
-                .cloned()
-                .collect();
-            ui.set_any_app_required(view.rows.iter().any(|row| row.needs_app));
             ui.set_accounts_error(
                 view.accounts_error
                     .map(|_| locale.t("sources.account_status_unavailable").into())
                     .unwrap_or_default(),
             );
+            ui.set_picker(model(picker_view(&view.adapters)));
             ui.set_adapters(model(view.adapters));
             ui.set_rows(model(view.rows));
-            ui.set_connected(model(connected));
             if !ui.get_loaded() {
                 ui.set_notice("".into());
             }
@@ -328,9 +370,26 @@ struct SourcesView {
     accounts_error: Option<CoreErrorCode>,
 }
 
+fn main_account<'a>(
+    accounts: &'a [gdv_core::Account],
+    adapter: &str,
+    mode: &str,
+) -> Option<&'a gdv_core::Account> {
+    accounts.iter().find(|account| {
+        account.adapter_id == adapter
+            && account.mode.as_str() == mode
+            && account.role == AccountRole::Main
+    })
+}
+
 async fn load(core: &CoreHandle, locale: &Locale) -> Result<SourcesView, CoreError> {
     let mut catalog = core.adapters_list().await?;
     catalog.sort_by_key(|adapter| adapter.support == Support::Limited);
+    for adapter in &mut catalog {
+        adapter
+            .modes
+            .sort_by_key(|mode| mode.mode != SourceMode::Api);
+    }
     let accounts = core.accounts().await;
     let accounts_error = accounts.as_ref().err().map(|error| error.code);
     let accounts = accounts.unwrap_or_default();
@@ -339,11 +398,7 @@ async fn load(core: &CoreHandle, locale: &Locale) -> Result<SourcesView, CoreErr
         let mut view = adapter_view(adapter, locale);
         let mut modes: Vec<_> = view.modes.iter().collect();
         for mode in &mut modes {
-            if let Some(account) = accounts.iter().find(|account| {
-                account.adapter_id == adapter.id
-                    && account.mode.as_str() == mode.id.as_str()
-                    && account.role == AccountRole::Main
-            }) {
+            if let Some(account) = main_account(&accounts, &adapter.id, &mode.id) {
                 mode.signed_in = true;
                 mode.account = if account.name.is_empty() && account.id.is_empty() {
                     locale.t("sources.signed_in").into()
@@ -374,7 +429,7 @@ async fn load(core: &CoreHandle, locale: &Locale) -> Result<SourcesView, CoreErr
                     .failures
                     .iter()
                     .any(|failure| failure.source_id == source.id);
-            source_view(source, &catalog, locale, retry)
+            source_view(source, &catalog, &accounts, locale, retry)
         })
         .collect();
     Ok(SourcesView {
@@ -427,14 +482,14 @@ fn adapter_view(adapter: &AdapterInfo, locale: &Locale) -> SourceAdapterView {
                 .map(|label| (key.as_str(), label))
         })
         .unwrap_or_default();
-    let title = platform_title(&adapter.id, locale);
+    let (title, mark) = platform(&adapter.id);
     let dialog_title = |key| locale.t(key).replace("{platform}", &title).into();
     SourceAdapterView {
         id: adapter.id.as_str().into(),
         connect_title: dialog_title("shell.connect_2"),
         edit_title: dialog_title("shell.configure"),
         title,
-        mark: platform_mark(&adapter.id),
+        mark,
         limited: adapter.support == Support::Limited,
         input_label: t(match adapter.input_kind {
             InputKind::Handle => "sources.channel",
@@ -456,6 +511,7 @@ fn adapter_view(adapter: &AdapterInfo, locale: &Locale) -> SourceAdapterView {
 fn source_view(
     source: &SourceInfo,
     catalog: &[AdapterInfo],
+    accounts: &[gdv_core::Account],
     locale: &Locale,
     retry: bool,
 ) -> SourceRowView {
@@ -470,17 +526,39 @@ fn source_view(
             .iter()
             .position(|mode| mode.mode == source.mode)
     });
+    let (platform, mark) = platform(&source.adapter_id);
+    let mut channel = source.input.value();
+    if channel.is_empty()
+        && adapter
+            .zip(mode_index)
+            .is_some_and(|((_, adapter), index)| adapter.modes[index].channel_from_signin)
+    {
+        if let Some(account) = main_account(accounts, &source.adapter_id, source.mode.as_str()) {
+            channel = &account.name;
+        }
+    }
+    let title = if !source.label.is_empty() {
+        source.label.as_str().into()
+    } else if !channel.is_empty() {
+        channel.into()
+    } else {
+        platform
+    };
     SourceRowView {
         id: source.id.0.to_string().into(),
-        title: platform_title(&source.adapter_id, locale),
-        mark: platform_mark(&source.adapter_id),
-        channel: source.input.value().into(),
+        title,
+        mark,
+        label: source.label.as_str().into(),
+        channel: channel.into(),
         status: locale.t(status_key(source.enabled, state)).into(),
-        mode: locale.t(mode_key(source.mode)).into(),
+        mode: locale
+            .t(match source.mode {
+                SourceMode::Api => "sources.api_short",
+                mode => mode_key(mode),
+            })
+            .into(),
         limited: adapter.is_some_and(|(_, adapter)| adapter.support == Support::Limited),
         connected: source.enabled && matches!(state, SourceState::Connected),
-        needs_app: source.enabled
-            && matches!(state, SourceState::Error { code } if needs_app(*code)),
         adapter_index: adapter
             .zip(mode_index)
             .map_or(-1, |((index, _), _)| index as i32),
@@ -491,7 +569,7 @@ fn source_view(
     }
 }
 
-fn status_key(enabled: bool, state: &SourceState) -> &'static str {
+pub(crate) fn status_key(enabled: bool, state: &SourceState) -> &'static str {
     if !enabled {
         return "id.status.disabled";
     }
@@ -506,7 +584,6 @@ fn status_key(enabled: bool, state: &SourceState) -> &'static str {
         SourceState::Error {
             code: CoreErrorCode::SessionMissing | CoreErrorCode::SessionExpired,
         } => "id.status.sign_in_required",
-        SourceState::Error { code } if needs_app(*code) => "sources.app_required",
         SourceState::Error { .. } => "id.status.connection_failed",
     }
 }
@@ -514,6 +591,7 @@ fn status_key(enabled: bool, state: &SourceState) -> &'static str {
 fn error_key(code: CoreErrorCode) -> &'static str {
     match code {
         CoreErrorCode::InputNotAChannel => "sources.invalid_channel",
+        CoreErrorCode::SessionMissing => "id.status.sign_in_required",
         CoreErrorCode::SourceExists => "sources.already_added",
         CoreErrorCode::PortInUse => "sources.signin_port_in_use",
         CoreErrorCode::SigninCancelled => "sources.signin_cancelled",
@@ -537,33 +615,46 @@ fn needs_app(code: CoreErrorCode) -> bool {
     )
 }
 
-// The window counterpart of app/shared/platform-look.js. An empty path uses the globe.
-fn platform_mark(id: &str) -> PlatformMark {
-    let (path, dark, light) = match id {
-        "twitch" => (
-            "M4 2h18v13l-6 6h-5l-3 3v-3H4V2zm2 2v15h4v2l2-2h4l4-4V4H6zm4 3h2v7h-2zm5 0h2v7h-2z",
-            0xa970ff,
-            0x7135ac,
-        ),
-        "youtube" => (
-            "M22 7s-.2-2-2-2.5C18 4 12 4 12 4S6 4 4 4.5C2.2 5 2 7 2 7s-.5 2-.5 5S2 17 2 17s.2 2 2 2.5c2 .5 8 .5 8 .5s6 0 8-.5c1.8-.5 2-2.5 2-2.5s.5-2 .5-5S22 7 22 7zM10 8l6 4-6 4z",
-            0xff4444,
-            0xae2525,
-        ),
-        _ => return PlatformMark::default(),
-    };
-    PlatformMark {
-        path: path.into(),
-        dark: slint::Color::from_argb_encoded(0xff000000 | dark),
-        light: slint::Color::from_argb_encoded(0xff000000 | light),
-    }
+pub(crate) fn platform(id: &str) -> (SharedString, PlatformMark) {
+    let (name, path, dark, light) = include!(concat!(env!("OUT_DIR"), "/platforms.rs"));
+    (
+        name.into(),
+        PlatformMark {
+            path: path.into(),
+            dark: slint::Color::from_argb_encoded(0xff000000 | dark),
+            light: slint::Color::from_argb_encoded(0xff000000 | light),
+        },
+    )
 }
 
-fn platform_title(id: &str, locale: &Locale) -> SharedString {
-    locale
-        .lookup(&format!("sources.platform.{id}"))
-        .unwrap_or(id)
-        .into()
+fn picker_view(adapters: &[SourceAdapterView]) -> Vec<SourcePickerView> {
+    let registered = adapters.iter().enumerate().map(|(index, adapter)| {
+        let category = PLATFORM_CATALOG
+            .iter()
+            .find(|entry| adapter.id == entry.0)
+            .map_or("", |entry| entry.1);
+        SourcePickerView {
+            mark: adapter.mark.clone(),
+            title: adapter.title.clone(),
+            category: category.into(),
+            adapter_index: index as i32,
+            limited: adapter.limited,
+        }
+    });
+    let upcoming = PLATFORM_CATALOG
+        .iter()
+        .filter(|(id, _)| !adapters.iter().any(|adapter| adapter.id == *id))
+        .map(|(id, category)| {
+            let (title, mark) = platform(id);
+            SourcePickerView {
+                mark,
+                title,
+                category: (*category).into(),
+                adapter_index: -1,
+                limited: false,
+            }
+        });
+    registered.chain(upcoming).collect()
 }
 
 fn mode_key(mode: SourceMode) -> &'static str {
@@ -584,35 +675,44 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_setup_help(t("shell.connect_the_channels_you_want_to"));
     strings.set_platforms(t("shell.platforms"));
     strings.set_none_connected(t("shell.no_platforms_connected"));
-    strings.set_obs(t("shell.obs"));
+    strings.set_obs(t("shell.obs_connection"));
     strings.set_widgets(t("shell.stream_widgets"));
-    strings.set_sources(t("sources.title"));
-    strings.set_website_first(t("sources.website_first"));
-    strings.set_apps_hint(t("sources.apps_hint"));
-    strings.set_app_required(t("sources.app_required"));
-    strings.set_overlays_hint(t("sources.overlays_hint"));
-    strings.set_open_sources(t("sources.open_sources"));
+    strings.set_platforms_help(t("sources.platforms_help"));
+    strings.set_application(t("id.group.application"));
     strings.set_open_apps(t("id.topic.platform_apps"));
-    strings.set_open_overlays(t("shell.open_editor"));
     strings.set_add(t("shell.add_platform"));
-    strings.set_edit(t("sources.edit"));
-    strings.set_no_sources(t("sources.no_sources"));
+    strings.set_edit(t("sources.edit_row"));
     strings.set_add_hint(t("shell.add_a_channel_to_collect_its"));
     strings.set_connect(t("shell.connect"));
     strings.set_integrations(t("id.group.integrations"));
     strings.set_loading(t("sources.loading"));
     strings.set_find(t("shell.find_a_platform"));
+    strings.set_category(t("sources.category"));
+    strings.set_coming_later(t("sources.coming_later"));
+    strings.set_picker_help(t("sources.picker_help"));
     strings.set_no_platforms(t("shell.no_platforms_found"));
     strings.set_limited(t("platforms.limited"));
     strings.set_mode(t("apps.connection"));
     strings.set_sign_in(t("engine.sign_in"));
+    strings.set_signed_in(t("sources.signed_in"));
+    strings.set_in_use(t("sources.in_use"));
     strings.set_sign_out(t("sources.sign_out"));
     strings.set_waiting_sign_in(t("sources.waiting_sign_in"));
     strings.set_account_channel(t("sources.account_channel"));
+    strings.set_row_name(t("sources.row_name"));
     strings.set_enabled(t("engine.collect_messages_from_this_source"));
     strings.set_sending(t("engine.allow_sending_messages_from_this_app"));
-    strings.set_confirm_remove(t("sources.confirm_remove"));
+    strings.set_confirm_remove(t("sources.remove_platform"));
+    let template = locale.t("sources.remove_platform_help");
+    strings.on_remove_description(move |name| template.replace("{name}", &name).into());
     strings.set_back(t("engine.back"));
+
+    let setup = window.global::<SetupStrings>();
+    setup.set_configure(t("shell.configure_2"));
+    setup.set_connect_obs(t("shell.connect_obs"));
+    setup.set_add_widget(t("widgets.add_widget"));
+    setup.set_widgets_loading(t("sources.widgets_loading"));
+    setup.set_no_widgets(t("widgets.no_widgets_yet"));
 }
 
 #[cfg(test)]

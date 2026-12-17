@@ -7,20 +7,55 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 #[test]
-fn registered_marks_match_the_overlay_in_both_themes_and_unknown_ids_use_the_globe() {
-    let look = include_str!("../../../../../app/shared/platform-look.js");
-    for id in ["twitch", "youtube"] {
-        let mark = platform_mark(id);
-        assert!(look.contains(&format!("{id}: '<path d=\"{}\"", mark.path)));
-        let row = look
-            .lines()
-            .find(|line| line.contains(&format!("{id}: [")))
-            .unwrap();
-        for color in [mark.dark, mark.light] {
-            assert!(row.contains(&format!("#{:06x}", color.as_argb_encoded() & 0xffffff)));
+fn catalog_provides_the_native_marks_and_preserves_unknown_sources() {
+    let catalog: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../app/shared/platforms.json")).unwrap();
+    for (id, row) in catalog.as_object().unwrap() {
+        let (name, mark) = platform(id);
+        assert_eq!(name.as_str(), row["name"]);
+        assert_eq!(mark.path.as_str(), row["path"].as_str().unwrap_or_default());
+        for (color, key) in [(mark.dark, "color"), (mark.light, "light")] {
+            assert_eq!(
+                format!("#{:06x}", color.as_argb_encoded() & 0xffffff),
+                row[key].as_str().unwrap_or(row["color"].as_str().unwrap())
+            );
         }
     }
-    assert!(platform_mark("unknown").path.is_empty());
+    let (name, mark) = platform("unknown");
+    assert_eq!(name.as_str(), "unknown");
+    assert!(mark.path.is_empty());
+}
+
+#[tokio::test]
+async fn v18_real_adapters_offer_website_first_and_api_with_separate_signin() {
+    let dir = temp_profile("app-registered-modes");
+    let kit = Kit::open(&dir);
+    let core = start_with_kit(
+        config(&dir),
+        kit.clone(),
+        vec![
+            Arc::new(gdv_adapter_twitch::Twitch::new(kit.clone())),
+            Arc::new(gdv_adapter_youtube::YouTube::new(kit)),
+        ],
+    )
+    .unwrap();
+    let view = load(&core, &Locale::new("en")).await.unwrap();
+    core.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(view.adapters.len(), 2);
+    for adapter in view.adapters {
+        assert_eq!(adapter.modes.row_count(), 2, "{}", adapter.id);
+        let first = adapter
+            .modes
+            .row_data(adapter.preferred_mode as usize)
+            .unwrap();
+        assert_eq!(first.id.as_str(), "website");
+        assert!(first.sign_in && first.channel_from_signin && first.send);
+        assert!(adapter
+            .modes
+            .iter()
+            .any(|mode| mode.id == "api" && mode.sign_in && mode.send));
+    }
 }
 
 fn config(profile: &Path) -> CoreConfig {
@@ -36,6 +71,7 @@ fn config(profile: &Path) -> CoreConfig {
 fn save(adapter: &str, id: &str, input: &str, enabled: bool, send: bool) -> Action {
     Action::Save {
         id: id.into(),
+        label: "".into(),
         adapter: adapter.into(),
         mode: "api".into(),
         input: input.into(),
@@ -135,9 +171,137 @@ async fn source_actions_refresh_status_and_recover_after_a_failed_connection() {
 }
 
 #[tokio::test]
+async fn row_name_survives_restart_without_changing_the_channel() {
+    let profile = temp_profile("app-source-name");
+    let start =
+        || start_with_adapters(config(&profile), vec![Arc::new(TestAdapter::default())]).unwrap();
+    let locale = Locale::new("en");
+    let core = start();
+    let named = |id: &str, name: &str| {
+        let mut action = save("test", id, "test_channel", true, true);
+        if let Action::Save { label, .. } = &mut action {
+            *label = name.into();
+        }
+        action
+    };
+    named("", "   ").execute(&core).await.unwrap();
+    let first = row(&core, &locale).await;
+    assert_eq!(first.title, "test_channel");
+    let id = parse_id(&first.id).unwrap();
+    let mut events = core.subscribe();
+    core.session_start().await.unwrap();
+    wait_for_state(&mut events, id, SourceState::Connected).await;
+    named(&first.id, "  Основной эфир  ")
+        .execute(&core)
+        .await
+        .unwrap();
+    let renamed = row(&core, &locale).await;
+    assert!(renamed.connected);
+    assert_eq!(renamed.title, "Основной эфир");
+    assert_eq!(renamed.channel, first.channel);
+    core.shutdown().await.unwrap();
+    let core = start();
+    let restored = row(&core, &locale).await;
+    assert_eq!(restored.id, first.id);
+    assert_eq!(restored.title, renamed.title);
+    assert_eq!(restored.channel, first.channel);
+    named(&first.id, "").execute(&core).await.unwrap();
+    assert_eq!(row(&core, &locale).await.title, first.channel);
+    core.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+#[tokio::test]
+async fn own_channel_requires_a_main_signin_in_the_selected_mode() {
+    use gdv_core::credentials::ApiToken;
+    let profile = temp_profile("own-channel");
+    let kit = Kit::open(&profile);
+    let core = start_with_kit(
+        config(&profile),
+        kit.clone(),
+        vec![
+            Arc::new(gdv_adapter_twitch::Twitch::new(kit.clone())),
+            Arc::new(gdv_adapter_youtube::YouTube::new(kit.clone())),
+        ],
+    )
+    .unwrap();
+    let action = |platform: &str, mode: &str, id: &str| Action::Save {
+        label: "".into(),
+        id: id.into(),
+        adapter: platform.into(),
+        mode: mode.into(),
+        input: "other_channel".into(),
+        channel_from_signin: true,
+        enabled: true,
+        send: false,
+        choice: "".into(),
+        selected: false,
+    };
+    for platform in ["twitch", "youtube"] {
+        for mode in ["website", "api"] {
+            let error = action(platform, mode, "").execute(&core).await.unwrap_err();
+            assert_eq!(error.code, CoreErrorCode::SessionMissing);
+        }
+        kit.credentials
+            .set_api_token(
+                platform,
+                AccountRole::Main,
+                &ApiToken {
+                    access_token: "test-token".into(),
+                    account: Some(gdv_core::credentials::AccountName {
+                        id: "1".into(),
+                        name: format!("{platform}_account"),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        action(platform, "api", "").execute(&core).await.unwrap();
+        let source = core
+            .sources()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.adapter_id == platform)
+            .unwrap();
+        assert!(source.input.value().is_empty());
+        let view = load(&core, &Locale::new("en")).await.unwrap();
+        let saved = view
+            .rows
+            .iter()
+            .find(|row| row.id == source.id.0.to_string())
+            .unwrap();
+        assert_eq!(saved.title.as_str(), format!("{platform}_account"));
+        let error = action(platform, "website", &source.id.0.to_string())
+            .execute(&core)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::SessionMissing);
+        assert!(core
+            .sources()
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.mode == SourceMode::Api));
+    }
+    core.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+#[tokio::test]
 async fn send_only_edit_keeps_the_bound_channel() {
     let profile = temp_profile("app-source-bound-channel");
     let kit = Kit::open(&profile);
+    kit.credentials
+        .set_api_token(
+            "youtube",
+            AccountRole::Main,
+            &gdv_core::credentials::ApiToken {
+                access_token: "test-token".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let core = start_with_kit(
         config(&profile),
         kit.clone(),
@@ -156,6 +320,7 @@ async fn send_only_edit_keeps_the_bound_channel() {
 
     Action::Save {
         id: before.id.clone(),
+        label: "".into(),
         adapter: "youtube".into(),
         mode: "api".into(),
         input: "".into(),
@@ -347,6 +512,7 @@ async fn verify_setup_choice_write_failure(profile_tag: &str, new_choice: bool) 
     wait_for_state(&mut events, existing, SourceState::Connected).await;
 
     let add_source = |input: &str, selected: bool| Action::Save {
+        label: "".into(),
         id: "".into(),
         adapter: "test".into(),
         mode: "api".into(),

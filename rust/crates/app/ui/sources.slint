@@ -30,16 +30,24 @@ export struct SourceAdapterView {
     choice-selected: bool,
 }
 
+export struct SourcePickerView {
+    mark: PlatformMark,
+    title: string,
+    category: string,
+    adapter-index: int,
+    limited: bool,
+}
+
 export struct SourceRowView {
     mark: PlatformMark,
     id: string,
     title: string,
     channel: string,
+    label: string,
     status: string,
     mode: string,
     limited: bool,
     connected: bool,
-    needs-app: bool,
     adapter-index: int,
     mode-index: int,
     enabled: bool,
@@ -47,26 +55,89 @@ export struct SourceRowView {
     retry: bool,
 }
 
+export struct SetupWidgetView {
+    id: string,
+    title: string,
+    status: string,
+    connected: bool,
+}
+
+export global SetupUi {
+    in property <string> obs-status;
+    in property <bool> obs-connected;
+    in property <bool> obs-configured;
+    in property <bool> widgets-loaded;
+    in property <string> widgets-error;
+    in property <[SetupWidgetView]> widgets;
+}
+
+export global SetupStrings {
+    in property <string> configure;
+    in property <string> connect-obs;
+    in property <string> add-widget;
+    in property <string> widgets-loading;
+    in property <string> no-widgets;
+}
+
+export global ObsUi {
+    in property <bool> local-fallback;
+    in property <string> notice;
+    callback dismiss();
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <string> host;
+    in property <string> port;
+    in property <bool> auto-start;
+    in property <bool> auto-stop;
+    in property <string> error;
+    callback save(string, string, string, bool, bool);
+    callback disconnect();
+    pure callback matches-topic(string) -> bool;
+}
+
+export global ObsStrings {
+    in property <string> dismiss;
+    in property <string> use-local;
+    in property <string> help;
+    in property <string> host;
+    in property <string> port;
+    in property <string> password;
+    in property <string> keep-password;
+    in property <string> auto-start;
+    in property <string> auto-stop;
+    in property <string> automation-help;
+    in property <string> connect;
+    in property <string> disconnect;
+}
+
 export global SourceUi {
     in property <[SourceAdapterView]> adapters;
+    in property <[SourcePickerView]> picker;
     in property <[SourceRowView]> rows;
-    in property <[SourceRowView]> connected;
-    in property <bool> any-app-required;
     in property <string> accounts-error;
     in property <bool> loaded;
     in property <bool> busy;
     in property <bool> signing-in;
     in-out property <int> editor;
+    in-out property <string> editor-source;
     in-out property <string> notice;
     in-out property <bool> show-app-link;
     callback reload();
-    callback save(string, string, string, string, bool, bool, string, bool, bool);
+    callback save(string, string, string, string, string, bool, bool, string, bool, bool);
     callback remove(string);
     callback retry(string);
     callback sign-in(string, string);
     callback cancel-sign-in(string, string);
     callback sign-out(string, string);
-    pure callback filter-adapters([SourceAdapterView], string) -> [int];
+    pure callback filter-platforms([SourcePickerView], string, int) -> [SourcePickerView];
+    pure callback find-source([SourceRowView], string) -> SourceRowView;
+
+    public function open-editor(id: string, step: int) {
+        SourceUi.editor-source = id;
+        SourceUi.notice = "";
+        SourceUi.show-app-link = false;
+        SourceUi.editor = step;
+    }
 }
 
 export global SourceStrings {
@@ -76,31 +147,33 @@ export global SourceStrings {
     in property <string> none-connected;
     in property <string> obs;
     in property <string> widgets;
-    in property <string> sources;
-    in property <string> website-first;
-    in property <string> apps-hint;
-    in property <string> app-required;
-    in property <string> overlays-hint;
-    in property <string> open-sources;
+    in property <string> platforms-help;
+    in property <string> application;
     in property <string> open-apps;
-    in property <string> open-overlays;
     in property <string> add;
     in property <string> edit;
-    in property <string> no-sources;
     in property <string> add-hint;
     in property <string> connect;
     in property <string> integrations;
     in property <string> loading;
     in property <string> find;
+    in property <string> category;
+    in property <[string]> categories;
+    in property <string> coming-later;
+    in property <string> picker-help;
     in property <string> no-platforms;
     in property <string> limited;
     in property <string> mode;
     in property <string> sign-in;
+    in property <string> signed-in;
+    in property <string> in-use;
     in property <string> sign-out;
     in property <string> waiting-sign-in;
     in property <string> account-channel;
+    in property <string> row-name;
     in property <string> enabled;
     in property <string> sending;
     in property <string> confirm-remove;
+    pure callback remove-description(string) -> string;
     in property <string> back;
 }
