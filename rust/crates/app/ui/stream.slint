@@ -16,12 +16,13 @@ export struct ChatPart {
     frames: int,
     frame-width: int,
     frame-height: int,
-    frame-ms: int,
+    // The frame for each clock step of one loop.
+    timeline: [int],
 }
 
-// Milliseconds for animated chat images; it runs while a row has one.
+// Clock steps for animated chat images; it runs while a row has one.
 export global ChatClock {
-    in property <int> ms;
+    in property <int> step;
 }
 
 export struct StreamChatView {
@@ -33,6 +34,8 @@ export struct StreamChatView {
     author-color: color,
     custom-author-color: bool,
     mark: PlatformMark,
+    // The author's picture: none or one.
+    avatar: [ChatPart],
     badges: [ChatPart],
     stamp: string,
     event-label: string,
@@ -156,7 +159,7 @@ component ChatPicture inherits Image {
     source: root.part.picture;
     height: root.size;
     width: root.part.frame-height > 0 ? root.size * root.part.frame-width / root.part.frame-height : root.size;
-    source-clip-x: root.part.frames > 1 ? Math.mod(floor(ChatClock.ms / max(1, root.part.frame-ms)), root.part.frames) * root.part.frame-width : 0;
+    source-clip-x: root.part.frames > 1 && root.part.timeline.length > 0 ? root.part.timeline[Math.mod(ChatClock.step, root.part.timeline.length)] * root.part.frame-width : 0;
     source-clip-y: 0;
     source-clip-width: root.part.frame-width;
     source-clip-height: root.part.frame-height;
@@ -253,6 +256,17 @@ component MessageRow inherits Rectangle {
             spacing: Tokens.space-2;
             alignment: start;
             PlatformIcon { mark: root.message.mark; }
+            for avatar in root.message.avatar: Rectangle {
+                width: Tokens.icon-ui;
+                height: Tokens.icon-ui;
+                border-radius: Tokens.radius-full;
+                clip: true;
+                background: Tokens.surface-overlay;
+                if avatar.image: ChatPicture {
+                    part: avatar;
+                    size: Tokens.icon-ui;
+                }
+            }
             Text {
                 text: root.message.author;
                 color: root.message.custom-author-color ? root.message.author-color : Tokens.text-strong;

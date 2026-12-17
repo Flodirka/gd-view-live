@@ -1,6 +1,6 @@
 //! Slint presentation and CoreHandle bindings for Stream.
 
-use crate::chat_images::{ChatImage, ChatImages, Picture};
+use crate::chat_images::{ChatImage, ChatImages, Picture, TIMELINE_STEP_MS};
 use crate::locale::Locale;
 use crate::sources::{platform, status_key};
 use crate::stream::{
@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 /// How often an animated chat image may change its frame.
-const CLOCK_TICK: Duration = Duration::from_millis(50);
-/// The chat clock starts again from zero after this many milliseconds.
+const CLOCK_TICK: Duration = Duration::from_millis(30);
+/// The chat clock starts again from zero after this many steps.
 const CLOCK_WRAP: u128 = 1 << 30;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,7 +288,7 @@ impl Presentation {
                 continue;
             };
             let was_animated = animated(&row);
-            for parts in [&row.parts, &row.badges] {
+            for parts in [&row.parts, &row.badges, &row.avatar] {
                 for at in 0..parts.row_count() {
                     if let Some(part) = parts.row_data(at) {
                         if !part.image && part.source == address.as_str() {
@@ -312,8 +312,10 @@ impl Presentation {
             let start = Instant::now();
             self.clock.start(TimerMode::Repeated, CLOCK_TICK, move || {
                 if let Some(window) = window.upgrade() {
-                    let ms = start.elapsed().as_millis() % CLOCK_WRAP;
-                    window.global::<ChatClock>().set_ms(ms as i32);
+                    let step = start.elapsed().as_millis() / u128::from(TIMELINE_STEP_MS);
+                    window
+                        .global::<ChatClock>()
+                        .set_step((step % CLOCK_WRAP) as i32);
                 }
             });
         } else if self.animated.get() == 0 && running {
@@ -825,7 +827,7 @@ fn template(locale: &Locale, key: &str, values: &[(&str, u64)]) -> SharedString 
 }
 
 fn animated(row: &StreamChatView) -> bool {
-    [&row.parts, &row.badges]
+    [&row.parts, &row.badges, &row.avatar]
         .iter()
         .any(|parts| parts.iter().any(|part| part.frames > 1))
 }
@@ -839,7 +841,7 @@ fn picture_part(image: &ChatImage, label: &str, address: &str) -> ChatPart {
         frames: image.frames,
         frame_width: image.width,
         frame_height: image.height,
-        frame_ms: image.frame_ms,
+        timeline: image.timeline.clone(),
         ..Default::default()
     }
 }
@@ -894,7 +896,17 @@ fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatV
         ChatRow::Message(message) => {
             let payload = &message.payload;
             let name = |field: &str| payload[field].as_str().unwrap_or_default();
-            let kind = payload["adapter"].as_str().unwrap_or_else(|| name("type"));
+            // The message's own platform, as 0.2.7 shows it; else the source's.
+            let mark = [name("type"), name("adapter")]
+                .into_iter()
+                .map(|id| platform(id).1)
+                .find(|mark| !mark.path.is_empty())
+                .unwrap_or_else(|| platform("").1);
+            let avatar: Vec<_> = Some(name("chatimg"))
+                .filter(|source| web_url(source).is_some())
+                .map(|source| image_part(source, "", images))
+                .into_iter()
+                .collect();
             let author_color = name("nameColor")
                 .strip_prefix('#')
                 .filter(|hex| hex.len() == 6)
@@ -943,7 +955,8 @@ fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatV
                 parts: model(content_view(&message.parts, images)),
                 author_color: author_color.unwrap_or_default(),
                 custom_author_color: author_color.is_some(),
-                mark: platform(kind).1,
+                mark,
+                avatar: model(avatar),
                 badges: model(badges),
                 stamp: stamp.unwrap_or_default().into(),
                 event_label: if event {
@@ -1069,17 +1082,25 @@ mod tests {
     fn rich_chat_flows_words_and_images_and_loaded_images_replace_labels() {
         let (images, _results) = ChatImages::new();
         let emote = "https://example.invalid/emote.gif";
+        let avatar = "https://example.invalid/avatar.png";
         images.store(emote.into(), None);
+        images.store(avatar.into(), None);
         let mut stream = StreamModel::default();
         stream.apply(crate::stream::StreamUpdate::Message {
             source: None,
             payload: json!({
+                "type": "twitch",
+                "adapter": "test",
+                "chatimg": avatar,
                 "chatname": "Viewer",
                 "chatmessage": "hi <img src=\"https://example.invalid/emote.gif\" alt=\"Wave\"> see https://example.invalid/a. <img src=\"data:x\" alt=\"Local\">",
             }),
         });
         let view = chat_view(stream.rows().next().unwrap(), &Locale::new("en"), &images);
         assert!(view.rich);
+        assert_eq!(view.mark, platform("twitch").1);
+        assert!(!view.mark.path.is_empty());
+        assert_eq!(view.avatar.row_data(0).unwrap().source, avatar);
         assert_eq!(
             texts(&view.parts),
             ["hi", "Wave", "see", "https://example.invalid/a.", "Local"]
