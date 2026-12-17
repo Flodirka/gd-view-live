@@ -19,8 +19,13 @@ const sources = ['app.js', 'index.html'];
 // The Rust window reads the same files: locale.t("area.key"), or a `*_key: "area.key"` field.
 const rustSources = [
 	'../rust/crates/app/src/main.rs',
+	'../rust/crates/app/src/obs.rs',
+	'../rust/crates/app/src/overlays.rs',
 	'../rust/crates/app/src/shell.rs',
 	'../rust/crates/app/src/platform_apps.rs',
+	'../rust/crates/app/src/ports.rs',
+	'../rust/crates/app/src/preferences_ui.rs',
+	'../rust/crates/app/src/stream_ui.rs',
 	'../rust/crates/app/src/sources.rs',
 ];
 const rustComputedKeys = {
@@ -31,8 +36,6 @@ const rustComputedKeys = {
 		'apps.youtube.help',
 	],
 	'../rust/crates/app/src/sources.rs': [
-		'sources.platform.twitch',
-		'sources.platform.youtube',
 		'sources.choice.youtube_sticker_images',
 	],
 };
@@ -46,6 +49,36 @@ function readLocale(code) {
 	return JSON.parse(fs.readFileSync(path.join(localeDir, `${code}.json`), 'utf8'));
 }
 
+// Collect the keys computed from editor fields, choice lists and Slint labels.
+function editorKeys(used) {
+	const bindings = '../rust/crates/app/src/overlays/bindings.rs';
+	const slint = '../rust/crates/app/ui/overlays.slint';
+	const schema = '../app/shared/gdv-schema.js';
+	const rust = fs.readFileSync(path.join(root, bindings), 'utf8');
+	const markup = fs.readFileSync(path.join(root, slint), 'utf8');
+	const schemaText = fs.readFileSync(path.join(root, schema), 'utf8');
+	const fields = rust.slice(rust.indexOf('fn fields('), rust.indexOf('fn image_rule('));
+	const keys = [...fields.matchAll(/=>\s*\("[^"]*",\s*"([^"]*)"\)/g)]
+		.flatMap(m => m[1].split(' ').filter(Boolean));
+	const options = rust.slice(rust.indexOf('let choices = match key'), rust.indexOf('_ if field[0] == "enum"'));
+	// Font family names fall back to their own names. The two generic families are translated.
+	const optionLabels = [...options.matchAll(/"([^"\n]*\|[^"\n]*)"(?:,|\s*})/g)]
+		.flatMap(m => m[1].startsWith('Inter / system|') ? ['Serif', 'Monospace'] : m[1].split('|'));
+	for (const [, key, values] of schemaText.matchAll(/"(\w+)":\s*\["enum",\s*"[^"\n]+",\s*(\[[^\]\n]+\])/g)) {
+		if (keys.includes(key)) optionLabels.push(...JSON.parse(values));
+	}
+	const add = (key, file) => used.set(`editor.${key}`, file);
+	for (const key of keys) add(key, bindings);
+	for (const label of optionLabels) add(`option.${label.toLowerCase().replaceAll(' ', '_')}`, bindings);
+	for (const [, key] of rust.matchAll(/\b(?:self|this)\.t\("(\w+)"\)/g)) add(key, bindings);
+	for (const key of ['verticalPadding', 'sample1', 'sample2', 'sample3', 'sample4', 'sample5']) add(key, bindings);
+	for (const [, key] of markup.matchAll(/\bEditorUi\.t\("(\w+)"\)/g)) add(key, slint);
+	for (const [, labels] of markup.matchAll(/for (?:title|section|label|mode)\b[^:]*?(\["[\s\S]*?)\s*:\s*(?:Segment|VerticalLayout)/g)) {
+		for (const [, key] of labels.matchAll(/"(\w+)"/g)) add(key, slint);
+	}
+	for (const key of ['on', 'off']) add(key, slint);
+}
+
 function usedKeys() {
 	const used = new Map();
 	for (const file of sources) {
@@ -57,12 +90,13 @@ function usedKeys() {
 	for (const file of rustSources) {
 		const text = fs.readFileSync(path.join(root, file), 'utf8');
 		// Setup also selects literal keys in match arms before looking them up.
-		for (const m of text.matchAll(/(?:\bt\(|_key:)\s*"([^"]+)"|"((?:apps|sources)\.[a-z_]+(?:\.[a-z_]+)*)"/g)) {
+		for (const m of text.matchAll(/(?:\bt\(|_key:)\s*"([^"]+)"|"((?:apps|obs|overlays|ports|prefs|sources|stream)\.[a-z_]+(?:\.[a-z_]+)*)"/g)) {
 			const key = m[1] || m[2];
 			if (!used.has(key)) used.set(key, file);
 		}
 		for (const key of rustComputedKeys[file] || []) used.set(key, file);
 	}
+	editorKeys(used);
 	return used;
 }
 
