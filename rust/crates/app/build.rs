@@ -14,6 +14,22 @@ mod icons {
 use std::path::{Path, PathBuf};
 
 fn main() {
+    for (name, suffix) in [
+        ("GDV_TWITCH_CLIENT_ID", ""),
+        ("GDV_GOOGLE_CLIENT_ID", ".apps.googleusercontent.com"),
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+        if let Ok(value) = std::env::var(name) {
+            let id = value.strip_suffix(suffix).unwrap_or_default();
+            assert!(
+                !id.is_empty()
+                    && id.bytes().all(|c| c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || (!suffix.is_empty() && c == b'-')),
+                "Expected a public OAuth client ID in {name}"
+            );
+        }
+    }
     println!("cargo:rerun-if-changed=design/tokens.json");
     println!("cargo:rerun-if-changed=design/icons");
     println!("cargo:rerun-if-changed=ui/tokens.slint");

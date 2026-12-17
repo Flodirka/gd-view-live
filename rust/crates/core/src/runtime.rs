@@ -362,7 +362,7 @@ fn set_signin_client(
         Some(secret) => Some(secret),
         None => kit
             .credentials
-            .oauth_client(adapter_id)?
+            .custom_client(adapter_id)?
             .and_then(|client| client.client_secret),
     };
     let client = OAuthClient {
@@ -383,7 +383,7 @@ fn signin_client_status(
     let (api, _) = client_api(registry, adapter_id)?;
     let client = kit
         .credentials
-        .oauth_client(adapter_id)?
+        .custom_client(adapter_id)?
         .unwrap_or_default();
     Ok(SigninClientStatus {
         client_id_set: !client.client_id.trim().is_empty(),

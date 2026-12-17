@@ -48,6 +48,16 @@ fn main() {
         }
     };
     let mut kit = Kit::open(&profile);
+    kit.credentials.set_public_clients(&[
+        (
+            gdv_adapter_twitch::ADAPTER_ID,
+            option_env!("GDV_TWITCH_CLIENT_ID"),
+        ),
+        (
+            gdv_adapter_youtube::ADAPTER_ID,
+            option_env!("GDV_GOOGLE_CLIENT_ID"),
+        ),
+    ]);
     #[cfg(windows)]
     {
         kit.page_host = Some(Arc::new(gdv_adapter_website::WebView2Host::new(

@@ -66,7 +66,7 @@ const LOOPBACK: Loopback = Loopback {
 
 const AUTHORIZE_ADDRESS: &str = "https://id.twitch.tv/oauth2/authorize";
 
-/// Main account scopes (`app/sources/websocket/twitch.js` 528-545).
+/// Main account access for chat, EventSub and editing the broadcast.
 pub const MAIN_SCOPES: &[&str] = &[
     "chat:read",
     "chat:edit",
@@ -74,15 +74,11 @@ pub const MAIN_SCOPES: &[&str] = &[
     "channel:bot",
     "bits:read",
     "moderator:read:followers",
-    "moderator:read:chatters",
     "channel:read:subscriptions",
     "channel:read:hype_train",
     "channel:moderate",
-    "moderator:manage:banned_users",
-    "moderator:manage:chat_messages",
     "channel:manage:broadcast",
     "channel:read:ads",
-    "channel:manage:ads",
     "channel:read:redemptions",
 ];
 
@@ -113,10 +109,10 @@ const MAX_LENGTH: usize = 500;
 
 fn api_signin(scopes: &'static [&'static str]) -> ApiSignin {
     ApiSignin {
-        grant: OAuthGrant::Implicit,
+        grant: OAuthGrant::CodePkce,
         loopback: LOOPBACK,
         authorize_address: AUTHORIZE_ADDRESS,
-        token_address: None,
+        token_address: Some("https://id.twitch.tv/oauth2/token"),
         scopes,
         authorize_params: &[],
     }
