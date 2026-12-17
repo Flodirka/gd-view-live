@@ -841,6 +841,10 @@ impl HubRuntime {
             return false;
         }
 
+        if setting_flag(&settings, "gdvhidecommands") && text.starts_with('!') {
+            return true;
+        }
+
         // gdvblockedwords
         let blocked_words = setting_text(&settings, "gdvblockedwords");
         {
@@ -2310,6 +2314,24 @@ mod tests {
             count_after(&mut test, &[bot, chat("user", "human")]).await,
             1
         );
+    }
+
+    #[tokio::test]
+    async fn hide_commands_only_filters_viewer_commands_when_enabled() {
+        let mut test = test_hub("hub-commands", make_test_registry(), json!({})).await;
+        assert_eq!(count_after(&mut test, &[chat("user", "!play")]).await, 1);
+        test.settings.set("gdvhidecommands", json!(true)).unwrap();
+        let mut host = chat("host", "!hello");
+        host["host"] = json!(true);
+        let mut donation = chat("user", "!gift");
+        donation["hasDonation"] = json!(true);
+        let rows = [
+            chat("user", "!play"),
+            chat("user", "try !play"),
+            host,
+            donation,
+        ];
+        assert_eq!(count_after(&mut test, &rows).await, 3);
     }
 
     #[tokio::test]
