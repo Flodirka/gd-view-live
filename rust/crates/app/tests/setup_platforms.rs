@@ -346,6 +346,57 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
     assert_eq!(saved["typography"]["sidePadding"], 31);
     assert_eq!(saved["canvas"]["padding"], 17);
     assert_eq!(saved["style"]["padding"], 3);
+
+    click(window, "Style");
+    click(window, "Platform colors");
+    let rows = || {
+        editor
+            .get_fields()
+            .iter()
+            .map(|f| {
+                let swatch = f.swatch.as_argb_encoded();
+                format!(
+                    "{} {} {} {} {swatch:08x}",
+                    f.kind, f.key, f.value, f.placeholder
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let inherited = [
+        "platform *   00000000",
+        "color *.nameColor  Platform 00000000",
+        "color *.textColor  #faf1cc fffaf1cc",
+        "platform test   00000000",
+        "color test.nameColor  Platform 00000000",
+        "color test.textColor  #faf1cc fffaf1cc",
+    ];
+    eventually("one row per adapter after All platforms", || {
+        rows() == inherited
+    })
+    .await;
+    button(window, "test · Author color").invoke_accessible_default_action();
+    field(window, "test · Author color")
+        .unwrap()
+        .set_accessible_value("#123456");
+    click(window, "Apply");
+    eventually("the saved name color", || !overlay.get_busy()).await;
+    editor.invoke_change("platforms".into(), "*.textColor".into(), "#abc".into());
+    eventually("the inherited text color of All platforms", || {
+        rows()[5] == "color test.textColor  #abc ffaabbcc"
+    })
+    .await;
+    assert_eq!(
+        core.settings_get(&key).await.unwrap()["platforms"],
+        json!({"test": {"nameColor": "#123456"}, "*": {"textColor": "#abc"}})
+    );
+    assert_eq!(rows()[3], "platform test set  00000000");
+    assert_eq!(rows()[4], "color test.nameColor #123456 Platform ff123456");
+    editor.invoke_change("platforms".into(), "test".into(), "".into());
+    eventually("the reset platform row", || rows()[3] == inherited[3]).await;
+    assert_eq!(
+        core.settings_get(&key).await.unwrap()["platforms"],
+        json!({"*": {"textColor": "#abc"}})
+    );
     click(window, "Widget name");
     let name = field(window, "Name").unwrap();
     assert_eq!(name.accessible_value().as_deref(), Some("Break chat"));

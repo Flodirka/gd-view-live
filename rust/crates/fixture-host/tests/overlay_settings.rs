@@ -56,6 +56,35 @@ fn both_views_resolve_adapter_colors_and_apply_each_wildcard_field_independently
 
 #[test]
 #[ignore = "needs Edge"]
+fn one_platform_name_and_text_colors_leave_other_platforms_on_built_in_colors() {
+    let got = run(r#"
+        const p = await benchPage();
+        const platforms = { twitch: { nameColor: '#123456', textColor: '#654321' } };
+        const colors = () => p.listNodes().map(row => {
+            return [row.className, row.querySelector('.gdv-name').style.color, row.style.color];
+        });
+        await p.respond({ platforms, chat: { showPlatform: false } });
+        p.send({ adapter: 'twitch', type: 'twitch', chatname: 'First', chatmessage: 'own colors' });
+        p.send({ adapter: 'youtube', type: 'youtube', chatname: 'Second', chatmessage: 'built-in' });
+        const cards = colors();
+        await p.respond({ platforms, chat: { view: 'Log', showPlatform: false } }, p.refresh());
+        return { cards, log: colors() };
+    "#);
+    // An empty row color keeps the style text color of the list.
+    let rows = |class: &str| {
+        json!([
+            [class, "rgb(18, 52, 86)", "rgb(101, 67, 33)"],
+            [class, "rgb(255, 68, 68)", ""]
+        ])
+    };
+    assert_eq!(
+        got,
+        json!({"cards": rows("gdv-line"), "log": rows("gdv-log-line")})
+    );
+}
+
+#[test]
+#[ignore = "needs Edge"]
 fn legacy_settings_migrate_platform_filters_and_image_tags_to_adapter_ids() {
     let got = run(r#"
         const p = await benchPage();
