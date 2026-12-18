@@ -77,6 +77,22 @@ pub fn installed_edge() -> Option<PathBuf> {
 }
 
 impl WebsiteSigninFlow for EdgeSignin {
+    fn sign_out(
+        &self,
+        signin: WebsiteSignin,
+    ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let _busy = self
+                .busy
+                .try_lock()
+                .map_err(|_| CoreError::new(CoreErrorCode::SigninPending))?;
+            if self.profile.is_dir() {
+                self.cookies(Some(signin)).await?;
+            }
+            Ok(())
+        })
+    }
+
     fn sign_in(
         &self,
         _adapter_id: &str,
@@ -97,7 +113,7 @@ impl WebsiteSigninFlow for EdgeSignin {
                     .arg(signin.signin_address),
             )?;
             window.exited().await?;
-            let cookies = flow.read_cookies().await?;
+            let cookies = flow.cookies(None).await?;
             website::session_from(signin, cookies).await
         })
     }
@@ -116,8 +132,8 @@ impl EdgeSignin {
         command
     }
 
-    /// Start the profile without a window, read every cookie, close Edge.
-    async fn read_cookies(&self) -> Result<Vec<Cookie>, CoreError> {
+    /// Read cookies or remove one login in the app's windowless Edge.
+    async fn cookies(&self, clear: Option<WebsiteSignin>) -> Result<Vec<Cookie>, CoreError> {
         let port_file = self.profile.join(PORT_FILE);
         let _ = std::fs::remove_file(&port_file);
         let mut edge = Edge::start(self.command().args([
@@ -126,10 +142,11 @@ impl EdgeSignin {
             "--remote-debugging-port=0",
             "about:blank",
         ]))?;
-        let cookies = read_over_devtools(&port_file).await?;
-        // After `Browser.close` Edge exits; one that does not is ended when
-        // `edge` drops.
-        let _ = tokio::time::timeout(ANSWER_TIMEOUT, edge.exited()).await;
+        let cookies = read_over_devtools(&port_file, clear).await?;
+        // Wait for the browser to flush the profile before reporting success.
+        tokio::time::timeout(ANSWER_TIMEOUT, edge.exited())
+            .await
+            .map_err(|_| CoreError::new(CoreErrorCode::SigninTimeout))??;
         Ok(cookies)
     }
 }
@@ -261,7 +278,10 @@ mod job {
     }
 }
 
-async fn read_over_devtools(port_file: &Path) -> Result<Vec<Cookie>, CoreError> {
+async fn read_over_devtools(
+    port_file: &Path,
+    clear: Option<WebsiteSignin>,
+) -> Result<Vec<Cookie>, CoreError> {
     let address = tokio::time::timeout(START_TIMEOUT, async {
         loop {
             if let Some(address) = tokio::fs::read_to_string(port_file)
@@ -277,8 +297,72 @@ async fn read_over_devtools(port_file: &Path) -> Result<Vec<Cookie>, CoreError> 
     .await
     .map_err(|_| CoreError::new(CoreErrorCode::SigninTimeout))?;
     let mut socket = crate::transport::ws::open(&address, &[]).await?;
-    let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
-        let request = json!({ "id": 1, "method": "Storage.getCookies" });
+    let cookies = devtools(&mut socket, "Storage.getCookies", json!({})).await?;
+    let result = if let Some(signin) = clear {
+        let expired = expired_cookies(&cookies, signin)?;
+        if !expired.is_empty() {
+            devtools(
+                &mut socket,
+                "Storage.setCookies",
+                json!({"cookies": expired}),
+            )
+            .await?;
+            let check = devtools(&mut socket, "Storage.getCookies", json!({})).await?;
+            if !expired_cookies(&check, signin)?.is_empty() {
+                return Err(CoreError::new(CoreErrorCode::CredentialIo));
+            }
+        }
+        Vec::new()
+    } else {
+        cookies_from(&cookies)?
+    };
+    let close = json!({ "id": 2, "method": "Browser.close" });
+    socket
+        .send(Message::text(close.to_string()))
+        .await
+        .map_err(|_| protocol_error())?;
+    Ok(result)
+}
+
+/// Expire only this site's cookies and those used by its sign-in provider.
+/// Keep the exact key, including path and partition, but never send the value.
+fn expired_cookies(answer: &Value, signin: WebsiteSignin) -> Result<Vec<Value>, CoreError> {
+    let login = url::Url::parse(signin.signin_address).map_err(|_| protocol_error())?;
+    let host = login.host_str().ok_or_else(protocol_error)?;
+    let cookies = answer["result"]["cookies"]
+        .as_array()
+        .ok_or_else(protocol_error)?;
+    let mut expired = Vec::new();
+    for cookie in cookies {
+        let domain = cookie["domain"].as_str().ok_or_else(protocol_error)?;
+        if !website::in_domain(domain, signin.cookie_domain) && !website::in_domain(host, domain) {
+            continue;
+        }
+        let mut item = json!({"value": "", "expires": 1});
+        for key in [
+            "name",
+            "domain",
+            "path",
+            "secure",
+            "httpOnly",
+            "partitionKey",
+        ] {
+            if let Some(value) = cookie.get(key) {
+                item[key] = value.clone();
+            }
+        }
+        expired.push(item);
+    }
+    Ok(expired)
+}
+
+async fn devtools(
+    socket: &mut crate::transport::ws::WsStream,
+    method: &str,
+    params: Value,
+) -> Result<Value, CoreError> {
+    tokio::time::timeout(ANSWER_TIMEOUT, async {
+        let request = json!({ "id": 1, "method": method, "params": params });
         socket
             .send(Message::text(request.to_string()))
             .await
@@ -289,17 +373,17 @@ async fn read_over_devtools(port_file: &Path) -> Result<Vec<Cookie>, CoreError> 
             };
             let answer: Value = serde_json::from_str(&text).map_err(|_| protocol_error())?;
             if answer["id"] == 1 {
-                return Ok(answer);
+                return if answer.get("result").is_some() {
+                    Ok(answer)
+                } else {
+                    Err(protocol_error())
+                };
             }
         }
         Err(protocol_error())
     })
     .await
-    .map_err(|_| CoreError::new(CoreErrorCode::SigninTimeout))??;
-    let cookies = cookies_from(&answer)?;
-    let close = json!({ "id": 2, "method": "Browser.close" });
-    let _ = socket.send(Message::text(close.to_string())).await;
-    Ok(cookies)
+    .map_err(|_| CoreError::new(CoreErrorCode::SigninTimeout))?
 }
 
 fn protocol_error() -> CoreError {
@@ -357,6 +441,30 @@ mod tests {
         assert_eq!(devtools_address("0\n/devtools/browser/abc"), None);
         assert_eq!(devtools_address("x\n/devtools/browser/abc"), None);
         assert_eq!(devtools_address("9222\n/json"), None);
+    }
+
+    #[test]
+    fn signout_targets_only_the_site_and_its_login_provider() {
+        let signin = WebsiteSignin {
+            signin_address: "https://accounts.id.invalid/login",
+            cookie_domain: "chat.invalid",
+            session_cookie: "session",
+            account_check: None,
+        };
+        let answer = json!({"result":{"cookies":[
+            {"domain": ".CHAT.invalid", "name": "main", "value": "private", "path": "/"},
+            {"domain": "www.chat.invalid", "name": "page", "path": "/chat"},
+            {"domain": ".id.invalid", "name": "provider"},
+            {"domain": "accounts.id.invalid", "name": "account"},
+            {"domain": "otherchat.invalid", "name": "unrelated"},
+            {"domain": "chat.invalid.example", "name": "other"}
+        ]}});
+        let expired = expired_cookies(&answer, signin).unwrap();
+        assert_eq!(expired.len(), 4);
+        assert!(expired
+            .iter()
+            .all(|c| c["value"] == "" && c["expires"] == 1));
+        assert_eq!(expired[1]["path"], "/chat");
     }
 
     #[test]
@@ -473,6 +581,24 @@ mod tests {
             .await
             .expect("the sign-in ends")
             .unwrap();
+        let credentials = super::super::Credentials::open(&dir);
+        credentials.set_website_session("test", &session).unwrap();
+        credentials
+            .sign_out(
+                "test",
+                crate::adapter::SourceMode::Website,
+                crate::adapter::AccountRole::Main,
+                Some((&flow, signin)),
+            )
+            .await
+            .unwrap();
+        assert!(credentials.website_session("test").unwrap().is_none());
+        let remaining = flow.cookies(None).await.unwrap();
+        assert!(
+            !remaining.iter().any(|c| c.name == "session"),
+            "Edge kept the login"
+        );
+
         let account = session.account.unwrap();
         assert_eq!(
             (account.id.as_str(), account.name.as_str()),
