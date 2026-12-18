@@ -5,7 +5,9 @@ use gdv_adapter_youtube::standin::{Answer, Standin};
 use gdv_adapter_youtube::{YouTube, WRITE_SCOPE};
 use gdv_core::adapter::{AccountRole, Adapter, Engine, SendFlags, Source, SourceInput, SourceMode};
 use gdv_core::credentials::ApiToken;
-use gdv_core::{CoreErrorCode, Ingest, Kit, SourceId, SourceSignal, SourceSink, StreamEdit};
+use gdv_core::{
+    CoreErrorCode, Ingest, Kit, SourceId, SourceSignal, SourceSink, StreamEdit, StreamVisibility,
+};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -274,8 +276,12 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
     assert_eq!(fields.live, Some(true));
     assert_eq!(fields.title.as_deref(), Some("Old title"));
     assert_eq!(fields.category.as_deref(), Some("Gaming"));
+    assert_eq!(fields.tags, Some(vec!["one".to_owned()]));
     assert_eq!(fields.viewers, Some(12));
     assert_eq!(fields.started_at.as_deref(), Some("2026-01-01T10:00:00Z"));
+    assert_eq!(fields.description.as_deref(), Some("keep this"));
+    assert_eq!(fields.visibility, Some(StreamVisibility::Unlisted));
+    assert_eq!(fields.likes, Some(7));
     assert_eq!(
         running.source.stream_poll_interval(),
         Some(Duration::from_secs(60))
@@ -284,29 +290,71 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
         .source
         .edit_stream(StreamEdit {
             title: Some("New title".into()),
-            category: None,
+            category: Some("music".into()),
+            tags: Some(vec![" a ".into(), "".into(), "b".into()]),
+            ..Default::default()
         })
         .await
         .unwrap();
     let put = standin.seen("PUT /videos");
     assert_eq!(
         put[0].body,
-        json!({ "id": "video_one_1", "snippet": { "title": "New title", "categoryId": "20",
-            "description": "keep this", "tags": ["one"] } })
+        json!({ "id": "video_one_1", "snippet": { "title": "New title", "categoryId": "10",
+            "description": "keep this", "tags": ["a", "b"] } })
     );
+    assert!(put[0].target.contains("part=snippet"));
     let (_, state) = running
         .until(|signal| matches!(signal, SourceSignal::Stream { .. }))
         .await;
     assert!(matches!(state, SourceSignal::Stream { .. }));
-    let refused = running
+
+    // Visibility keeps every other writable status field.
+    running
         .source
         .edit_stream(StreamEdit {
-            title: None,
-            category: Some("Music".into()),
+            visibility: Some(StreamVisibility::Public),
+            ..Default::default()
         })
         .await
-        .unwrap_err();
-    assert_eq!(refused.code, CoreErrorCode::StreamEditRefused);
+        .unwrap();
+    let put = standin.seen("PUT /videos");
+    assert!(put[1].target.contains("part=status"));
+    assert_eq!(
+        put[1].body,
+        json!({ "id": "video_one_1", "status": { "privacyStatus": "public",
+            "embeddable": true, "license": "youtube" } })
+    );
+
+    // The thumbnail goes to the upload address as the image itself.
+    standin.answer("POST /upload/thumbnails/set", Answer::Json(200, json!({ "items": [] })));
+    running
+        .source
+        .edit_stream(StreamEdit {
+            thumbnail: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let upload = standin.seen("POST /upload/thumbnails/set");
+    assert!(upload[0].target.contains("videoId=video_one_1"));
+
+    for refused in [
+        StreamEdit {
+            thumbnail: Some(b"GIF89a".to_vec()),
+            ..Default::default()
+        },
+        StreamEdit {
+            labels: Some(vec!["Gambling".into()]),
+            ..Default::default()
+        },
+        StreamEdit {
+            category: Some("No such category".into()),
+            ..Default::default()
+        },
+    ] {
+        let error = running.source.edit_stream(refused).await.unwrap_err();
+        assert_eq!(error.code, CoreErrorCode::StreamEditRefused);
+    }
 }
 
 #[tokio::test]

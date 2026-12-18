@@ -22,6 +22,8 @@ pub mod session;
 pub mod shell;
 pub mod sources;
 pub mod stream;
+pub mod file_pick;
+pub mod stream_fields;
 pub mod stream_ui;
 pub mod theme;
 

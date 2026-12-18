@@ -365,10 +365,12 @@ impl Adapter for TestAdapter {
                         StreamField::Live,
                         StreamField::Title,
                         StreamField::Category,
+                    StreamField::Tags,
                         StreamField::Viewers,
                         StreamField::StartedAt,
                     ],
                     edit: vec![StreamEditField::Title],
+                    labels: vec![],
                 }),
         }
     }
@@ -394,6 +396,7 @@ impl Adapter for TestAdapter {
                 capture_script: "capture-test.js",
             },
             stream_script: None,
+            stream_read: &[],
             insert: InsertInto {
                 input_selector: "#chat-input",
                 submit: Submit::Key("Enter"),

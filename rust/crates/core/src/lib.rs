@@ -63,5 +63,6 @@ pub use runtime::{start, CoreConfig};
 pub use settings::{profile_dir, temp_profile, SettingsStore, SCHEMA_VERSION};
 pub use stream::{
     StreamCapabilities, StreamEdit, StreamEditField, StreamField, StreamFields, StreamOperation,
+    StreamVisibility,
     StreamSnapshot, StreamSource,
 };

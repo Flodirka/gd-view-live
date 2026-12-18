@@ -1084,7 +1084,7 @@ mod tests {
                 id: SourceId(1),
                 edit: StreamEdit {
                     title: Some("Title".into()),
-                    category: None,
+                    ..Default::default()
                 },
                 reply: oneshot::channel().0,
             },

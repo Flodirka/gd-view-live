@@ -23,7 +23,7 @@ use gdv_core::adapter::{
     SigninData, Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
 use gdv_core::adapter::{InsertInto, Submit, WebsiteChat, WebsiteData};
-use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
+use gdv_core::stream::{StreamCapabilities, StreamField};
 use gdv_core::{CoreError, Kit};
 use helix::Endpoints;
 
@@ -33,6 +33,13 @@ const WEBSITE: WebsiteData = WebsiteData {
         capture_script: include_str!("website.js"),
     },
     stream_script: Some(include_str!("website-stream.js")),
+    stream_read: &[
+        StreamField::Live,
+        StreamField::Title,
+        StreamField::Category,
+        StreamField::Tags,
+        StreamField::Viewers,
+    ],
     insert: InsertInto {
         input_selector: "[data-a-target='chat-input']",
         submit: Submit::Key("Enter"),
@@ -222,10 +229,16 @@ impl Adapter for Twitch {
                     StreamField::Live,
                     StreamField::Title,
                     StreamField::Category,
+                    StreamField::Tags,
                     StreamField::Viewers,
                     StreamField::StartedAt,
+                    StreamField::Language,
+                    StreamField::Labels,
+                    StreamField::Branded,
+                    StreamField::Thumbnail,
                 ],
-                edit: vec![StreamEditField::Title, StreamEditField::Category],
+                edit: stream::EDIT_FIELDS.to_vec(),
+                labels: stream::LABELS.iter().map(|label| label.to_string()).collect(),
             }),
         }
     }

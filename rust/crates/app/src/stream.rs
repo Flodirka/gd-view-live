@@ -3,7 +3,7 @@
 use gdv_core::htmltag::{get_attrs, parse_attr, scan, TagSink};
 use gdv_core::{
     CoreError, CoreErrorCode, CoreEvent, CoreHandle, SendResult, SourceId, SourceInfo, SourceState,
-    StreamEdit, StreamEditField, StreamSnapshot, StreamSource, StreamSubscription,
+    StreamEdit, StreamSnapshot, StreamSource, StreamSubscription,
 };
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -283,11 +283,7 @@ impl StreamModel {
             .current_stream(source)
             .map(|row| row.stream.edit.as_slice());
         if source_info.state != SourceState::Connected
-            || !allowed.is_some_and(|fields| {
-                (edit.title.is_some() || edit.category.is_some())
-                    && (edit.title.is_none() || fields.contains(&StreamEditField::Title))
-                    && (edit.category.is_none() || fields.contains(&StreamEditField::Category))
-            })
+            || !allowed.is_some_and(|fields| edit.allowed(fields))
         {
             return Err(CoreError::new(CoreErrorCode::StreamEditRefused));
         }
@@ -554,7 +550,9 @@ fn decode_entity(entity: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gdv_core::{CoreCommand, SourceInput, SourceMode, StreamCapabilities, StreamFields};
+    use gdv_core::{
+        CoreCommand, SourceInput, SourceMode, StreamCapabilities, StreamEditField, StreamFields,
+    };
     use serde_json::json;
     use tokio::sync::{broadcast, mpsc};
 
@@ -733,7 +731,8 @@ mod tests {
                 SourceId(1),
                 StreamEdit {
                     title: Some("new".into()),
-                    category: None
+                    category: None,
+                    ..Default::default()
                 }
             )
             .is_ok());
@@ -743,7 +742,8 @@ mod tests {
                     SourceId(1),
                     StreamEdit {
                         title: Some("new".into()),
-                        category: Some("blocked".into())
+                        category: Some("blocked".into()),
+                        ..Default::default()
                     }
                 )
                 .err()
@@ -758,7 +758,8 @@ mod tests {
                     SourceId(1),
                     StreamEdit {
                         title: Some("blocked".into()),
-                        category: None
+                        category: None,
+                        ..Default::default()
                     }
                 )
                 .err()
@@ -867,6 +868,7 @@ mod tests {
         let changes = StreamEdit {
             title: Some("new".into()),
             category: None,
+            ..Default::default()
         };
         let request = model.prepare_edit(SourceId(1), changes.clone()).unwrap();
         let (result, ()) = tokio::join!(request.save(&core), async {

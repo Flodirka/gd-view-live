@@ -92,6 +92,10 @@ fn twitch_reports_only_the_exact_live_viewer_count_from_the_channel_page() {
         )),
         json!({ "live": false })
     );
+    assert_eq!(
+        twitch(&format!(r#"{}<a data-a-target="stream-game-link">Art</a><a data-a-target="stream-tag">Studio</a><a data-a-target="stream-tag-2">Coop</a>"#,count("7"))),
+        json!({"live": true, "title": "Test stream", "viewers": 7, "category":"Art", "tags":["Studio", "Coop"]})
+    );
     assert_eq!(twitch(""), json!({}));
     let (data, calls) = read(
         "twitch",
@@ -136,6 +140,14 @@ fn youtube_ties_the_watch_response_to_the_current_account_and_broadcast() {
         "title": "Test stream", "viewCount": "500000"
     });
     let count = json!({ "isLive": true, "originalViewCount": "0" });
+    let mut tagged = details.clone();
+    tagged["keywords"] = json!(["Studio", "Coop"]);
+    let page = watch(&tagged, json!(true), count.clone()).replace(
+        r#""liveBroadcastDetails":"#,r#""category":"Gaming","liveBroadcastDetails":"#);
+    assert_eq!(
+        youtube(&page),
+        json!({"live": true, "title": "Test stream", "viewers": 0, "category":"Gaming", "tags":["Studio", "Coop"]})
+    );
     let live = |viewers: Value| {
         let mut row = json!({ "live": true, "title": "Test stream" });
         if !viewers.is_null() {

@@ -191,8 +191,11 @@ pub struct InsertInto {
 pub struct WebsiteData {
     pub chat: WebsiteChat,
     pub insert: InsertInto,
-    /// Optional async expression taking the bound channel and returning live, title and viewers.
+    /// Optional async expression taking the bound channel and returning a
+    /// `StreamFields` report.
     pub stream_script: Option<&'static str>,
+    /// The fields the stream script reads.
+    pub stream_read: &'static [crate::stream::StreamField],
 }
 
 /// Website sign-in data (`docs/PLATFORMS.md`, Website transport, Sign-in).

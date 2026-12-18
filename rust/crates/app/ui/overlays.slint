@@ -2,7 +2,7 @@ import { ComboBox, Slider } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Icon } from "parts.slint";
-import { Heading, Note, PlatformIcon, SettingsButton, SettingsInput } from "settings.slint";
+import { Group, Heading, Note, PlatformIcon, Segment, SettingsButton, SettingsInput } from "settings.slint";
 import { PlatformMark, SetupStrings, SetupUi } from "sources.slint";
 
 export struct EditorField {
@@ -61,25 +61,6 @@ export global OverlayStrings {
     in property <string> server-error;
     in property <string> retry;
     in property <string> cancel;
-}
-
-component Segment inherits SettingsButton {
-    kind: ButtonKind.ghost;
-    radius-left: Tokens.radius-sm;
-    radius-right: Tokens.radius-sm;
-    min-width: 0;
-    @children
-}
-
-component Group inherits Rectangle {
-    border-width: Tokens.line-hairline;
-    border-color: Tokens.line-soft;
-    border-radius: Tokens.radius-md;
-    HorizontalLayout {
-        padding: Tokens.space-1;
-        spacing: Tokens.line-indicator;
-        @children
-    }
 }
 
 component Field inherits VerticalLayout {

@@ -334,10 +334,18 @@ async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site:
             if (channel !== "local") throw new Error("unexpected channel");
             window.fixtureStreamRead = (window.fixtureStreamRead || 0) + 1;
             return window.fixtureStreamRead === 1
-                ? {live: true, title: "Test stream", viewers: 0}
-                : {live: false, viewers: 999};
+                ? {live: true, title: "Test stream", category: " Art ", tags: ["Studio", "  ", "Coop"], viewers: 0,
+                    description: " About the stream ", thumbnail: "https://example.com/preview.jpg"}
+                : {live: false, viewers: 999, thumbnail: "javascript:alert(1)"};
         }"#,
         ),
+        stream_read: &[
+            gdv_core::stream::StreamField::Live,
+            gdv_core::stream::StreamField::Title,
+            gdv_core::stream::StreamField::Category,
+            gdv_core::stream::StreamField::Tags,
+            gdv_core::stream::StreamField::Viewers,
+        ],
         insert: InsertInto {
             input_selector: "textarea",
             submit: Submit::Key("Enter"),
@@ -379,7 +387,7 @@ async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site:
     let declared = data.capabilities(100).stream.unwrap();
     assert_eq!(
         declared.read,
-        [StreamField::Live, StreamField::Title, StreamField::Viewers]
+        [StreamField::Live, StreamField::Title, StreamField::Category, StreamField::Tags, StreamField::Viewers]
     );
     assert!(declared.edit.is_empty());
     assert_eq!(
@@ -387,7 +395,11 @@ async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site:
         StreamFields {
             live: Some(true),
             title: Some("Test stream".into()),
+            category: Some("Art".into()),
+            tags: Some(vec!["Studio".into(), "Coop".into()]),
             viewers: Some(0),
+            description: Some("About the stream".into()),
+            thumbnail: Some("https://example.com/preview.jpg".into()),
             ..StreamFields::default()
         }
     );

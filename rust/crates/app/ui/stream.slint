@@ -1,8 +1,8 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
-import { Button, ButtonKind, Icon } from "parts.slint";
-import { Heading, Note, PlatformIcon } from "settings.slint";
+import { Button, ButtonKind, Icon, Select } from "parts.slint";
+import { Group, Heading, Note, PlatformIcon, Segment, StatusMark } from "settings.slint";
 import { PlatformMark } from "sources.slint";
 
 // A word or an image of a rich message, or one badge. An image that is
@@ -49,20 +49,41 @@ export struct StreamChatView {
 export struct StreamSourceView {
     id: string,
     name: string,
+    channel-name: string,
+    pending: bool,
+    failed: bool,
     mark: PlatformMark,
     connection: string,
     live-state: string,
     live: bool,
     stream-title: string,
-    category: string,
     viewers: string,
     writable: bool,
     target-index: int,
-    original-title: string,
-    original-category: string,
-    started: string,
-    can-edit-title: bool,
-    can-edit-category: bool,
+    // The connected source can change at least one stream field.
+    editable: bool,
+}
+
+// How a stream field shows and edits its value.
+export enum FieldKind { line, block, list, choice, multi, toggle, select }
+
+// One stream field of the open channel. `items` holds the list of a list
+// field and the choice ids of a multi field; `selected` marks the chosen
+// choices.
+export struct StreamFieldView {
+    key: string,
+    kind: FieldKind,
+    icon: IconName,
+    label: string,
+    value: string,
+    items: [string],
+    choices: [string],
+    choice-icons: [IconName],
+    selected: [bool],
+    current: int,
+    on: bool,
+    editable: bool,
+    changed: bool,
 }
 
 export struct FilterView {
@@ -92,7 +113,10 @@ export global StreamStrings {
     in property <string> apply;
     in property <string> chat;
     in property <string> done;
-    in property <string> edit-channel;
+    in property <string> details;
+    in property <string> back;
+    in property <string> tags;
+    in property <string> started;
     in property <string> edit;
     in property <string> save;
     in property <string> inactive;
@@ -135,6 +159,12 @@ export global StreamStrings {
     in property <string> partial-hint;
     in property <string> cancel;
     in property <string> close;
+    in property <string> thumbnail;
+    in property <string> change-thumbnail;
+    in property <string> add-tag;
+    in property <string> remove-tag;
+    in property <string> uptime;
+    in property <string> likes;
 }
 
 export global StreamUi {
@@ -165,7 +195,29 @@ export global StreamUi {
     in-out property <bool> details-open;
     in property <bool> saving;
     in-out property <StreamSourceView> channel;
+    // The open channel's fields, drafts included: beside the thumbnail, in
+    // the column grid, and across the full width.
+    in property <[StreamFieldView]> top-fields;
+    in property <[StreamFieldView]> short-fields;
+    in property <[StreamFieldView]> long-fields;
+    in property <image> thumbnail;
+    in property <bool> has-thumbnail;
+    in property <bool> thumbnail-editable;
+    in property <bool> thumbnail-changed;
+    // A draft differs from the platform.
+    in property <bool> dirty;
+    in property <string> likes;
+    in property <string> started;
     callback cancel-edit();
+    callback open-channel(string);
+    callback discard-changes();
+    // Each takes the field key.
+    callback field-edited(string, string);
+    callback tag-added(string, string);
+    callback tag-removed(string, int);
+    callback choice-toggled(string, int);
+    callback switch-toggled(string);
+    callback pick-thumbnail();
     in property <string> details-notice;
 
     callback search(string);
@@ -229,6 +281,10 @@ component StreamInput inherits Rectangle {
     in property <string> label;
     in property <bool> plain;
     in property <bool> search;
+    // The value differs from the platform's.
+    in property <bool> changed;
+    // The value can be selected and copied but not changed.
+    in property <bool> read-only;
     property <length> inset: Tokens.space-2 + (root.search ? Tokens.icon-ui + Tokens.space-1 : 0);
     if root.search: Icon {
         name: IconName.search;
@@ -245,8 +301,8 @@ component StreamInput inherits Rectangle {
     height: Tokens.control-height;
     border-radius: Tokens.radius-md;
     background: root.plain ? Tokens.surface-base : Tokens.surface-raised;
-    border-width: field.has-focus ? Tokens.line-indicator : Tokens.line-hairline;
-    border-color: field.has-focus ? Tokens.focus-ring : root.plain ? Tokens.surface-base.transparentize(100%) : Tokens.line-input;
+    border-width: field.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: field.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent : root.plain ? Tokens.surface-base.transparentize(100%) : root.read-only ? Tokens.line-soft : Tokens.line-input;
 
     Text {
         x: root.inset;
@@ -262,6 +318,7 @@ component StreamInput inherits Rectangle {
         width: max(0, parent.width - root.inset - Tokens.space-2);
         height: parent.height;
         single-line: true;
+        read-only: root.read-only;
         enabled: root.enabled;
         font-size: Tokens.font-size-ui;
         color: Tokens.text-body;
@@ -442,79 +499,6 @@ component Tool inherits Button {
     focusable: true;
 }
 
-component RuleSelector inherits Rectangle {
-    in property <int> kind;
-    in property <[string]> choices: [StreamStrings.contains, StreamStrings.author, StreamStrings.shorter];
-    callback changed-kind(int);
-    width: Tokens.space-9 + Tokens.space-7;
-    height: Tokens.control-height;
-    background: touch.has-hover ? Tokens.surface-hover : Tokens.surface-raised;
-    border-radius: Tokens.radius-md;
-    border-width: key.has-focus ? Tokens.line-indicator : Tokens.line-hairline;
-    border-color: key.has-focus ? Tokens.focus-ring : Tokens.line-input;
-    accessible-role: combobox;
-    accessible-label: root.choices[root.kind];
-    accessible-action-default => { choices-menu.show(); }
-    Text {
-        x: Tokens.space-2;
-        width: parent.width - Tokens.space-6;
-        vertical-alignment: center;
-        overflow: elide;
-        text: root.choices[root.kind];
-        color: Tokens.text-body;
-        font-size: Tokens.font-size-ui;
-    }
-    Icon {
-        name: IconName.chevron-down;
-        color: Tokens.text-muted;
-        x: parent.width - self.width - Tokens.space-2;
-    }
-    key := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow {
-                choices-menu.show();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { key.focus(); choices-menu.show(); }
-    }
-    choices-menu := PopupWindow {
-        x: 0;
-        y: root.height + Tokens.space-1;
-        width: root.width + Tokens.space-5;
-        Rectangle {
-            border-radius: Tokens.radius-md;
-            background: Tokens.surface-overlay;
-            border-width: Tokens.line-hairline;
-            border-color: Tokens.line-control;
-            drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
-            drop-shadow-blur: Tokens.shadow-anchored.blur;
-            drop-shadow-color: Tokens.shadow-anchored.color;
-            VerticalLayout {
-                padding: Tokens.space-1;
-                spacing: Tokens.space-1;
-                for choice[i] in root.choices: Button {
-                    kind: ButtonKind.ghost;
-                    focusable: true;
-                    pressed-state: root.kind == i;
-                    text: choice;
-                    show-icon: false;
-                    if root.kind == i: Icon {
-                        name: IconName.check;
-                        color: Tokens.text-accent;
-                        x: Tokens.space-2;
-                    }
-                    clicked => { root.changed-kind(i); choices-menu.close(); }
-                }
-            }
-        }
-    }
-}
-
 component VisibilitySwitch inherits Rectangle {
     in property <bool> checked;
     in property <bool> enabled: true;
@@ -553,11 +537,330 @@ component VisibilitySwitch inherits Rectangle {
     TouchArea { enabled: root.enabled; clicked => { key.focus(); root.toggle(); } }
 }
 
+component Destination inherits Button {
+    in property <bool> all;
+    in property <PlatformMark> mark;
+    icon-only: true;
+    show-icon: false;
+    focusable: true;
+    kind: ButtonKind.ghost;
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-2;
+        VerticalLayout {
+            alignment: center;
+            if root.all: Icon { name: IconName.message-square; color: root.ink; }
+            if !root.all: PlatformIcon { mark: root.mark; }
+        }
+        Text {
+            text: root.text;
+            horizontal-stretch: 1;
+            overflow: elide;
+            vertical-alignment: center;
+            color: root.ink;
+            font-size: Tokens.font-size-ui;
+        }
+        Rectangle {
+            width: Tokens.icon-ui;
+            if root.pressed-state: Icon { name: IconName.check; color: Tokens.text-accent; }
+        }
+    }
+}
+
+component ChannelSummary inherits HorizontalLayout {
+    in property <StreamSourceView> channel;
+    in property <bool> action;
+    in property <bool> named: true;
+    spacing: Tokens.space-2;
+    padding-left: root.action ? Tokens.space-2 : 0;
+    padding-right: root.action ? Tokens.space-2 : 0;
+    if root.named: VerticalLayout { alignment: center; PlatformIcon { mark: root.channel.mark; } }
+    if root.named: Heading {
+        text: root.channel.channel-name;
+        font-size: Tokens.font-size-ui;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    StatusMark {
+        label: root.channel.live-state == "" ? root.channel.connection : root.channel.live-state;
+        connected: root.channel.live;
+        dot-color: root.channel.failed ? Tokens.color-error : root.channel.pending ? Tokens.color-warning
+            : root.channel.live ? Tokens.color-success : Tokens.text-faint;
+    }
+    Rectangle { width: Tokens.icon-ui; Icon { name: IconName.eye; color: Tokens.text-muted; } }
+    Note {
+        text: root.channel.viewers == "" ? "—" : root.channel.viewers;
+        accessible-role: text;
+        accessible-label: StreamStrings.viewers + " " + self.text;
+        vertical-alignment: center;
+        horizontal-alignment: root.named ? right : left;
+        min-width: root.named ? Tokens.space-5 : 0;
+    }
+    if root.action: Rectangle {
+        width: Tokens.icon-ui;
+        Icon {
+            name: root.channel.editable ? IconName.pencil : IconName.chevron-right;
+            color: Tokens.text-body;
+        }
+    }
+}
+
+// A multi-line input with the same frame as `StreamInput`.
+component StreamArea inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> changed;
+    in property <bool> read-only;
+    in-out property <string> text <=> field.text;
+    callback edited(string);
+    forward-focus: field;
+    height: max(3 * Tokens.control-height, min(6 * Tokens.control-height, field.preferred-height + 2 * Tokens.space-2));
+    border-radius: Tokens.radius-md;
+    background: Tokens.surface-raised;
+    border-width: field.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: field.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent : root.read-only ? Tokens.line-soft : Tokens.line-input;
+    Flickable {
+        x: Tokens.space-2;
+        y: Tokens.space-2;
+        width: parent.width - 2 * Tokens.space-2;
+        height: parent.height - 2 * Tokens.space-2;
+        content-height: max(self.height, field.preferred-height);
+        field := TextInput {
+            width: parent.width;
+            single-line: false;
+            wrap: word-wrap;
+            read-only: root.read-only;
+            enabled: root.enabled;
+            font-size: Tokens.font-size-ui;
+            color: Tokens.text-body;
+            selection-background-color: Tokens.accent;
+            selection-foreground-color: Tokens.text-on-accent;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => { root.edited(self.text); }
+        }
+    }
+}
+
+// The field's name over its value. The icon is accent when the owner can
+// change the value and muted when the source only reads it.
+component FieldLabel inherits HorizontalLayout {
+    in property <string> text;
+    in property <IconName> mark;
+    in property <bool> editable;
+    spacing: Tokens.space-1;
+    alignment: start;
+    Rectangle { width: Tokens.icon-ui; Icon { name: root.mark; color: root.editable ? Tokens.text-accent : Tokens.text-muted; } }
+    Text {
+        text: root.text;
+        color: Tokens.text-body;
+        font-size: Tokens.font-size-ui;
+        font-weight: Tokens.font-weight-ui;
+        vertical-alignment: center;
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <IconName> icon;
+    in property <bool> show-icon;
+    in property <bool> on: true;
+    in property <bool> removable;
+    in property <bool> toggles;
+    in property <string> remove-label;
+    callback remove();
+    callback toggle();
+    height: Tokens.control-height - Tokens.space-1;
+    border-radius: Tokens.radius-sm;
+    background: root.on ? Tokens.badge-active-bg : touch.has-hover && root.toggles ? Tokens.control-hover-bg : Tokens.badge-neutral-bg;
+    accessible-role: checkbox;
+    accessible-enabled: root.toggles;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { if root.toggles { root.toggle(); } }
+    touch := TouchArea {
+        enabled: root.toggles;
+        mouse-cursor: root.toggles ? pointer : default;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: root.removable ? 0 : Tokens.space-2;
+        spacing: Tokens.space-1;
+        if root.show-icon: VerticalLayout { alignment: center; Icon { name: root.icon; color: root.on ? Tokens.text-accent : Tokens.text-muted; } }
+        Text {
+            text: root.text;
+            color: root.on ? Tokens.badge-active-fg : Tokens.badge-neutral-fg;
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+        }
+        if root.removable: Button {
+            text: root.remove-label + " " + root.text;
+            icon: IconName.x;
+            icon-only: true;
+            width: parent.height;
+            kind: ButtonKind.ghost;
+            focusable: true;
+            enabled: !StreamUi.saving;
+            clicked => { root.remove(); }
+        }
+    }
+}
+
+// One stream field: its label, then the value or its control.
+// One stream field: its label, then the value in the same control whether
+// the owner can change it or not. The label icon is accent when editable.
+component FieldRow inherits VerticalLayout {
+    in property <StreamFieldView> field;
+    private property <bool> edit: root.field.editable && !StreamUi.saving;
+    spacing: Tokens.space-1;
+    accessible-role: groupbox;
+    accessible-label: root.field.label;
+    FieldLabel { text: root.field.label; mark: root.field.icon; editable: root.field.editable; }
+    VerticalLayout {
+        alignment: center;
+        if root.field.kind == FieldKind.line || (root.field.kind == FieldKind.select && !root.field.editable): StreamInput {
+            label: root.field.label;
+            text: root.field.value;
+            read-only: !root.field.editable;
+            enabled: root.edit || !root.field.editable;
+            changed: root.field.changed;
+            edited(value) => { StreamUi.field-edited(root.field.key, value); }
+        }
+        if root.field.kind == FieldKind.block: StreamArea {
+            label: root.field.label;
+            text: root.field.value;
+            read-only: !root.field.editable;
+            enabled: root.edit || !root.field.editable;
+            changed: root.field.changed;
+            edited(value) => { StreamUi.field-edited(root.field.key, value); }
+        }
+        if root.field.kind == FieldKind.list: FlexboxLayout {
+            spacing-horizontal: Tokens.space-1;
+            spacing-vertical: Tokens.space-1;
+            for item[at] in root.field.items: Chip {
+                text: item;
+                on: false;
+                removable: root.field.editable;
+                remove-label: StreamStrings.remove-tag;
+                remove => { StreamUi.tag-removed(root.field.key, at); }
+            }
+            if root.field.editable: Rectangle {
+                width: Tokens.space-9 + Tokens.space-6;
+                height: Tokens.control-height - Tokens.space-1;
+                StreamInput {
+                    width: parent.width;
+                    height: parent.height;
+                    label: StreamStrings.add-tag;
+                    enabled: root.edit;
+                    accepted => { StreamUi.tag-added(root.field.key, self.text); self.text = ""; }
+                }
+            }
+            if root.field.changed: Rectangle {
+                width: Tokens.space-2;
+                height: Tokens.control-height - Tokens.space-1;
+                Rectangle { width: Tokens.space-1; height: self.width; border-radius: Tokens.radius-full; background: Tokens.accent; }
+            }
+        }
+        if root.field.kind == FieldKind.choice: HorizontalLayout {
+            spacing: Tokens.space-2;
+            alignment: start;
+            Group {
+                border-color: root.field.changed ? Tokens.accent : Tokens.line-soft;
+                for choice[at] in root.field.choices: Segment {
+                    text: choice;
+                    icon: root.field.choice-icons[at];
+                    show-icon: true;
+                    pressed-state: root.field.selected[at];
+                    enabled: root.edit || root.field.selected[at];
+                    focusable: root.field.editable;
+                    clicked => { if root.field.editable { StreamUi.choice-toggled(root.field.key, at); } }
+                }
+            }
+        }
+        if root.field.kind == FieldKind.multi: FlexboxLayout {
+            spacing-horizontal: Tokens.space-1;
+            spacing-vertical: Tokens.space-1;
+            for choice[at] in root.field.choices: Chip {
+                text: choice;
+                on: root.field.selected[at];
+                toggles: root.edit;
+                toggle => { StreamUi.choice-toggled(root.field.key, at); }
+            }
+        }
+        if root.field.kind == FieldKind.toggle: HorizontalLayout {
+            alignment: start;
+            VisibilitySwitch {
+                label: root.field.label;
+                checked: root.field.on;
+                enabled: root.edit;
+                toggle => { StreamUi.switch-toggled(root.field.key); }
+            }
+        }
+        if root.field.kind == FieldKind.select && root.field.editable: HorizontalLayout {
+            alignment: start;
+            Select {
+                choices: root.field.choices;
+                current: root.field.current;
+                label: root.field.label;
+                enabled: root.edit;
+                changed: root.field.changed;
+                picked(at) => { StreamUi.choice-toggled(root.field.key, at); }
+            }
+        }
+    }
+}
+
+// The broadcast preview. The owner of an editable thumbnail picks a new
+// image with the button beside it.
+component Thumbnail inherits VerticalLayout {
+    spacing: Tokens.space-1;
+    FieldLabel { text: StreamStrings.thumbnail; mark: IconName.image-up; editable: StreamUi.thumbnail-editable; }
+    HorizontalLayout {
+        spacing: Tokens.space-3;
+        alignment: start;
+        Rectangle {
+            width: 2 * Tokens.space-8;
+            height: self.width * 9 / 16;
+            border-radius: Tokens.radius-md;
+            clip: true;
+            background: Tokens.surface-raised;
+            border-width: StreamUi.thumbnail-changed ? Tokens.line-indicator : Tokens.line-hairline;
+            border-color: StreamUi.thumbnail-changed ? Tokens.accent : Tokens.line-soft;
+            if StreamUi.has-thumbnail: Image {
+                width: parent.width;
+                height: parent.height;
+                source: StreamUi.thumbnail;
+                image-fit: cover;
+                accessible-role: image;
+                accessible-label: StreamStrings.thumbnail;
+            }
+            if !StreamUi.has-thumbnail: Icon { name: IconName.image-up; color: Tokens.text-faint; }
+        }
+        if StreamUi.thumbnail-editable: VerticalLayout {
+            alignment: center;
+            Button {
+                text: StreamStrings.change-thumbnail;
+                icon: IconName.image-up;
+                kind: ButtonKind.normal;
+                focusable: true;
+                enabled: !StreamUi.saving;
+                clicked => { StreamUi.pick-thumbnail(); }
+            }
+        }
+    }
+}
+
 component StreamDialog inherits Rectangle {
     in property <bool> filters: StreamUi.filters-open;
-    private property <bool> editing: !root.filters && StreamUi.channel.id != "";
+    private property <bool> in-details: !root.filters && StreamUi.channel.id != "";
+    private property <bool> dirty: root.in-details && StreamUi.dirty;
+    private property <length> body-width: panel.width - 2 * Tokens.space-5;
+    private property <bool> show-thumbnail: StreamUi.has-thumbnail || StreamUi.thumbnail-editable;
     function back() {
-        if root.editing { if !StreamUi.saving { StreamUi.cancel-edit(); close.focus(); } }
+        if root.in-details { if !StreamUi.saving { StreamUi.cancel-edit(); close.focus(); } }
         else { root.dismiss(); }
     }
     background: Tokens.color-surface-0.darker(60%).transparentize(50%);
@@ -569,7 +872,7 @@ component StreamDialog inherits Rectangle {
         }
     }
     panel := FocusScope {
-        width: min(parent.width - 2 * Tokens.space-3, root.filters ? 6 * Tokens.space-9 - Tokens.space-6 : 5 * Tokens.space-9 - Tokens.space-4);
+        width: min(parent.width - 2 * Tokens.space-3, root.filters ? 6 * Tokens.space-9 - Tokens.space-6 : root.in-details ? 5 * Tokens.space-9 + Tokens.space-4 : 5 * Tokens.space-9 - Tokens.space-4);
         height: min(parent.height - 2 * Tokens.space-3, layout.preferred-height);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -582,16 +885,30 @@ component StreamDialog inherits Rectangle {
         }
         Rectangle {
             border-radius: Tokens.radius-lg;
-            border-width: Tokens.line-hairline;
-            border-color: Tokens.line-control;
             background: Tokens.surface-overlay;
+            border-width: Tokens.shadow-modal.ring-width;
+            border-color: Tokens.shadow-modal.ring-color;
+            drop-shadow-offset-y: Tokens.shadow-modal.offset-y;
+            drop-shadow-blur: Tokens.shadow-modal.blur;
+            drop-shadow-color: Tokens.shadow-modal.color;
+        }
+        // Scroll position, drawn in the right inset so it never covers a field.
+        if body.content-height > body.height: Rectangle {
+            x: parent.width - (Tokens.space-5 + self.width) / 2;
+            y: body.y + (-body.content-y) * body.height / body.content-height;
+            width: Tokens.space-1;
+            height: body.height * body.height / body.content-height;
+            border-radius: Tokens.radius-full;
+            background: Tokens.line-control;
         }
         layout := VerticalLayout {
-            padding: Tokens.space-4;
+            padding: Tokens.space-5;
             spacing: Tokens.space-3;
             HorizontalLayout {
+                spacing: Tokens.space-2;
+                if root.in-details: VerticalLayout { alignment: center; PlatformIcon { mark: StreamUi.channel.mark; } }
                 title := Heading {
-                    text: root.filters ? StreamStrings.filter-title : root.editing ? StreamStrings.edit-channel : StreamStrings.current-stream;
+                    text: root.filters ? StreamStrings.filter-title : root.in-details ? StreamUi.channel.channel-name : StreamStrings.current-stream;
                     font-size: Tokens.font-size-h3;
                     overflow: elide;
                     vertical-alignment: center;
@@ -605,7 +922,7 @@ component StreamDialog inherits Rectangle {
                 }
             }
             RuleLine {}
-            Flickable {
+            body := Flickable {
                 vertical-stretch: 1;
                 preferred-height: content.preferred-height;
                 content-width: self.width;
@@ -614,80 +931,56 @@ component StreamDialog inherits Rectangle {
                 content := VerticalLayout {
                     width: parent.width;
                     spacing: Tokens.space-3;
-                    if !root.filters && !root.editing: VerticalLayout {
-                        spacing: Tokens.space-3;
+                    if !root.filters && !root.in-details: VerticalLayout {
+                        spacing: Tokens.space-1;
                         for row[i] in StreamUi.sources: VerticalLayout {
                             spacing: Tokens.space-1;
                             if i > 0: RuleLine {}
-                            HorizontalLayout {
-                                spacing: Tokens.space-2;
-                                VerticalLayout { alignment: center; PlatformIcon { mark: row.mark; } }
-                                Heading {
-                                    text: row.name;
-                                    font-size: Tokens.font-size-ui;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
-                                }
-                                if row.can-edit-title || row.can-edit-category: Tool {
-                                    text: StreamStrings.edit;
-                                    icon: IconName.pencil;
-                                    clicked => { StreamUi.channel = row; }
-                                }
-                                if !row.can-edit-title && !row.can-edit-category: Note {
-                                    text: StreamStrings.readonly;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            if row.stream-title != "": Text {
-                                text: row.stream-title;
-                                wrap: word-wrap;
-                                font-size: Tokens.font-size-ui;
-                                color: Tokens.text-body;
-                            }
-                            if row.category != "": Note { text: row.category; wrap: word-wrap; }
-                            Note {
-                                text: row.connection + (row.live-state == "" ? "" : " · " + row.live-state)
-                                    + (row.viewers == "" ? "" : " · " + StreamStrings.viewers + " " + row.viewers)
-                                    + (row.started == "" ? "" : " · " + row.started);
-                                wrap: word-wrap;
-                                color: row.live ? Tokens.badge-success-fg : Tokens.text-muted;
+                            Button {
+                                text: (row.editable ? StreamStrings.edit : StreamStrings.details) + " " + row.channel-name;
+                                tooltip: row.editable ? StreamStrings.edit : StreamStrings.details;
+                                icon-only: true;
+                                show-icon: false;
+                                focusable: true;
+                                kind: ButtonKind.ghost;
+                                height: Tokens.space-7;
+                                clicked => { StreamUi.open-channel(row.id); }
+                                ChannelSummary { channel: row; action: true; }
                             }
                         }
                     }
-                    if root.editing: VerticalLayout {
-                        spacing: Tokens.space-3;
+                    if root.in-details: VerticalLayout {
+                        spacing: Tokens.space-4;
                         HorizontalLayout {
                             spacing: Tokens.space-2;
-                            PlatformIcon { mark: StreamUi.channel.mark; }
-                            Heading {
-                                text: StreamUi.channel.name;
-                                font-size: Tokens.font-size-ui;
-                                horizontal-stretch: 1;
-                                overflow: elide;
+                            alignment: start;
+                            ChannelSummary { channel: StreamUi.channel; named: false; }
+                            if StreamUi.likes != "": HorizontalLayout {
+                                spacing: Tokens.space-1;
+                                accessible-role: text;
+                                accessible-label: StreamStrings.likes + " " + StreamUi.likes;
+                                Rectangle { width: Tokens.icon-ui; Icon { name: IconName.thumbs-up; color: Tokens.text-muted; } }
+                                Note { text: StreamUi.likes; vertical-alignment: center; }
+                            }
+                            if StreamUi.started != "": HorizontalLayout {
+                                spacing: Tokens.space-1;
+                                accessible-role: text;
+                                accessible-label: StreamStrings.uptime + " " + StreamUi.started;
+                                Rectangle { width: Tokens.icon-ui; Icon { name: IconName.clock; color: Tokens.text-muted; } }
+                                Note { text: StreamUi.started; vertical-alignment: center; }
                             }
                         }
-                        if StreamUi.channel.can-edit-title: VerticalLayout {
-                            spacing: Tokens.space-1;
-                            Note { text: StreamStrings.stream-title; }
-                            StreamInput {
-                                init => { self.focus(); }
-                                label: StreamStrings.stream-title;
-                                text: StreamUi.channel.stream-title;
-                                enabled: !StreamUi.saving;
-                                edited(value) => { StreamUi.channel.stream-title = value; }
+                        for field in StreamUi.top-fields: FieldRow { field: field; }
+                        if StreamUi.short-fields.length > 0: FlexboxLayout {
+                            spacing-horizontal: Tokens.space-4;
+                            spacing-vertical: Tokens.space-4;
+                            for field in StreamUi.short-fields: FieldRow {
+                                field: field;
+                                width: field.kind == FieldKind.choice ? root.body-width : (root.body-width - Tokens.space-4) / 2;
                             }
                         }
-                        if StreamUi.channel.can-edit-category: VerticalLayout {
-                            spacing: Tokens.space-1;
-                            Note { text: StreamStrings.category; }
-                            StreamInput {
-                                label: StreamStrings.category;
-                                text: StreamUi.channel.category;
-                                enabled: !StreamUi.saving;
-                                edited(value) => { StreamUi.channel.category = value; }
-                            }
-                        }
+                        for field in StreamUi.long-fields: FieldRow { field: field; }
+                        if root.show-thumbnail: Thumbnail {}
                     }
                     if root.filters: VerticalLayout {
                         spacing: Tokens.space-3;
@@ -711,9 +1004,12 @@ component StreamDialog inherits Rectangle {
                             if rule.kind >= 0: HorizontalLayout {
                                 horizontal-stretch: 1;
                                 spacing: Tokens.space-2;
-                                RuleSelector {
-                                    kind: rule.kind;
-                                    changed-kind(value) => {
+                                Select {
+                                    width: Tokens.space-9 + Tokens.space-7;
+                                    choices: [StreamStrings.contains, StreamStrings.author, StreamStrings.shorter];
+                                    current: rule.kind;
+                                    label: self.choices[rule.kind];
+                                    picked(value) => {
                                         if rule.kind != value { rule.kind = value; rule.value = ""; }
                                         condition.focus();
                                     }
@@ -775,21 +1071,21 @@ component StreamDialog inherits Rectangle {
                     clicked => { StreamUi.reset-filters(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if root.filters || root.editing: Button {
+                if root.filters || root.dirty: Button {
                     text: StreamStrings.cancel;
                     show-icon: false;
                     kind: ButtonKind.ghost;
                     focusable: true;
                     enabled: !StreamUi.saving;
-                    clicked => { root.back(); }
+                    clicked => { if root.dirty { StreamUi.discard-changes(); } else { root.back(); } }
                 }
                 Button {
-                    text: root.filters ? StreamStrings.apply : root.editing ? StreamStrings.save : StreamStrings.done;
+                    text: root.filters ? StreamStrings.apply : root.dirty ? StreamStrings.save : root.in-details ? StreamStrings.back : StreamStrings.done;
                     show-icon: false;
                     kind: ButtonKind.primary;
                     focusable: true;
                     enabled: !StreamUi.saving;
-                    clicked => { if root.filters { StreamUi.apply-filters(); } else if root.editing { StreamUi.save-details(); } else { root.dismiss(); } }
+                    clicked => { if root.filters { StreamUi.apply-filters(); } else if root.dirty { StreamUi.save-details(); } else { root.back(); } }
                 }
             }
         }
@@ -1109,29 +1405,19 @@ export component StreamPage inherits Rectangle {
                     padding: Tokens.space-2;
                     spacing: Tokens.space-1;
                     Note { text: StreamStrings.send-to; }
-                    Button {
+                    Destination {
                         text: StreamStrings.all-writable;
-                        icon: IconName.message-square;
-                        kind: ButtonKind.ghost;
+                        all: true;
                         pressed-state: StreamUi.target-index == 0;
-                        focusable: true;
                         enabled: StreamUi.can-send;
                         clicked => { StreamUi.target-index = 0; destinations.close(); composer.focus(); }
                     }
-                    for source in StreamUi.sources: HorizontalLayout {
-                        spacing: Tokens.space-1;
-                        VerticalLayout { alignment: center; PlatformIcon { mark: source.mark; } }
-                        Button {
-                            horizontal-stretch: 1;
-                            text: source.name + (source.writable ? "" : " · " + StreamStrings.readonly);
-                            kind: ButtonKind.ghost;
-                            icon: IconName.check;
-                            show-icon: StreamUi.target-index == source.target-index;
-                            pressed-state: StreamUi.target-index == source.target-index;
-                            focusable: true;
-                            enabled: source.writable;
-                            clicked => { StreamUi.target-index = source.target-index; destinations.close(); composer.focus(); }
-                        }
+                    for source in StreamUi.sources: Destination {
+                        text: source.name + (source.writable ? "" : " · " + StreamStrings.readonly);
+                        mark: source.mark;
+                        pressed-state: StreamUi.target-index == source.target-index;
+                        enabled: source.writable;
+                        clicked => { StreamUi.target-index = source.target-index; destinations.close(); composer.focus(); }
                     }
                 }
             }
