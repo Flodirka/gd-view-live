@@ -358,6 +358,32 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
         let error = running.source.edit_stream(refused).await.unwrap_err();
         assert_eq!(error.code, CoreErrorCode::StreamEditRefused);
     }
+
+    // A scheduled video stays private: the whole edit is refused before any
+    // write, so the title does not change either.
+    standin.answer(
+        "GET /videos",
+        Answer::Json(
+            200,
+            json!({ "items": [{
+                "id": "video_one_1",
+                "snippet": { "channelId": "UCown", "title": "Old title", "categoryId": "20" },
+                "status": { "privacyStatus": "private", "publishAt": "2027-01-01T10:00:00Z" },
+            }] }),
+        ),
+    );
+    running.source.refresh_stream().await.unwrap();
+    let error = running
+        .source
+        .edit_stream(StreamEdit {
+            title: Some("Changed".into()),
+            visibility: Some(StreamVisibility::Public),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, CoreErrorCode::StreamEditRefused);
+    assert_eq!(standin.seen("PUT /videos").len(), 2);
 }
 
 #[tokio::test]

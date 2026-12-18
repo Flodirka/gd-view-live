@@ -1384,6 +1384,39 @@ mod tests {
                 can_send: false,
             },
         });
+        // A stream source with every capability and every field filled.
+        events.push(CoreEvent::StreamSnapshot {
+            snapshot: StreamSnapshot {
+                revision: 1,
+                viewers_total: 3,
+                partial: false,
+                sources: vec![crate::stream::StreamSource {
+                    source_id: SourceId(1),
+                    adapter_id: "test".into(),
+                    stream: crate::stream::StreamCapabilities {
+                        read: vec![crate::stream::StreamField::Thumbnail],
+                        edit: vec![crate::stream::StreamEditField::Thumbnail],
+                        labels: vec!["Gambling".into()],
+                        thumbnail_max_bytes: Some(1024),
+                    },
+                    fields: crate::stream::StreamFields {
+                        live: Some(true),
+                        title: Some("Title".into()),
+                        category: Some("Category".into()),
+                        tags: Some(vec!["tag".into()]),
+                        viewers: Some(3),
+                        started_at: Some("2026-01-01T10:00:00Z".into()),
+                        description: Some("Description".into()),
+                        language: Some("en".into()),
+                        visibility: Some(crate::stream::StreamVisibility::Unlisted),
+                        likes: Some(7),
+                        labels: Some(vec!["Gambling".into()]),
+                        branded: Some(false),
+                        thumbnail: Some("https://example.test/preview.jpg".into()),
+                    },
+                }],
+            },
+        });
         for event in events {
             let wire = serde_json::to_value(&event).unwrap();
             let errors: Vec<String> = validator

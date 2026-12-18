@@ -2181,7 +2181,7 @@
  "stream.remove_tag": "Удалить тег",
  "stream.uptime": "В эфире",
  "stream.images": "Изображения (JPEG, PNG)",
- "stream.thumbnail_invalid": "Выберите изображение JPEG или PNG.",
+ "stream.thumbnail_invalid": "Выберите изображение JPEG или PNG такого размера, который принимает канал.",
  "stream.saved": "Сохранено.",
  "stream.unavailable": "Нет данных",
  "stream.send": "Отправить",

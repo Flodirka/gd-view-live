@@ -66,6 +66,30 @@ pub struct StreamCapabilities {
     /// Content label ids the source can set, when it edits labels.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The largest thumbnail file the source takes, when it edits the
+    /// thumbnail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_max_bytes: Option<u32>,
+}
+
+impl StreamCapabilities {
+    /// The content type of `image` when it is a JPEG or PNG within the
+    /// declared size, else `None`.
+    pub fn thumbnail_type(&self, image: &[u8]) -> Option<&'static str> {
+        let max = self
+            .thumbnail_max_bytes
+            .map_or(usize::MAX, |max| max as usize);
+        if image.is_empty() || image.len() > max {
+            return None;
+        }
+        if image.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Some("image/jpeg")
+        } else if image.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some("image/png")
+        } else {
+            None
+        }
+    }
 }
 
 /// A full report from this source. `None` means unavailable. Start time uses
@@ -226,5 +250,32 @@ impl StreamConsumer {
 impl Drop for StreamConsumer {
     fn drop(&mut self) {
         self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamCapabilities;
+
+    #[test]
+    fn only_a_jpeg_or_png_within_the_declared_size_is_a_thumbnail() {
+        let stream = StreamCapabilities {
+            thumbnail_max_bytes: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(
+            stream.thumbnail_type(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            stream.thumbnail_type(b"\x89PNG\r\n\x1a\n"),
+            Some("image/png")
+        );
+        assert_eq!(stream.thumbnail_type(b"GIF89a"), None);
+        assert_eq!(stream.thumbnail_type(&[]), None);
+        assert_eq!(
+            stream.thumbnail_type(&[0xFF, 0xD8, 0xFF, 0, 0, 0, 0, 0, 0]),
+            None
+        );
     }
 }

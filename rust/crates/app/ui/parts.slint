@@ -389,7 +389,7 @@ export component Select inherits Rectangle {
             Flickable {
                 content-width: self.width;
                 content-height: menu.preferred-height;
-                viewport-y: root.current > 4 ? -(root.current - 4) * (Tokens.control-height + Tokens.space-1) : 0;
+                content-y: root.current > 4 ? -(root.current - 4) * (Tokens.control-height + Tokens.space-1) : 0;
                 menu := VerticalLayout {
                     width: parent.width;
                     padding: Tokens.space-1;

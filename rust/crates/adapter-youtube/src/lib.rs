@@ -184,6 +184,7 @@ impl Adapter for YouTube {
                 ],
                 edit: stream::EDIT_FIELDS.to_vec(),
                 labels: vec![],
+                thumbnail_max_bytes: Some(stream::MAX_THUMBNAIL_BYTES),
             }),
         }
     }

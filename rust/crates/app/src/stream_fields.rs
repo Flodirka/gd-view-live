@@ -392,6 +392,7 @@ mod tests {
                 read: vec![StreamField::Title, StreamField::Likes, StreamField::Labels],
                 edit,
                 labels: vec!["Gambling".into(), "SexualThemes".into()],
+                thumbnail_max_bytes: None,
             },
             fields: StreamFields {
                 title: Some("Night stream".into()),

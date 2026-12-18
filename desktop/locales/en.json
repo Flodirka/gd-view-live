@@ -2183,7 +2183,7 @@
  "stream.remove_tag": "Remove tag",
  "stream.uptime": "Live for",
  "stream.images": "Images (JPEG, PNG)",
- "stream.thumbnail_invalid": "Choose a JPEG or PNG image.",
+ "stream.thumbnail_invalid": "Choose a JPEG or PNG image within the size this channel accepts.",
  "stream.saved": "Saved.",
  "stream.unavailable": "Unavailable",
  "stream.send": "Send",

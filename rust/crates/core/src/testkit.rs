@@ -371,6 +371,7 @@ impl Adapter for TestAdapter {
                     ],
                     edit: vec![StreamEditField::Title],
                     labels: vec![],
+                    thumbnail_max_bytes: None,
                 }),
         }
     }

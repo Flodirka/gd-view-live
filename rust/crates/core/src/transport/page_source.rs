@@ -38,6 +38,7 @@ impl WebsiteData {
                 read: self.stream_read.to_vec(),
                 edit: vec![],
                 labels: vec![],
+                thumbnail_max_bytes: None,
             }),
         }
     }

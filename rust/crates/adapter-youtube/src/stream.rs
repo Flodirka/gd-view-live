@@ -9,7 +9,9 @@
 use crate::api::{Api, Endpoints};
 use crate::{ADAPTER_ID, WRITE_SCOPE};
 use gdv_core::adapter::{AccountRole, ApiSignin};
-use gdv_core::stream::{StreamEdit, StreamEditField, StreamFields, StreamVisibility};
+use gdv_core::stream::{
+    StreamCapabilities, StreamEdit, StreamEditField, StreamFields, StreamVisibility,
+};
 use gdv_core::{CoreError, CoreErrorCode, Kit};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -51,7 +53,7 @@ pub const EDIT_FIELDS: &[StreamEditField] = &[
 ];
 
 /// Largest thumbnail `thumbnails.set` takes.
-const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_THUMBNAIL_BYTES: u32 = 2 * 1024 * 1024;
 
 /// What the reads and edits need, known once the source found its
 /// broadcast.
@@ -217,12 +219,27 @@ impl StreamState {
             Some(image) => Some((image_type(&image).ok_or_else(refused)?, image)),
             None => None,
         };
+        // Every check that refuses runs before the first write.
+        // A scheduled publish time keeps the video private (`youtube.html` 6234).
+        let scheduled = video.pointer("/status/publishAt").is_some();
+        if edit
+            .visibility
+            .is_some_and(|visibility| scheduled && visibility != StreamVisibility::Private)
+        {
+            return Err(refused());
+        }
         let mut changes = Map::new();
         if let Some(title) = edit.title.as_deref().map(str::trim) {
             if title.is_empty() {
                 return Err(refused());
             }
             changes.insert("title".into(), Value::from(title));
+        }
+        if let Some(language) = edit.language.as_deref().map(str::trim) {
+            if language.is_empty() {
+                return Err(refused());
+            }
+            changes.insert("defaultAudioLanguage".into(), Value::from(language));
         }
         if let Some(category) = edit.category.as_deref().map(str::trim) {
             let id = api.category_id(category).await?.ok_or_else(|| {
@@ -244,12 +261,6 @@ impl StreamState {
         if let Some(description) = edit.description {
             changes.insert("description".into(), Value::from(description.trim()));
         }
-        if let Some(language) = edit.language.as_deref().map(str::trim) {
-            if language.is_empty() {
-                return Err(refused());
-            }
-            changes.insert("defaultAudioLanguage".into(), Value::from(language));
-        }
         if !changes.is_empty() {
             let snippet = writable(&video["snippet"], WRITABLE, &changes);
             let stored = api.update_snippet(&access.video_id, snippet).await?;
@@ -261,11 +272,6 @@ impl StreamState {
             }
         }
         if let Some(visibility) = edit.visibility {
-            // A scheduled publish time keeps the video private (`youtube.html` 6234).
-            let scheduled = video.pointer("/status/publishAt").is_some();
-            if scheduled && visibility != StreamVisibility::Private {
-                return Err(refused());
-            }
             let mut change = Map::new();
             change.insert(
                 "privacyStatus".into(),
@@ -292,16 +298,11 @@ fn text(video: &Value, pointer: &str) -> Option<String> {
 
 /// The content type of a JPEG or PNG that `thumbnails.set` takes.
 pub fn image_type(image: &[u8]) -> Option<&'static str> {
-    if image.is_empty() || image.len() > MAX_THUMBNAIL_BYTES {
-        return None;
+    StreamCapabilities {
+        thumbnail_max_bytes: Some(MAX_THUMBNAIL_BYTES),
+        ..StreamCapabilities::default()
     }
-    if image.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if image.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else {
-        None
-    }
+    .thumbnail_type(image)
 }
 
 /// The part to write back: every writable field as stored, then the
@@ -352,7 +353,7 @@ mod tests {
         assert_eq!(image_type(b"GIF89a"), None);
         assert_eq!(image_type(&[]), None);
         let mut big = vec![0xFF, 0xD8, 0xFF];
-        big.resize(MAX_THUMBNAIL_BYTES + 1, 0);
+        big.resize(MAX_THUMBNAIL_BYTES as usize + 1, 0);
         assert_eq!(image_type(&big), None);
     }
 

@@ -716,10 +716,24 @@ impl Presentation {
         else {
             return;
         };
+        // The source's declared limits decide which file it takes.
+        let stream = ui
+            .get_channel()
+            .id
+            .parse()
+            .ok()
+            .and_then(|id| self.stream.borrow().current_stream(SourceId(id)).cloned())
+            .map(|source| source.stream)
+            .unwrap_or_default();
+        let max = stream
+            .thumbnail_max_bytes
+            .map_or(MAX_THUMBNAIL_FILE, u64::from)
+            .min(MAX_THUMBNAIL_FILE);
         let image = std::fs::metadata(&path)
             .ok()
-            .filter(|meta| meta.len() <= MAX_THUMBNAIL_FILE)
-            .and_then(|_| std::fs::read(&path).ok());
+            .filter(|meta| meta.len() <= max)
+            .and_then(|_| std::fs::read(&path).ok())
+            .filter(|bytes| stream.thumbnail_type(bytes).is_some());
         let Some((bytes, picture)) = image
             .and_then(|bytes| crate::chat_images::preview(&bytes).map(|picture| (bytes, picture)))
         else {

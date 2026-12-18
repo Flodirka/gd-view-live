@@ -242,6 +242,7 @@ impl Adapter for Twitch {
                     .iter()
                     .map(|label| label.to_string())
                     .collect(),
+                thumbnail_max_bytes: None,
             }),
         }
     }
