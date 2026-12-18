@@ -8,7 +8,9 @@
 //! command and event a screen or an adapter uses, under stable snake-case names
 //! (`docs/CONTRACT.md`, Names). A serialized event carries its name in `event`.
 
-use crate::adapter::{AccountRole, SourceId, SourceInfo, SourceInput, SourceMode, SourceState};
+use crate::adapter::{
+    AccountRole, SendFlags, SourceId, SourceInfo, SourceInput, SourceMode, SourceState,
+};
 use crate::error::{CoreError, CoreErrorCode};
 use crate::hub::SendResult;
 use crate::logging::LogEntry;
@@ -297,7 +299,7 @@ pub enum CoreCommand {
     Send {
         source_id: SourceId,
         text: String,
-        bot: bool,
+        flags: SendFlags,
         reply: oneshot::Sender<Result<SendResult, CoreError>>,
     },
     /// Sign in one mode of an adapter. The vault and the Edge flow are T149
@@ -737,11 +739,44 @@ impl CoreHandle {
         text: &str,
         bot: bool,
     ) -> Result<SendResult, CoreError> {
-        let text = text.to_string();
-        self.request(|reply| CoreCommand::Send {
+        self.post(
             source_id,
             text,
-            bot,
+            SendFlags {
+                bot,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Start every destination before waiting for a slow channel's receipt.
+    pub async fn send_to_channels(
+        &self,
+        sources: &[SourceId],
+        text: &str,
+        parent: Option<String>,
+    ) -> Vec<(SourceId, Result<SendResult, CoreError>)> {
+        futures_util::future::join_all(sources.iter().map(|&id| {
+            let flags = SendFlags {
+                bot: false,
+                reply_parent: parent.clone(),
+            };
+            async move { (id, self.post(id, text, flags).await) }
+        }))
+        .await
+    }
+
+    async fn post(
+        &self,
+        source_id: SourceId,
+        text: &str,
+        flags: SendFlags,
+    ) -> Result<SendResult, CoreError> {
+        self.request(|reply| CoreCommand::Send {
+            source_id,
+            text: text.to_owned(),
+            flags,
             reply,
         })
         .await
@@ -1049,7 +1084,7 @@ mod tests {
                 id: SourceId(1),
                 edit: StreamEdit {
                     title: Some("Title".into()),
-                    category: None,
+                    ..Default::default()
                 },
                 reply: oneshot::channel().0,
             },
@@ -1088,7 +1123,7 @@ mod tests {
             "send" => CoreCommand::Send {
                 source_id: SourceId(1),
                 text: String::new(),
-                bot: false,
+                flags: SendFlags::default(),
                 reply: oneshot::channel().0,
             },
             "signin_start" => CoreCommand::SigninStart {
@@ -1347,6 +1382,39 @@ mod tests {
                 enabled: true,
                 send: true,
                 can_send: false,
+            },
+        });
+        // A stream source with every capability and every field filled.
+        events.push(CoreEvent::StreamSnapshot {
+            snapshot: StreamSnapshot {
+                revision: 1,
+                viewers_total: 3,
+                partial: false,
+                sources: vec![crate::stream::StreamSource {
+                    source_id: SourceId(1),
+                    adapter_id: "test".into(),
+                    stream: crate::stream::StreamCapabilities {
+                        read: vec![crate::stream::StreamField::Thumbnail],
+                        edit: vec![crate::stream::StreamEditField::Thumbnail],
+                        labels: vec!["Gambling".into()],
+                        thumbnail_max_bytes: Some(1024),
+                    },
+                    fields: crate::stream::StreamFields {
+                        live: Some(true),
+                        title: Some("Title".into()),
+                        category: Some("Category".into()),
+                        tags: Some(vec!["tag".into()]),
+                        viewers: Some(3),
+                        started_at: Some("2026-01-01T10:00:00Z".into()),
+                        description: Some("Description".into()),
+                        language: Some("en".into()),
+                        visibility: Some(crate::stream::StreamVisibility::Unlisted),
+                        likes: Some(7),
+                        labels: Some(vec!["Gambling".into()]),
+                        branded: Some(false),
+                        thumbnail: Some("https://example.test/preview.jpg".into()),
+                    },
+                }],
             },
         });
         for event in events {

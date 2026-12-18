@@ -223,6 +223,7 @@ async fn edits_require_declaration_and_current_adapter_authorization() {
     let edit = StreamEdit {
         title: Some(" Confirmed title ".into()),
         category: None,
+        ..Default::default()
     };
     assert_eq!(
         core.stream_edit(id, edit.clone()).await.unwrap_err().code,
@@ -275,6 +276,7 @@ async fn edits_require_declaration_and_current_adapter_authorization() {
     let disconnected_edit = StreamEdit {
         title: Some("Disconnected".into()),
         category: None,
+        ..Default::default()
     };
     assert_eq!(
         core.stream_edit(id, disconnected_edit)

@@ -17,8 +17,9 @@
     {"stream_subscribe": false},
     {"event": "stream_snapshot", "snapshot": {"revision": 0, "sources": [], "viewers_total": 0, "partial": false}},
     {"event": "stream_snapshot", "snapshot": {"revision": 2, "viewers_total": 0, "partial": false, "sources": [
-      {"source_id": 71, "adapter_id": "test", "stream": {"read": ["live", "title", "viewers"], "edit": ["title"]},
-       "fields": {"live": true, "title": "Example", "category": null, "viewers": 0, "started_at": null}}
+      {"source_id": 71, "adapter_id": "test", "stream": {"read": ["live", "title", "viewers"], "edit": ["title"], "labels": []},
+       "fields": {"live": true, "title": "Example", "category": null, "tags": null, "viewers": 0, "started_at": null,
+         "description": null, "language": null, "visibility": null, "likes": null, "labels": null, "branded": null, "thumbnail": null}}
     ]}}
   ]
 }

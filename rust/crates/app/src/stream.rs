@@ -3,7 +3,7 @@
 use gdv_core::htmltag::{get_attrs, parse_attr, scan, TagSink};
 use gdv_core::{
     CoreError, CoreErrorCode, CoreEvent, CoreHandle, SendResult, SourceId, SourceInfo, SourceState,
-    StreamEdit, StreamEditField, StreamSnapshot, StreamSource, StreamSubscription,
+    StreamEdit, StreamSnapshot, StreamSource, StreamSubscription,
 };
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -46,6 +46,9 @@ pub enum Target {
 pub struct Reply {
     pub message: MessageId,
     pub mention: String,
+    pub source: SourceId,
+    pub quote: String,
+    parent: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,15 +60,13 @@ pub enum ComposeError {
 pub struct SendRequest {
     sources: Vec<SourceId>,
     text: String,
+    parent: Option<String>,
 }
 
 impl SendRequest {
     pub async fn send(self, core: &CoreHandle) -> Vec<(SourceId, Result<SendResult, CoreError>)> {
-        let mut results = Vec::with_capacity(self.sources.len());
-        for source in self.sources {
-            results.push((source, core.send_text(source, &self.text, false).await));
-        }
-        results
+        core.send_to_channels(&self.sources, &self.text, self.parent)
+            .await
     }
 }
 
@@ -84,6 +85,7 @@ impl EditRequest {
 pub struct StreamModel {
     history: VecDeque<ChatRow>,
     history_limit: usize,
+    pub filters: Vec<gdv_core::stream_filters::Rule>,
     next_id: u64,
     search: String,
     follow: bool,
@@ -104,6 +106,7 @@ impl StreamModel {
         Self {
             history: VecDeque::new(),
             history_limit: history_limit.max(1),
+            filters: Vec::new(),
             next_id: 0,
             search: String::new(),
             follow: true,
@@ -118,7 +121,15 @@ impl StreamModel {
     /// Search preserves message identities and does not change retained history.
     pub fn rows(&self) -> impl Iterator<Item = &ChatRow> {
         let matches = |row: &&ChatRow| match row {
-            ChatRow::Message(message) => message.search_text.contains(&self.search),
+            ChatRow::Message(message) => {
+                message.search_text.contains(&self.search)
+                    && gdv_core::stream_filters::visible(
+                        &self.filters,
+                        message.source.map(|id| id.0),
+                        &message.payload,
+                        false,
+                    )
+            }
             ChatRow::Skipped(_) => true,
         };
         self.history
@@ -130,6 +141,11 @@ impl StreamModel {
                     .filter(|row| !matches!(row, ChatRow::Message(message) if message.pinned)),
             )
             .filter(matches)
+    }
+
+    pub fn clear_chat(&mut self) {
+        self.history.clear();
+        self.new_messages = 0;
     }
 
     pub fn set_search(&mut self, query: &str) {
@@ -188,7 +204,7 @@ impl StreamModel {
         self.reply.as_ref()
     }
 
-    pub fn begin_reply(&mut self, id: MessageId, current: Target) -> Option<Target> {
+    pub fn begin_reply(&mut self, id: MessageId) -> Option<Target> {
         let message = self.history.iter().find_map(|row| match row {
             ChatRow::Message(message) if message.id == id => Some(message),
             _ => None,
@@ -203,9 +219,18 @@ impl StreamModel {
         if mention.is_empty() {
             return None;
         }
-        let target = message.source.map_or(current, Target::One);
+        let source = message.source?;
+        let target = Target::One(source);
         self.reply = Some(Reply {
             message: id,
+            source,
+            parent: gdv_core::runner::platform_message_id(&message.payload).or_else(|| {
+                message.payload["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            }),
+            quote: message.text.chars().take(100).collect(),
             mention: mention.to_owned(),
         });
         Some(target)
@@ -220,6 +245,9 @@ impl StreamModel {
         if text.is_empty() {
             return Err(ComposeError::Empty);
         }
+        let target = self
+            .reply()
+            .map_or(target, |reply| Target::One(reply.source));
         let sources: Vec<_> = self
             .writable_sources()
             .filter(|id| match target {
@@ -234,7 +262,11 @@ impl StreamModel {
             || text.to_owned(),
             |reply| format!("@{} {text}", reply.mention),
         );
-        Ok(SendRequest { sources, text })
+        Ok(SendRequest {
+            sources,
+            text,
+            parent: self.reply().and_then(|r| r.parent.clone()),
+        })
     }
 
     pub fn prepare_edit(
@@ -251,11 +283,7 @@ impl StreamModel {
             .current_stream(source)
             .map(|row| row.stream.edit.as_slice());
         if source_info.state != SourceState::Connected
-            || !allowed.is_some_and(|fields| {
-                (edit.title.is_some() || edit.category.is_some())
-                    && (edit.title.is_none() || fields.contains(&StreamEditField::Title))
-                    && (edit.category.is_none() || fields.contains(&StreamEditField::Category))
-            })
+            || !allowed.is_some_and(|fields| edit.allowed(fields))
         {
             return Err(CoreError::new(CoreErrorCode::StreamEditRefused));
         }
@@ -522,7 +550,9 @@ fn decode_entity(entity: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gdv_core::{CoreCommand, SourceInput, SourceMode, StreamCapabilities, StreamFields};
+    use gdv_core::{
+        CoreCommand, SourceInput, SourceMode, StreamCapabilities, StreamEditField, StreamFields,
+    };
     use serde_json::json;
     use tokio::sync::{broadcast, mpsc};
 
@@ -576,6 +606,7 @@ mod tests {
                 "adapter": "fixture",
                 "chatname": "Viewer",
                 "username": "viewer_login",
+                "meta": {"messageId":"parent-a"},
                 "chatmessage": text,
                 "nameColor": "#123456",
                 "chatbadges": [{"type":"img", "src":"https://example.test/badge.png"}],
@@ -657,24 +688,34 @@ mod tests {
         let ChatRow::Message(row) = model.rows().next().unwrap() else {
             panic!("expected message")
         };
-        assert_eq!(
-            model.begin_reply(row.id, Target::All),
-            Some(Target::One(SourceId(1)))
-        );
+        assert_eq!(model.begin_reply(row.id), Some(Target::One(SourceId(1))));
         assert_eq!(model.reply().unwrap().mention, "viewer_login");
 
         assert_eq!(
             model.prepare_send(Target::All, "   ").err(),
             Some(ComposeError::Empty)
         );
+        assert_eq!(model.reply().unwrap().quote, "hello");
+        let send = model.prepare_send(Target::All, "  hello ").unwrap();
+        assert_eq!(send.sources, [SourceId(1)]);
+        assert_eq!(
+            model
+                .prepare_send(Target::One(SourceId(2)), "hello")
+                .unwrap()
+                .sources,
+            [SourceId(1)]
+        );
+        assert_eq!(send.text, "@viewer_login hello");
+        assert_eq!(send.parent.as_deref(), Some("parent-a"));
+        model.cancel_reply();
         assert_eq!(
             model.prepare_send(Target::One(SourceId(3)), "hello").err(),
             Some(ComposeError::NoWritableSource)
         );
-        let send = model.prepare_send(Target::All, "  hello ").unwrap();
-        assert_eq!(send.sources, [SourceId(1), SourceId(2)]);
-        assert_eq!(send.text, "@viewer_login hello");
-        model.cancel_reply();
+        assert_eq!(
+            model.prepare_send(Target::All, "hello").unwrap().sources,
+            [SourceId(1), SourceId(2)]
+        );
         assert_eq!(
             model.prepare_send(Target::All, "hello").unwrap().text,
             "hello"
@@ -690,7 +731,8 @@ mod tests {
                 SourceId(1),
                 StreamEdit {
                     title: Some("new".into()),
-                    category: None
+                    category: None,
+                    ..Default::default()
                 }
             )
             .is_ok());
@@ -700,7 +742,8 @@ mod tests {
                     SourceId(1),
                     StreamEdit {
                         title: Some("new".into()),
-                        category: Some("blocked".into())
+                        category: Some("blocked".into()),
+                        ..Default::default()
                     }
                 )
                 .err()
@@ -715,7 +758,8 @@ mod tests {
                     SourceId(1),
                     StreamEdit {
                         title: Some("blocked".into()),
-                        category: None
+                        category: None,
+                        ..Default::default()
                     }
                 )
                 .err()
@@ -794,13 +838,14 @@ mod tests {
                 let Some(CoreCommand::Send {
                     source_id,
                     text,
-                    bot,
+                    flags,
                     reply,
                 }) = commands.recv().await
                 else {
                     panic!("expected send")
                 };
-                assert_eq!((source_id, text.as_str(), bot), (id, "test", false));
+                assert_eq!(flags.reply_parent, None);
+                assert_eq!((source_id, text.as_str(), flags.bot), (id, "test", false));
                 let outcome = if id == SourceId(1) {
                     Ok(SendResult {
                         accepted_parts: 1,
@@ -823,6 +868,7 @@ mod tests {
         let changes = StreamEdit {
             title: Some("new".into()),
             category: None,
+            ..Default::default()
         };
         let request = model.prepare_edit(SourceId(1), changes.clone()).unwrap();
         let (result, ()) = tokio::join!(request.save(&core), async {

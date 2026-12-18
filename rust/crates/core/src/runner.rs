@@ -163,7 +163,7 @@ pub(crate) fn sender_and_text(payload: &Value) -> (&str, &str) {
 /// The platform's own id of a message, `meta.messageId`, as the capture
 /// scripts set it (`app/sources/twitch.js:1671`, `app/sources/youtube.js:1750`)
 /// and the hub reads it (`app/background.js:5766-5768`, `:14461`).
-fn platform_message_id(payload: &Value) -> Option<String> {
+pub fn platform_message_id(payload: &Value) -> Option<String> {
     match payload.get("meta")?.get("messageId")? {
         Value::String(id) if !id.is_empty() => Some(id.clone()),
         Value::Number(id) => Some(id.to_string()),

@@ -20,7 +20,7 @@ use gdv_core::adapter::{
     Source, SourceInput, SourceMode, SourceSink, Support, WebsiteSignin,
 };
 use gdv_core::adapter::{InsertInto, Submit, WebsiteChat, WebsiteData};
-use gdv_core::stream::{StreamCapabilities, StreamEditField, StreamField};
+use gdv_core::stream::{StreamCapabilities, StreamField};
 use gdv_core::{CoreError, Kit};
 
 const WEBSITE: WebsiteData = WebsiteData {
@@ -29,6 +29,15 @@ const WEBSITE: WebsiteData = WebsiteData {
         capture_script: include_str!("website.js"),
     },
     stream_script: Some(include_str!("website-stream.js")),
+    stream_read: &[
+        StreamField::Live,
+        StreamField::Title,
+        StreamField::Category,
+        StreamField::Tags,
+        StreamField::Viewers,
+        StreamField::Description,
+        StreamField::Thumbnail,
+    ],
     insert: InsertInto {
         input_selector: "yt-live-chat-text-input-field-renderer #input[contenteditable]",
         submit: Submit::Key("Enter"),
@@ -164,10 +173,18 @@ impl Adapter for YouTube {
                     StreamField::Live,
                     StreamField::Title,
                     StreamField::Category,
+                    StreamField::Tags,
                     StreamField::Viewers,
                     StreamField::StartedAt,
+                    StreamField::Description,
+                    StreamField::Language,
+                    StreamField::Visibility,
+                    StreamField::Likes,
+                    StreamField::Thumbnail,
                 ],
-                edit: vec![StreamEditField::Title],
+                edit: stream::EDIT_FIELDS.to_vec(),
+                labels: vec![],
+                thumbnail_max_bytes: Some(stream::MAX_THUMBNAIL_BYTES),
             }),
         }
     }

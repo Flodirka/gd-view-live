@@ -191,8 +191,11 @@ pub struct InsertInto {
 pub struct WebsiteData {
     pub chat: WebsiteChat,
     pub insert: InsertInto,
-    /// Optional async expression taking the bound channel and returning live, title and viewers.
+    /// Optional async expression taking the bound channel and returning a
+    /// `StreamFields` report.
     pub stream_script: Option<&'static str>,
+    /// The fields the stream script reads.
+    pub stream_read: &'static [crate::stream::StreamField],
 }
 
 /// Website sign-in data (`docs/PLATFORMS.md`, Website transport, Sign-in).
@@ -329,10 +332,12 @@ string_enum! {
 }
 
 /// What travels with an outgoing message beside its text.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SendFlags {
     /// The message comes from a bot, not from the operator.
     pub bot: bool,
+    /// Original platform message id, when the adapter supports native replies.
+    pub reply_parent: Option<String>,
 }
 
 /// A source identifier assigned by the hub when a source starts.

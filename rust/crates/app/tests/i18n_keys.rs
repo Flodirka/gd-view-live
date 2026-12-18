@@ -215,6 +215,7 @@ const RUST_SOURCES: &[&str] = &[
     "../rust/crates/app/src/ports.rs",
     "../rust/crates/app/src/preferences_ui.rs",
     "../rust/crates/app/src/stream_ui.rs",
+    "../rust/crates/app/src/stream_fields.rs",
     "../rust/crates/app/src/sources.rs",
 ];
 
@@ -232,6 +233,19 @@ const RUST_COMPUTED_KEYS: &[(&str, &[&str])] = &[
     (
         "../rust/crates/app/src/sources.rs",
         &["sources.choice.youtube_sticker_images"],
+    ),
+    // Content label names by the label ids sources report.
+    (
+        "../rust/crates/app/src/stream_fields.rs",
+        &[
+            "stream.label.DebatedSocialIssuesAndPolitics",
+            "stream.label.DrugsIntoxication",
+            "stream.label.SexualThemes",
+            "stream.label.ViolentGraphic",
+            "stream.label.Gambling",
+            "stream.label.ProfanityVulgarity",
+            "stream.label.MatureGame",
+        ],
     ),
 ];
 

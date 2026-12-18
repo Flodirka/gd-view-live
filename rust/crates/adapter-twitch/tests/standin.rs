@@ -1187,7 +1187,7 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
         tokens: main_account(),
         users: case_users("affiliate"),
         stream: live_stream("2026-12-09T18:00:00Z", 0),
-        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game" }),
+        channel: json!({ "title": "Channel title", "game_id": "1", "game_name": "Old game", "tags": ["Art", "Coop"] }),
         categories: json!([
             { "id": "2", "name": "Just Chatting Extra" },
             { "id": "3", "name": "Just Chatting" }
@@ -1218,13 +1218,22 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
             live: Some(true),
             title: Some("Channel title".into()),
             category: Some("Old game".into()),
+            tags: Some(vec!["Art".into(), "Coop".into()]),
             viewers: Some(0),
             started_at: Some("2026-12-09T18:00:00Z".into()),
+            ..Default::default()
         }
     );
     assert_eq!(
         source.stream.edit,
-        vec![StreamEditField::Title, StreamEditField::Category]
+        vec![
+            StreamEditField::Title,
+            StreamEditField::Category,
+            StreamEditField::Tags,
+            StreamEditField::Language,
+            StreamEditField::Labels,
+            StreamEditField::Branded,
+        ]
     );
     assert_eq!((snapshot.viewers_total, snapshot.partial), (0, false));
     core.wait_broadcast(id, true).await;
@@ -1262,6 +1271,7 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
             StreamEdit {
                 title: Some("  New title ".into()),
                 category: Some("just chatting".into()),
+                ..Default::default()
             },
         )
         .await
@@ -1287,6 +1297,62 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
     );
     assert_eq!(snapshot.sources[0].fields.live, Some(false));
 
+    // Tags are the full new list; labels switch every settable label.
+    core.handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                tags: Some(vec![" Art ".into(), "art".into(), "".into()]),
+                language: Some("DE".into()),
+                labels: Some(vec!["Gambling".into()]),
+                branded: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let patch = standin
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|r| r.method == "PATCH")
+        .expect("a second channel edit");
+    let labels: Vec<_> = gdv_adapter_twitch::stream::LABELS
+        .iter()
+        .map(|id| json!({ "id": id, "is_enabled": *id == "Gambling" }))
+        .collect();
+    assert_eq!(
+        patch.body,
+        json!({ "tags": ["Art"], "broadcaster_language": "de",
+            "content_classification_labels": labels, "is_branded_content": true })
+    );
+    let refused = core
+        .handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                labels: Some(vec!["MatureGame".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CoreErrorCode::StreamEditRefused);
+
+    // A tag Twitch does not take refuses the edit before the request.
+    let refused = core
+        .handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                tags: Some(vec!["co-op".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CoreErrorCode::StreamEditRefused);
+
     let error = core
         .handle
         .stream_edit(
@@ -1294,6 +1360,7 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
             StreamEdit {
                 title: Some("  ".into()),
                 category: Some("Just Chatting Extra".into()),
+                ..Default::default()
             },
         )
         .await
@@ -1305,7 +1372,7 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
             .iter()
             .filter(|request| request.method == "PATCH")
             .count(),
-        1,
+        2,
         "an empty title must refuse the whole edit"
     );
 
@@ -1315,6 +1382,7 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
             StreamEdit {
                 title: Some("Title after clearing category".into()),
                 category: Some("  ".into()),
+                ..Default::default()
             },
         )
         .await
@@ -1343,6 +1411,7 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
             StreamEdit {
                 title: None,
                 category: Some("No such game".into()),
+                ..Default::default()
             },
         )
         .await
@@ -1532,6 +1601,7 @@ async fn a_poll_read_from_before_an_edit_keeps_the_confirmed_title() {
             StreamEdit {
                 title: Some("New title".into()),
                 category: None,
+                ..Default::default()
             },
         )
         .await
@@ -1578,6 +1648,7 @@ async fn a_source_without_the_edit_scope_is_read_only() {
             StreamEdit {
                 title: Some("New title".into()),
                 category: None,
+                ..Default::default()
             },
         )
         .await
@@ -1687,17 +1758,23 @@ async fn a_saved_source_binds_only_the_signed_in_channel() {
             core.published_within(Duration::from_millis(500)).await,
             ["signed-in channel"]
         );
-        core.handle.send_text(id, "reply", false).await.unwrap();
+        let replies = core
+            .handle
+            .send_to_channels(&[id], "reply", Some("msg-one".into()))
+            .await;
+        assert!(replies[0].1.is_ok());
         core.handle.send_text(id, "bot reply", true).await.unwrap();
         let requests = standin.requests();
         assert!(requests.iter().any(|r| r.path == "/helix/users?id=1001"));
         assert!(!requests.iter().any(|r| r.path.contains("other_channel")));
         assert!(requests.iter().any(|r| r.path == "/helix/chat/messages"
             && r.body["broadcaster_id"] == "1001"
-            && r.body["sender_id"] == "1001"));
+            && r.body["sender_id"] == "1001"
+            && r.body["reply_parent_message_id"] == "msg-one"));
         assert!(requests.iter().any(|r| r.path == "/helix/chat/messages"
             && r.body["broadcaster_id"] == "1001"
-            && r.body["sender_id"] == "1002"));
+            && r.body["sender_id"] == "1002"
+            && r.body.get("reply_parent_message_id").is_none()));
         core.handle.shutdown().await.unwrap();
     }
 }

@@ -636,7 +636,9 @@ impl Sender {
                 *bot = Some(read);
             }
             if let Some(Some(account)) = bot.as_ref() {
-                let result = self.post(AccountRole::Bot, account, channel_id, text).await;
+                let result = self
+                    .post(AccountRole::Bot, account, channel_id, text, None)
+                    .await;
                 if result
                     .as_ref()
                     .is_err_and(|e| e.code == CoreErrorCode::SessionExpired)
@@ -660,7 +662,14 @@ impl Sender {
                 json!({ "missing_scope": "user:write:chat" }),
             ));
         }
-        self.post(AccountRole::Main, main, channel_id, text).await
+        self.post(
+            AccountRole::Main,
+            main,
+            channel_id,
+            text,
+            flags.reply_parent.as_deref(),
+        )
+        .await
     }
 
     async fn post(
@@ -669,6 +678,7 @@ impl Sender {
         account: &Main,
         channel_id: &str,
         text: &str,
+        parent: Option<&str>,
     ) -> Result<(), CoreError> {
         // The vault changes before the hub processes the restart request.
         // Refuse the old token even in that interval.
@@ -678,7 +688,7 @@ impl Sender {
         }
         account
             .helix
-            .send_chat(channel_id, &account.account.user_id, text)
+            .send_chat(channel_id, &account.account.user_id, text, parent)
             .await
     }
 }

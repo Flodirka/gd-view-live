@@ -297,7 +297,17 @@
                   "type": "object",
                   "additionalProperties": false,
                   "minProperties": 1,
-                  "properties": {"title": {"type": "string"}, "category": {"type": "string"}}
+                  "properties": {
+                    "title": {"type": "string"},
+                    "category": {"type": "string"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "description": {"type": "string"},
+                    "language": {"type": "string"},
+                    "visibility": {"$ref": "#/$defs/stream_visibility"},
+                    "labels": {"type": "array", "items": {"type": "string"}},
+                    "branded": {"type": "boolean"},
+                    "thumbnail": {"type": "array", "description": "The bytes of a JPEG or PNG image, within the source's thumbnail_max_bytes.", "items": {"type": "integer", "minimum": 0, "maximum": 255}}
+                  }
                 }
               }
             }
@@ -1656,13 +1666,21 @@
         "fields": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["live", "title", "category", "viewers", "started_at"],
+          "required": ["live", "title", "category", "tags", "viewers", "started_at", "description", "language", "visibility", "likes", "labels", "branded", "thumbnail"],
           "properties": {
             "live": {"type": ["boolean", "null"]},
             "title": {"type": ["string", "null"]},
             "category": {"type": ["string", "null"]},
+            "tags": {"type": ["array", "null"], "items": {"type": "string"}},
             "viewers": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},
-            "started_at": {"type": ["string", "null"], "format": "date-time"}
+            "started_at": {"type": ["string", "null"], "format": "date-time"},
+            "description": {"type": ["string", "null"]},
+            "language": {"type": ["string", "null"], "description": "The platform's language code."},
+            "visibility": {"oneOf": [{"$ref": "#/$defs/stream_visibility"}, {"type": "null"}]},
+            "likes": {"type": ["integer", "null"], "minimum": 0},
+            "labels": {"type": ["array", "null"], "description": "The platform's content label ids that are on.", "items": {"type": "string"}},
+            "branded": {"type": ["boolean", "null"]},
+            "thumbnail": {"type": ["string", "null"], "format": "uri", "description": "A web address of the stream preview."}
           }
         }
       }
@@ -1670,12 +1688,15 @@
     "stream_capabilities": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["read", "edit"],
+      "required": ["read", "edit", "labels"],
       "properties": {
-        "read": {"type": "array", "uniqueItems": true, "items": {"enum": ["live", "title", "category", "viewers", "started_at"]}},
-        "edit": {"type": "array", "uniqueItems": true, "items": {"enum": ["title", "category"]}}
+        "read": {"type": "array", "uniqueItems": true, "items": {"enum": ["live", "title", "category", "tags", "viewers", "started_at", "description", "language", "visibility", "likes", "labels", "branded", "thumbnail"]}},
+        "edit": {"type": "array", "uniqueItems": true, "items": {"enum": ["title", "category", "tags", "description", "language", "visibility", "labels", "branded", "thumbnail"]}},
+        "labels": {"type": "array", "uniqueItems": true, "description": "Content label ids the source can set, when it edits labels.", "items": {"type": "string"}},
+        "thumbnail_max_bytes": {"type": "integer", "minimum": 1, "description": "The largest thumbnail file the source takes, when it edits the thumbnail. Absent: no declared limit."}
       }
     },
+    "stream_visibility": {"enum": ["public", "unlisted", "private"]},
     "capability": {
       "description": "A capability path (docs/CONTRACT.md, Names).",
       "enum": [

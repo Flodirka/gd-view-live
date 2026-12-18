@@ -11,6 +11,8 @@ use serde_json::{json, Map, Value};
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub api: String,
+    /// The media upload address (`thumbnails.set`).
+    pub upload: String,
     /// Google's Super Sticker list (`stickers::LIST_URL`).
     pub stickers: String,
 }
@@ -19,6 +21,7 @@ impl Default for Endpoints {
     fn default() -> Self {
         Self {
             api: "https://www.googleapis.com/youtube/v3".into(),
+            upload: "https://www.googleapis.com/upload/youtube/v3".into(),
             stickers: crate::stickers::LIST_URL.into(),
         }
     }
@@ -299,12 +302,16 @@ impl Api {
         )
     }
 
-    /// One video with its snippet and live details (`videos.list`, 1 unit).
+    /// One video with its snippet, live details, status and counts
+    /// (`videos.list`, 1 unit for any parts).
     pub async fn video(&self, video_id: &str) -> Result<Option<Value>, CoreError> {
         let answer = self
             .get(
                 "videos",
-                &[("part", "snippet,liveStreamingDetails"), ("id", video_id)],
+                &[
+                    ("part", "snippet,liveStreamingDetails,status,statistics"),
+                    ("id", video_id),
+                ],
             )
             .await?;
         Ok(first(answer))
@@ -375,12 +382,79 @@ impl Api {
             .and_then(|item| item.pointer("/snippet/title")?.as_str().map(str::to_string)))
     }
 
+    /// The id of the assignable video category with this name, case
+    /// ignored, else the first that contains it (`resolveVideoCategoryId`,
+    /// `youtube.html` 6274; `videoCategories.list`, 1 unit). A number is an id
+    /// already.
+    pub async fn category_id(&self, name: &str) -> Result<Option<String>, CoreError> {
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(Some(name.to_string()));
+        }
+        let answer = self
+            .get(
+                "videoCategories",
+                &[("part", "snippet"), ("regionCode", "US")],
+            )
+            .await?;
+        let items = answer["items"].as_array().cloned().unwrap_or_default();
+        let name = name.to_lowercase();
+        let title = |item: &Value| {
+            item.pointer("/snippet/title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_lowercase()
+        };
+        let assignable: Vec<_> = items
+            .iter()
+            .filter(|item| item.pointer("/snippet/assignable") != Some(&Value::Bool(false)))
+            .collect();
+        Ok(assignable
+            .iter()
+            .find(|item| title(item) == name)
+            .or_else(|| assignable.iter().find(|item| title(item).contains(&name)))
+            .and_then(|item| item["id"].as_str())
+            .map(str::to_string))
+    }
+
     /// Write a video's snippet (`videos.update part=snippet`, 50 units). The
     /// answer is the stored video.
     pub async fn update_snippet(&self, video_id: &str, snippet: Value) -> Result<Value, CoreError> {
         let body = json!({ "id": video_id, "snippet": snippet });
         self.send("PUT", "videos", &[("part", "snippet")], &body)
             .await
+    }
+
+    /// Write a video's status (`videos.update part=status`, 50 units). The
+    /// answer is the stored video.
+    pub async fn update_status(&self, video_id: &str, status: Value) -> Result<Value, CoreError> {
+        let body = json!({ "id": video_id, "status": status });
+        self.send("PUT", "videos", &[("part", "status")], &body)
+            .await
+    }
+
+    /// Upload a JPEG or PNG as the video's thumbnail (`thumbnails.set`, 50
+    /// units).
+    pub async fn set_thumbnail(
+        &self,
+        video_id: &str,
+        image: Vec<u8>,
+        mime: &str,
+    ) -> Result<Value, CoreError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([("videoId", video_id), ("uploadType", "media")])
+            .finish();
+        let address = format!(
+            "{}/thumbnails/set?{query}",
+            self.endpoints.upload.trim_end_matches('/')
+        );
+        let request = HttpRequest {
+            method: "POST",
+            url: address,
+            headers: vec![("content-type".into(), mime.into())],
+            body: image,
+        }
+        .bearer(&self.token);
+        checked(http::request(request).await?)
     }
 }
 

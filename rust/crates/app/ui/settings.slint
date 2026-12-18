@@ -54,6 +54,26 @@ export component SettingsButton inherits Button {
     @children
 }
 
+// A segmented control: one Segment per option inside a Group.
+export component Segment inherits SettingsButton {
+    kind: ButtonKind.ghost;
+    radius-left: Tokens.radius-sm;
+    radius-right: Tokens.radius-sm;
+    min-width: 0;
+    @children
+}
+
+export component Group inherits Rectangle {
+    border-width: Tokens.line-hairline;
+    border-color: Tokens.line-soft;
+    border-radius: Tokens.radius-md;
+    HorizontalLayout {
+        padding: Tokens.space-1;
+        spacing: Tokens.line-indicator;
+        @children
+    }
+}
+
 component SettingsTopic inherits SettingsButton {
     in property <bool> wrap-label;
     kind: ButtonKind.ghost;
@@ -348,6 +368,7 @@ export component StatusMark inherits HorizontalLayout {
     in property <string> label;
     in property <bool> connected;
     in property <bool> small: true;
+    in property <color> dot-color: root.connected ? Tokens.color-success : Tokens.text-faint;
 
     alignment: start;
     spacing: Tokens.space-1;
@@ -359,7 +380,7 @@ export component StatusMark inherits HorizontalLayout {
         height: self.width;
         y: (parent.height - self.height) / 2;
         border-radius: Tokens.radius-full;
-        background: root.connected ? Tokens.color-success : Tokens.text-faint;
+        background: root.dot-color;
     }
     Text {
         text: root.label;

@@ -1,4 +1,5 @@
-//! Chat images for the Stream view: emotes and badge images. Each address is
+//! Chat images for the Stream view: emotes and badge images, and the stream
+//! preview of the channel details. Each address is
 //! fetched once through the core HTTP client (the upstream guard applies),
 //! decoded off the window thread into one strip of frames, and kept by
 //! address. An animated image plays from its strip by the chat clock: its
@@ -37,6 +38,12 @@ const MAX_ENTRIES: usize = 512;
 const MAX_FETCHES: usize = 4;
 /// Browsers show a frame of 10 ms or less for 100 ms.
 const SHORT_FRAME_MS: u32 = 10;
+/// Largest side of a stream preview the decoder accepts, in pixels.
+const MAX_PREVIEW_SIDE: u32 = 4096;
+/// Largest decoded stream preview: one 4096 × 4096 RGBA image.
+const MAX_PREVIEW_DECODE_BYTES: u64 = 64 * 1024 * 1024;
+/// Stream previews are scaled down to this width.
+const PREVIEW_WIDTH: u32 = 480;
 const DEFAULT_FRAME_MS: u32 = 100;
 
 /// A decoded image: `frames` frames of `width` × `height` side by side, and
@@ -177,6 +184,53 @@ async fn fetch(address: &str) -> Option<Picture> {
         .success()
         .ok()?;
     decode(&response.body)
+}
+
+/// A stream preview: a still JPEG, PNG, GIF or WebP, at most `PREVIEW_WIDTH`
+/// wide.
+pub fn preview(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_PREVIEW_SIDE);
+    limits.max_image_height = Some(MAX_PREVIEW_SIDE);
+    limits.max_alloc = Some(MAX_PREVIEW_DECODE_BYTES);
+    reader.limits(limits);
+    let mut picture = reader.decode().ok()?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    if width > PREVIEW_WIDTH {
+        let scaled = (u64::from(height) * u64::from(PREVIEW_WIDTH) / u64::from(width)).max(1);
+        picture = resize(&picture, PREVIEW_WIDTH, scaled as u32, FilterType::Triangle);
+    }
+    let (width, height) = picture.dimensions();
+    Some(SharedPixelBuffer::clone_from_slice(
+        picture.as_raw(),
+        width,
+        height,
+    ))
+}
+
+/// Fetch and decode a stream preview off the window thread, through the
+/// core HTTP client.
+pub fn fetch_preview(
+    address: String,
+) -> tokio::sync::oneshot::Receiver<Option<SharedPixelBuffer<Rgba8Pixel>>> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        let picture = runtime.block_on(async {
+            let response = http::request(HttpRequest::get(&address)).await.ok()?;
+            preview(&response.success().ok()?.body)
+        });
+        let _ = done.send(picture);
+    });
+    result
 }
 
 fn limits() -> Limits {
@@ -343,6 +397,22 @@ mod tests {
             .unwrap();
         let picture = decode(&png).expect("decodes");
         assert_eq!((picture.width, picture.height), (128, MAX_FRAME_HEIGHT));
+    }
+
+    #[test]
+    fn a_wide_preview_scales_to_the_preview_width() {
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &[0; 960 * 540 * 4],
+                960,
+                540,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        let picture = preview(&png).unwrap();
+        assert_eq!((picture.width(), picture.height()), (480, 270));
+        assert!(preview(b"not an image").is_none());
     }
 
     #[test]

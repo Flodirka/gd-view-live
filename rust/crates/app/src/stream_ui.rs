@@ -6,15 +6,16 @@ use crate::sources::{platform, status_key};
 use crate::stream::{
     Change, ChatRow, ComposeError, ContentPart, MessageId, StreamFeed, StreamModel, Target,
 };
+use crate::stream_fields::{self, Slot};
 use crate::{
-    AppWindow, ChatClock, ChatPart, StreamChatView, StreamDetailsView, StreamSourceView,
+    AppWindow, ChatClock, ChatPart, FilterView, StreamChatView, StreamFieldView, StreamSourceView,
     StreamStrings, StreamUi,
 };
-use gdv_core::{
-    CoreErrorCode, CoreHandle, SourceId, SourceInfo, SourceMode, StreamEdit, StreamEditField,
-};
+use gdv_core::stream_filters::{self, Match, Rule};
+use gdv_core::{CoreErrorCode, CoreHandle, SourceId, SourceInfo, SourceMode, StreamEditField};
 use slint::{
-    Color, ComponentHandle, Model, ModelRc, SharedString, StyledText, Timer, TimerMode, VecModel,
+    Color, ComponentHandle, Image, Model, ModelRc, SharedString, StyledText, Timer, TimerMode,
+    VecModel,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -41,13 +42,97 @@ struct Presentation {
     rows: Rc<VecModel<StreamChatView>>,
     keys: RefCell<Vec<RowKey>>,
     targets: RefCell<Vec<SourceId>>,
-    details: Cell<Option<SourceId>>,
-    edit_baseline: RefCell<StreamEdit>,
+    rules: Rc<VecModel<FilterView>>,
     images: ChatImages,
     /// Rows in `rows` that show an animated image.
     animated: Cell<usize>,
     clock: Timer,
+    /// The open channel's rows by slot, drafts included.
+    fields: [Rc<VecModel<StreamFieldView>>; 3],
+    /// The open channel's rows as the platform reports them.
+    originals: RefCell<Vec<StreamFieldView>>,
+    /// The open channel's draft and preview loads.
+    thumbnail: Rc<Thumbnail>,
 }
+
+#[derive(Default)]
+struct Thumbnail {
+    bytes: RefCell<Option<Vec<u8>>>,
+    /// The address of the preview shown or loading.
+    preview: RefCell<String>,
+    /// Picks and remote previews can finish in either order.
+    pick: Cell<u64>,
+    fetch: Cell<u64>,
+}
+
+impl Thumbnail {
+    fn reset(&self, ui: &StreamUi<'_>) {
+        self.pick.set(self.pick.get() + 1);
+        self.fetch.set(self.fetch.get() + 1);
+        self.bytes.borrow_mut().take();
+        self.preview.borrow_mut().clear();
+        ui.set_thumbnail_pending(false);
+        ui.set_thumbnail_changed(false);
+        ui.set_thumbnail(Image::default());
+        ui.set_has_thumbnail(false);
+        ui.set_dirty(false);
+        ui.set_details_notice("".into());
+    }
+
+    fn set_editable(&self, ui: &StreamUi<'_>, editable: bool) {
+        if !editable && ui.get_thumbnail_editable() {
+            self.reset(ui);
+        }
+        ui.set_thumbnail_editable(editable);
+    }
+
+    fn begin_pick(&self, ui: &StreamUi<'_>) -> u64 {
+        self.pick.set(self.pick.get() + 1);
+        ui.set_thumbnail_pending(true);
+        self.pick.get()
+    }
+
+    fn finish_pick(
+        &self,
+        ui: &StreamUi<'_>,
+        pick: u64,
+        image: Option<(Vec<u8>, Image)>,
+        invalid: SharedString,
+    ) {
+        if self.pick.get() != pick {
+            return;
+        }
+        ui.set_thumbnail_pending(false);
+        if ui.get_saving() || !ui.get_thumbnail_editable() {
+            return;
+        }
+        let Some((bytes, picture)) = image else {
+            ui.set_details_notice(invalid);
+            return;
+        };
+        // A remote preview already in flight must not cover the local draft.
+        self.fetch.set(self.fetch.get() + 1);
+        ui.set_details_notice("".into());
+        ui.set_thumbnail(picture);
+        ui.set_has_thumbnail(true);
+        ui.set_thumbnail_changed(true);
+        *self.bytes.borrow_mut() = Some(bytes);
+        ui.set_dirty(true);
+    }
+
+    fn finish_preview(&self, ui: &StreamUi<'_>, fetch: u64, image: Image) {
+        if self.fetch.get() == fetch {
+            ui.set_thumbnail(image);
+            ui.set_has_thumbnail(true);
+        }
+    }
+}
+
+const SLOTS: [Slot; 3] = [Slot::Top, Slot::Short, Slot::Long];
+
+/// The largest image file the thumbnail picker reads when the source
+/// declares no limit.
+const MAX_THUMBNAIL_FILE: u64 = 50 * 1024 * 1024;
 
 macro_rules! bind {
     ($ui:ident, $state:ident, $method:ident, $callback:expr) => {{
@@ -67,17 +152,23 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         rows: Rc::new(VecModel::default()),
         keys: RefCell::new(Vec::new()),
         targets: RefCell::new(Vec::new()),
-        details: Cell::new(None),
-        edit_baseline: RefCell::new(StreamEdit::default()),
+        rules: Rc::new(VecModel::default()),
         images,
         animated: Cell::new(0),
         clock: Timer::default(),
+        fields: Default::default(),
+        originals: RefCell::default(),
+        thumbnail: Rc::default(),
     });
 
     let ui = window.global::<StreamUi>();
     ui.set_rows(ModelRc::from(this.rows.clone()));
+    ui.set_rules(ModelRc::from(this.rules.clone()));
     ui.set_targets(model(vec![this.text("shell.all_writable_channels")]));
     ui.set_viewers_total(this.text("stream.unavailable"));
+    ui.set_top_fields(ModelRc::from(this.fields[0].clone()));
+    ui.set_short_fields(ModelRc::from(this.fields[1].clone()));
+    ui.set_long_fields(ModelRc::from(this.fields[2].clone()));
 
     bind!(ui, this, on_search, move |query: SharedString| {
         this.stream.borrow_mut().set_search(&query);
@@ -92,6 +183,7 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
             if window.global::<StreamUi>().get_sending() {
                 return;
             }
+            this.notice("".into(), false);
             this.begin_reply(&value);
         }
     });
@@ -119,28 +211,106 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     bind!(ui, this, on_send, move || {
         this.send();
     });
-    bind!(ui, this, on_open_details, move |value: SharedString| {
-        if let Ok(value) = value.parse() {
-            this.open_details(SourceId(value));
+    bind!(ui, this, on_open_details, move || {
+        if let Some(window) = this.window.upgrade() {
+            let ui = window.global::<StreamUi>();
+            ui.invoke_cancel_edit();
+            ui.set_details_open(true);
         }
-    });
-    bind!(ui, this, on_close_details, move || {
-        this.close_details();
-    });
-    bind!(ui, this, on_edit_details, move || {
-        this.edit_details();
     });
     bind!(ui, this, on_cancel_edit, move || {
         if let Some(window) = this.window.upgrade() {
             let ui = window.global::<StreamUi>();
-            if !ui.get_saving() {
-                ui.set_editing(false);
-                ui.set_details_notice("".into());
+            ui.set_channel(Default::default());
+            this.thumbnail.reset(&ui);
+            for model in &this.fields {
+                model.set_vec(Vec::new());
             }
         }
     });
-    bind!(ui, this, on_save_details, move || {
-        this.save_details();
+    bind!(ui, this, on_open_channel, move |id: SharedString| {
+        if let Some(window) = this.window.upgrade() {
+            let ui = window.global::<StreamUi>();
+            if let Some(channel) = ui.get_sources().iter().find(|row| row.id == id) {
+                ui.invoke_cancel_edit();
+                ui.set_channel(channel);
+                this.publish_details(true);
+            }
+        }
+    });
+    bind!(ui, this, on_discard_changes, move || {
+        if let Some(window) = this.window.upgrade() {
+            this.thumbnail.reset(&window.global::<StreamUi>());
+            this.publish_details(true);
+        }
+    });
+    bind!(
+        ui,
+        this,
+        on_field_edited,
+        move |key: SharedString, value: SharedString| {
+            this.change(&key, |row| row.value = value);
+        }
+    );
+    bind!(
+        ui,
+        this,
+        on_tag_added,
+        move |key: SharedString, tag: SharedString| {
+            this.change(&key, |row| stream_fields::add_item(row, &tag));
+        }
+    );
+    bind!(
+        ui,
+        this,
+        on_tag_removed,
+        move |key: SharedString, at: i32| {
+            this.change(&key, |row| stream_fields::remove_item(row, at as usize));
+        }
+    );
+    bind!(
+        ui,
+        this,
+        on_choice_toggled,
+        move |key: SharedString, at: i32| {
+            this.change(&key, |row| stream_fields::choose(row, at as usize));
+        }
+    );
+    bind!(ui, this, on_switch_toggled, move |key: SharedString| {
+        this.change(&key, |row| row.on = !row.on);
+    });
+    bind!(ui, this, on_pick_thumbnail, move || this.pick_thumbnail());
+    bind!(ui, this, on_save_details, move || this.save_details());
+    bind!(ui, this, on_test_message, move || {
+        this.stream.borrow_mut().apply(crate::stream::StreamUpdate::Message {
+            source: None,
+            payload: serde_json::json!({"chatname":this.locale.t("shell.test_message"),"chatmessage":this.locale.t("shell.incoming_messages_will_appear_here"),"textonly":true}),
+        });
+        this.publish_rows();
+    });
+    bind!(ui, this, on_clear_chat, move || {
+        this.stream.borrow_mut().clear_chat();
+        this.publish_rows();
+    });
+    bind!(ui, this, on_open_filters, move || this.open_filters(false));
+    bind!(ui, this, on_reset_filters, move || this.open_filters(true));
+    bind!(ui, this, on_add_filter, move || {
+        this.rules.push(FilterView {
+            kind: 0,
+            chat: true,
+            ..Default::default()
+        });
+    });
+    bind!(ui, this, on_remove_filter, move |index| {
+        this.rules.remove(index as usize);
+    });
+    bind!(ui, this, on_apply_filters, move || this.apply_filters());
+    let owner = this.clone();
+    let _ = slint::spawn_local(async move {
+        if let Ok(value) = owner.core.settings_get(stream_filters::KEY).await {
+            let rules = serde_json::from_value(value).unwrap_or_default();
+            owner.set_rules(rules);
+        }
     });
     let weak = Rc::downgrade(&this);
     let _ = slint::spawn_local(async move {
@@ -208,7 +378,24 @@ impl Presentation {
         };
         let ui = window.global::<StreamUi>();
         let stream = self.stream.borrow();
-        let rows: Vec<_> = stream.rows().collect();
+        let (events, rows): (Vec<_>, Vec<_>) = stream.rows().partition(|row| {
+            matches!(row, ChatRow::Message(m) if m.payload["event"] == true ||
+                m.payload["event"].as_str().is_some_and(|s|!s.is_empty()))
+        });
+        let current = ui.get_events();
+        if current.row_count() != events.len()
+            || !events.iter().rev().zip(current.iter()).all(
+                |(row, item)| matches!(row, ChatRow::Message(m) if item.id == m.id.0.to_string()),
+            )
+        {
+            ui.set_events(model(
+                events
+                    .into_iter()
+                    .rev()
+                    .map(|row| chat_view(row, &self.locale, &self.images))
+                    .collect(),
+            ));
+        }
         let new_keys: Vec<_> = rows
             .iter()
             .map(|row| match row {
@@ -346,11 +533,8 @@ impl Presentation {
         };
         let ui = window.global::<StreamUi>();
         let data = self.stream.borrow();
-        let selected_source = usize::try_from(ui.get_source_index())
-            .ok()
-            .and_then(|index| ui.get_sources().row_data(index))
-            .map(|source| source.id);
         let target = self.target(ui.get_target_index());
+        let mut destination = 0;
         let sources: Vec<_> = data
             .sources()
             .iter()
@@ -358,43 +542,288 @@ impl Presentation {
                 let row = data.current_stream(source.id);
                 let fields = row.map(|row| &row.fields);
                 let (_, mark) = platform(&source.adapter_id);
+                let title = fields.and_then(|f| f.title.as_deref()).unwrap_or_default();
                 StreamSourceView {
+                    target_index: if source.can_send {
+                        destination += 1;
+                        destination
+                    } else {
+                        -1
+                    },
+                    writable: source.can_send,
+                    editable: source.state == gdv_core::SourceState::Connected
+                        && row.is_some_and(|r| !r.stream.edit.is_empty()),
                     id: source.id.0.to_string().into(),
                     name: source_name(source, &self.locale),
+                    channel_name: channel_name(source),
+                    failed: source.enabled
+                        && matches!(source.state, gdv_core::SourceState::Error { .. }),
+                    pending: source.enabled
+                        && matches!(
+                            source.state,
+                            gdv_core::SourceState::Connecting
+                                | gdv_core::SourceState::Reconnecting { .. }
+                                | gdv_core::SourceState::Switched { .. }
+                                | gdv_core::SourceState::Connected
+                        )
+                        && fields.and_then(|f| f.live).is_none(),
                     mark,
                     connection: self.text(status_key(source.enabled, &source.state)),
-                    live_state: self.text(live_key(fields.and_then(|fields| fields.live))),
+                    live_state: fields.and_then(|fields| fields.live).map_or_else(
+                        SharedString::new,
+                        |live| {
+                            self.text(if live {
+                                "stream.live"
+                            } else {
+                                "stream.offline"
+                            })
+                        },
+                    ),
                     live: fields.is_some_and(|fields| fields.live == Some(true)),
-                    stream_title: fields
-                        .and_then(|fields| fields.title.as_deref())
-                        .unwrap_or_default()
-                        .into(),
-                    category: fields
-                        .and_then(|fields| fields.category.as_deref())
-                        .unwrap_or_default()
-                        .into(),
+                    stream_title: title.into(),
                     viewers: fields.map_or_else(
                         || "".into(),
                         |fields| {
-                            fields.viewers.map_or_else(
-                                || self.text("stream.unavailable"),
-                                |value| value.to_string().into(),
-                            )
+                            fields
+                                .viewers
+                                .map_or_else(SharedString::new, |value| value.to_string().into())
                         },
                     ),
                 }
             })
             .collect();
-        let index = selected_source
-            .and_then(|id| sources.iter().position(|source| source.id == id))
-            .unwrap_or(0);
-        ui.set_source_names(model(
-            sources.iter().map(|source| source.name.clone()).collect(),
-        ));
+        ui.set_connected(
+            data.sources()
+                .iter()
+                .filter(|s| s.state == gdv_core::SourceState::Connected)
+                .count() as i32,
+        );
+        ui.set_footer_title(
+            sources
+                .iter()
+                .find(|s| s.live && !s.stream_title.is_empty())
+                .or_else(|| sources.iter().find(|s| !s.stream_title.is_empty()))
+                .map(|s| s.stream_title.clone())
+                .unwrap_or_default(),
+        );
+        let open = ui.get_channel();
+        let updated = sources.iter().find(|row| row.id == open.id).cloned();
         ui.set_sources(model(sources));
-        ui.set_source_index(index as i32);
-
+        drop(data);
+        if ui.get_details_open() && !open.id.is_empty() {
+            match updated {
+                Some(updated) => {
+                    ui.set_channel(updated);
+                    self.publish_details(false);
+                }
+                None => ui.invoke_cancel_edit(),
+            }
+        }
         self.publish_targets(&ui, target);
+    }
+
+    /// The open channel's rows from the snapshot. A fresh publish drops the
+    /// drafts and rebuilds every row; else drafts stay and rows that did not
+    /// change keep their controls.
+    fn publish_details(&self, fresh: bool) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        let Ok(id) = ui.get_channel().id.parse().map(SourceId) else {
+            return;
+        };
+        let data = self.stream.borrow();
+        let connected = data
+            .sources()
+            .iter()
+            .any(|source| source.id == id && source.state == gdv_core::SourceState::Connected);
+        let Some(row) = data.current_stream(id) else {
+            self.thumbnail.reset(&ui);
+            ui.set_thumbnail_editable(false);
+            for model in &self.fields {
+                model.set_vec(Vec::new());
+            }
+            return;
+        };
+        let rows = stream_fields::rows(row, connected, &self.locale);
+        let drafts: Vec<_> = if fresh {
+            Vec::new()
+        } else {
+            self.fields.iter().flat_map(|model| model.iter()).collect()
+        };
+        let merged = stream_fields::merge(&rows, &drafts);
+        *self.originals.borrow_mut() = rows.into_iter().map(|(_, row)| row).collect();
+        for (slot, model) in SLOTS.iter().zip(&self.fields) {
+            let list: Vec<_> = merged
+                .iter()
+                .filter(|(at, _)| at == slot)
+                .map(|(_, row)| row.clone())
+                .collect();
+            let same_keys = model.row_count() == list.len()
+                && model.iter().zip(&list).all(|(old, new)| old.key == new.key);
+            if fresh || !same_keys {
+                model.set_vec(list);
+            } else {
+                for (at, new) in list.into_iter().enumerate() {
+                    if model.row_data(at).as_ref() != Some(&new) {
+                        model.set_row_data(at, new);
+                    }
+                }
+            }
+        }
+        let editable = connected && row.stream.edit.contains(&StreamEditField::Thumbnail);
+        self.thumbnail.set_editable(&ui, editable);
+        ui.set_thumbnail_changed(self.thumbnail.bytes.borrow().is_some());
+        if self.thumbnail.bytes.borrow().is_none() {
+            let address = row
+                .fields
+                .thumbnail
+                .as_deref()
+                .and_then(web_url)
+                .map_or_else(String::new, String::from);
+            if *self.thumbnail.preview.borrow() != address {
+                self.load_preview(&ui, address);
+            }
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
+        ui.set_likes(
+            row.fields
+                .likes
+                .map_or_else(SharedString::new, |likes| likes.to_string().into()),
+        );
+        ui.set_started(
+            row.fields
+                .started_at
+                .as_deref()
+                .filter(|_| row.fields.live == Some(true))
+                .and_then(gdv_core::time::parse_rfc3339_ms)
+                .map_or_else(SharedString::new, |ms| {
+                    stream_fields::uptime(ms, now).into()
+                }),
+        );
+        drop(data);
+        self.publish_dirty(&ui);
+    }
+
+    /// Show the preview at `address`: none when empty; else the current one
+    /// until the new one loads.
+    fn load_preview(&self, ui: &StreamUi<'_>, address: String) {
+        let fetch = self.thumbnail.fetch.get() + 1;
+        self.thumbnail.fetch.set(fetch);
+        self.thumbnail.preview.replace(address.clone());
+        if address.is_empty() {
+            ui.set_has_thumbnail(false);
+            return;
+        }
+        let loading = crate::chat_images::fetch_preview(address);
+        let (window, draft) = (self.window.clone(), self.thumbnail.clone());
+        let _ = slint::spawn_local(async move {
+            let Ok(Some(picture)) = loading.await else {
+                return;
+            };
+            if let Some(window) = window.upgrade() {
+                let ui = window.global::<StreamUi>();
+                draft.finish_preview(&ui, fetch, Image::from_rgba8(picture));
+            }
+        });
+    }
+
+    fn publish_dirty(&self, ui: &StreamUi<'_>) {
+        ui.set_dirty(
+            self.thumbnail.bytes.borrow().is_some()
+                || self
+                    .fields
+                    .iter()
+                    .any(|model| model.iter().any(|row| row.changed)),
+        );
+    }
+
+    /// Apply one change to the editable row `key`.
+    fn change(&self, key: &str, apply: impl FnOnce(&mut StreamFieldView)) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        if ui.get_saving() {
+            return;
+        }
+        for model in &self.fields {
+            let Some(at) = model.iter().position(|row| row.key == key) else {
+                continue;
+            };
+            let Some(mut row) = model.row_data(at).filter(|row| row.editable) else {
+                return;
+            };
+            apply(&mut row);
+            row.changed = self
+                .originals
+                .borrow()
+                .iter()
+                .find(|original| original.key == key)
+                .is_some_and(|original| !stream_fields::same(original, &row));
+            model.set_row_data(at, row);
+            self.publish_dirty(&ui);
+            return;
+        }
+    }
+
+    /// Pick a new thumbnail with the system dialog and show it as a draft.
+    fn pick_thumbnail(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        if ui.get_saving() || !ui.get_thumbnail_editable() {
+            return;
+        }
+        let Some(path) =
+            crate::file_pick::image(owner_handle(&window), &self.locale.t("stream.images"))
+        else {
+            return;
+        };
+        // The source's declared limits decide which file it takes.
+        let channel = ui.get_channel().id;
+        let stream = channel
+            .parse()
+            .ok()
+            .and_then(|id| self.stream.borrow().current_stream(SourceId(id)).cloned())
+            .map(|source| source.stream)
+            .unwrap_or_default();
+        let max = stream
+            .thumbnail_max_bytes
+            .map_or(MAX_THUMBNAIL_FILE, u64::from);
+        // Read and decode off the window thread: a large file takes time.
+        let (done, loaded) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let image = std::fs::metadata(&path)
+                .ok()
+                .filter(|meta| meta.len() <= max)
+                .and_then(|_| std::fs::read(&path).ok())
+                .filter(|bytes| stream.thumbnail_type(bytes).is_some())
+                .and_then(|bytes| {
+                    crate::chat_images::preview(&bytes).map(|picture| (bytes, picture))
+                });
+            let _ = done.send(image);
+        });
+        let (window, draft) = (self.window.clone(), Rc::clone(&self.thumbnail));
+        let pick = draft.begin_pick(&ui);
+        let invalid = self.text("stream.thumbnail_invalid");
+        let _ = slint::spawn_local(async move {
+            let image = loaded.await.unwrap_or_default();
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let ui = window.global::<StreamUi>();
+            draft.finish_pick(
+                &ui,
+                pick,
+                image.map(|(bytes, picture)| (bytes, Image::from_rgba8(picture))),
+                invalid,
+            );
+        });
     }
 
     fn publish_targets(&self, ui: &StreamUi<'_>, target: Target) {
@@ -408,6 +837,7 @@ impl Presentation {
                     .map(|source| source_name(source, &self.locale)),
             )
             .collect();
+        ui.set_writable_count(new_targets.len() as i32);
         ui.set_can_send(!new_targets.is_empty());
         // Losing a selected source must never broaden a private choice to all chats.
         let index = match target {
@@ -435,53 +865,9 @@ impl Presentation {
         };
         let ui = window.global::<StreamUi>();
         let model = self.stream.borrow();
-        ui.set_viewers_total(
-            model
-                .snapshot()
-                .filter(|snapshot| !snapshot.sources.is_empty())
-                .map_or_else(
-                    || self.text("stream.unavailable"),
-                    |snapshot| {
-                        let key = if snapshot.partial {
-                            "stream.viewers_partial"
-                        } else {
-                            "stream.viewers_total"
-                        };
-                        template(&self.locale, key, &[("count", snapshot.viewers_total)])
-                    },
-                ),
-        );
-        let Some(id) = self.details.get() else { return };
-        let Some(source) = model.sources().iter().find(|source| source.id == id) else {
-            self.close_details();
-            return;
-        };
-        let detail = model.current_stream(id);
-        let fields = detail.map(|row| &row.fields);
-        let reads = |text: Option<&str>| {
-            text.filter(|text| !text.is_empty())
-                .map_or_else(|| self.text("stream.unavailable"), SharedString::from)
-        };
-        let editable = |field| {
-            source.state == gdv_core::SourceState::Connected
-                && detail.is_some_and(|row| row.stream.edit.contains(&field))
-        };
-        ui.set_details(StreamDetailsView {
-            name: source_name(source, &self.locale),
-            status: self.text(live_key(fields.and_then(|fields| fields.live))),
-            stream_title: reads(fields.and_then(|fields| fields.title.as_deref())),
-            category: reads(fields.and_then(|fields| fields.category.as_deref())),
-            viewers: fields.and_then(|fields| fields.viewers).map_or_else(
-                || self.text("stream.unavailable"),
-                |value| value.to_string().into(),
-            ),
-            started: fields
-                .and_then(|fields| fields.started_at.as_deref())
-                .and_then(gdv_core::time::parse_rfc3339_ms)
-                .map_or_else(|| self.text("stream.unavailable"), |ms| utc(ms).into()),
-            can_edit_title: editable(StreamEditField::Title),
-            can_edit_category: editable(StreamEditField::Category),
-        });
+        let snapshot = model.snapshot();
+        ui.set_viewers_total(snapshot.map_or(0, |s| s.viewers_total).to_string().into());
+        ui.set_viewers_partial(snapshot.is_some_and(|s| s.partial));
     }
 
     fn target(&self, index: i32) -> Target {
@@ -498,8 +884,7 @@ impl Presentation {
         };
         let Ok(id) = value.parse() else { return };
         let ui = window.global::<StreamUi>();
-        let target = self.target(ui.get_target_index());
-        let reply_target = self.stream.borrow_mut().begin_reply(MessageId(id), target);
+        let reply_target = self.stream.borrow_mut().begin_reply(MessageId(id));
         if let Some(target) = reply_target {
             self.publish_targets(&ui, target);
         }
@@ -513,9 +898,12 @@ impl Presentation {
                 .set_reply_label(self.stream.borrow().reply().map_or_else(
                     || "".into(),
                     |reply| {
-                        self.locale
+                        (self
+                            .locale
                             .t("stream.replying")
                             .replace("{user}", &reply.mention)
+                            + " · "
+                            + &reply.quote)
                             .into()
                     },
                 ));
@@ -640,100 +1028,24 @@ impl Presentation {
         });
     }
 
-    fn open_details(&self, id: SourceId) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        if !self
-            .stream
-            .borrow()
-            .sources()
-            .iter()
-            .any(|source| source.id == id)
-        {
-            return;
-        }
-        self.details.set(Some(id));
-        let ui = window.global::<StreamUi>();
-        ui.set_editing(false);
-        ui.set_details_notice("".into());
-        self.publish_status();
-        ui.set_details_open(true);
-    }
-
-    fn close_details(&self) {
-        self.details.set(None);
-        if let Some(window) = self.window.upgrade() {
-            let ui = window.global::<StreamUi>();
-            ui.set_details_open(false);
-            ui.set_editing(false);
-        }
-    }
-
-    fn edit_details(&self) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let ui = window.global::<StreamUi>();
-        let model = self.stream.borrow();
-        let Some(row) = self.details.get().and_then(|id| model.current_stream(id)) else {
-            return;
-        };
-        if row.stream.edit.is_empty() {
-            return;
-        }
-        *self.edit_baseline.borrow_mut() = StreamEdit {
-            title: row.fields.title.clone(),
-            category: row.fields.category.clone(),
-        };
-        ui.set_edit_title(row.fields.title.as_deref().unwrap_or_default().into());
-        ui.set_edit_category(row.fields.category.as_deref().unwrap_or_default().into());
-        ui.set_details_notice("".into());
-        ui.set_editing(true);
-    }
-
     fn save_details(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let ui = window.global::<StreamUi>();
-        if ui.get_saving() {
+        if !ui.get_can_save_details() {
             return;
         }
-        let Some(id) = self.details.get() else { return };
-        let model = self.stream.borrow();
-        let Some(row) = model.current_stream(id) else {
-            return;
-        };
-        let changed = |field, entered: SharedString, current: Option<&str>| {
-            let entered = entered.trim();
-            (row.stream.edit.contains(&field) && entered != current.unwrap_or_default())
-                .then(|| entered.to_owned())
-        };
-        let baseline = self.edit_baseline.borrow();
-        let edit = StreamEdit {
-            title: changed(
-                StreamEditField::Title,
-                ui.get_edit_title(),
-                baseline.title.as_deref(),
-            ),
-            category: changed(
-                StreamEditField::Category,
-                ui.get_edit_category(),
-                baseline.category.as_deref(),
-            ),
-        };
-        if edit.title.is_none() && edit.category.is_none() {
-            ui.set_editing(false);
+        let draft = ui.get_channel();
+        let rows: Vec<_> = self.fields.iter().flat_map(|model| model.iter()).collect();
+        let edit = stream_fields::edit(rows.iter(), self.thumbnail.bytes.borrow().clone());
+        if edit.fields().is_empty() {
             return;
         }
-        let request = match model.prepare_edit(id, edit) {
-            Ok(request) => request,
-            Err(_) => {
-                ui.set_details_error(true);
-                ui.set_details_notice(self.text("stream.edit_refused"));
-                return;
-            }
+        let Ok(id) = draft.id.parse() else { return };
+        let Ok(request) = self.stream.borrow().prepare_edit(SourceId(id), edit) else {
+            ui.set_details_notice(self.text("stream.edit_refused"));
+            return;
         };
         ui.set_saving(true);
         ui.set_details_notice("".into());
@@ -745,21 +1057,140 @@ impl Presentation {
             };
             let ui = window.global::<StreamUi>();
             ui.set_saving(false);
-            if this.details.get() != Some(id) {
-                return;
-            }
-            ui.set_details_error(result.is_err());
-            if result.is_ok() {
-                ui.set_editing(false);
-            }
-            ui.set_details_notice(this.text(match result {
-                Ok(()) => "stream.edit_saved",
-                Err(error) if error.code == CoreErrorCode::StreamEditRefused => {
-                    "stream.edit_refused"
+            match result {
+                Ok(()) => {
+                    // The picked image stays on screen: the platform's copy
+                    // can take a while to change behind the same address.
+                    this.thumbnail.bytes.borrow_mut().take();
+                    this.publish_details(true);
+                    ui.set_details_notice(this.text("stream.saved"));
                 }
-                Err(error) if error.code == CoreErrorCode::RateLimited => "stream.rate_limited",
-                Err(_) => "stream.edit_failed",
-            }));
+                Err(error) => ui.set_details_notice(this.text(match error.code {
+                    CoreErrorCode::StreamEditRefused => "stream.edit_refused",
+                    CoreErrorCode::RateLimited => "stream.rate_limited",
+                    _ => "stream.edit_failed",
+                })),
+            }
+        });
+    }
+
+    fn set_rules(&self, rules: Vec<Rule>) {
+        if let Some(window) = self.window.upgrade() {
+            window
+                .global::<StreamUi>()
+                .set_filtered(rules.iter().any(|r| !r.chat || !r.overlay));
+        }
+        self.stream.borrow_mut().filters = rules;
+        self.publish_rows();
+    }
+
+    fn open_filters(&self, reset: bool) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        let stream = self.stream.borrow();
+        let saved = if reset {
+            &[][..]
+        } else {
+            stream.filters.as_slice()
+        };
+        let mut rows = Vec::new();
+        let mut fixed = |condition: Match, label, mark| {
+            let rule = saved.iter().find(|r| r.condition == condition);
+            let (kind, source) = match condition {
+                Match::Source(id) => (-3, id.to_string().into()),
+                Match::Bots => (-2, SharedString::new()),
+                _ => (-1, SharedString::new()),
+            };
+            rows.push(FilterView {
+                kind,
+                source,
+                label,
+                mark,
+                chat: rule.is_none_or(|r| r.chat),
+                overlay: rule.is_none_or(|r| r.overlay),
+                ..Default::default()
+            });
+        };
+        for source in ui.get_sources().iter() {
+            if let Ok(id) = source.id.parse() {
+                fixed(Match::Source(id), source.name, source.mark);
+            }
+        }
+        fixed(Match::Bots, self.text("bot.messages"), Default::default());
+        fixed(
+            Match::Commands,
+            self.text("styles.chat_commands"),
+            Default::default(),
+        );
+        for rule in saved {
+            let (kind, value) = match &rule.condition {
+                Match::Contains(s) => (0, s.clone()),
+                Match::Author(s) => (1, s.clone()),
+                Match::Shorter(n) => (2, n.to_string()),
+                _ => continue,
+            };
+            rows.push(FilterView {
+                kind,
+                value: value.into(),
+                chat: rule.chat,
+                overlay: rule.overlay,
+                ..Default::default()
+            });
+        }
+        self.rules.set_vec(rows);
+        ui.set_filter_error("".into());
+        ui.set_filters_open(true);
+    }
+
+    fn apply_filters(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        let mut rules = Vec::new();
+        for row in self.rules.iter() {
+            let value = row.value.trim();
+            let condition = match row.kind {
+                -3 => Match::Source(row.source.parse().expect("source id")),
+                -2 => Match::Bots,
+                -1 => Match::Commands,
+                0 if !value.is_empty() => Match::Contains(value.into()),
+                1 if !value.is_empty() => Match::Author(value.into()),
+                2 if value.parse::<usize>().is_ok_and(|n| n > 0) => {
+                    Match::Shorter(value.parse().unwrap())
+                }
+                _ => {
+                    ui.set_filter_error(self.text("stream.invalid"));
+                    return;
+                }
+            };
+            if row.kind >= 0 || !row.chat || !row.overlay {
+                rules.push(Rule {
+                    condition,
+                    chat: row.chat,
+                    overlay: row.overlay,
+                });
+            }
+        }
+        ui.set_saving(true);
+        let this = self.clone();
+        let _ = slint::spawn_local(async move {
+            let result = this
+                .core
+                .settings_set(stream_filters::KEY, serde_json::json!(rules))
+                .await;
+            if let Some(window) = this.window.upgrade() {
+                let ui = window.global::<StreamUi>();
+                ui.set_saving(false);
+                if result.is_ok() {
+                    this.set_rules(rules);
+                    ui.set_filters_open(false);
+                } else {
+                    ui.set_filter_error(this.text("stream.save_failed"));
+                }
+            }
         });
     }
 }
@@ -767,14 +1198,55 @@ impl Presentation {
 fn set_strings(window: &AppWindow, locale: &Locale) {
     let strings = window.global::<StreamStrings>();
     let text = |key| SharedString::from(locale.t(key));
-    strings.set_sources(text("stream.sources"));
-    strings.set_no_sources(text("stream.no_sources"));
-    strings.set_search(text("shell.search_messages"));
+    strings.set_search(text("shell.search"));
+    strings.set_first(text("shell.connect_your_first_platform"));
+    strings.set_setup(text("shell.use_setup_to_connect_a_channel"));
+    strings.set_stopped(text("shell.chat_is_not_collecting"));
+    strings.set_start(text("shell.start_collection_when_you_are_ready"));
+    strings.set_waiting(text("shell.incoming_messages_will_appear_here"));
+    strings.set_change(text("shell.change_the_search_or_filter"));
+    strings.set_all(text("shell.all"));
+    strings.set_all_writable(text("shell.all_writable_channels"));
+    strings.set_send_to(text("shell.send_message_to"));
+    strings.set_sign_in(text("shell.sign_in_to_send_messages"));
+    strings.set_events(text("id.category.events"));
+    strings.set_pause(text("shell.pause_auto_scroll"));
+    strings.set_test(text("shell.test_message"));
+    strings.set_words(text("stream.words"));
+    strings.set_names(text("stream.names"));
+    strings.set_characters(text("stream.characters"));
+    strings.set_apply(text("editor.apply"));
+    strings.set_chat(text("shell.kind.chat"));
+    strings.set_done(text("shell.done"));
+    strings.set_details(text("stream.details"));
+    strings.set_back(text("shell.back"));
+    strings.set_tags(text("stream.tags"));
+    strings.set_started(text("stream.started"));
+    strings.set_edit(text("sources.edit_row"));
+    strings.set_save(text("shell.save"));
+    strings.set_inactive(text("stream.inactive"));
+    strings.set_filters(text("stream.filters"));
+    strings.set_filter_title(text("stream.filter_title"));
+    strings.set_show_in(text("stream.show_in"));
+    strings.set_overlay(text("stream.overlay"));
+    strings.set_add_rule(text("stream.add_rule"));
+    strings.set_remove_rule(text("stream.remove_rule"));
+    strings.set_reset(text("stream.reset"));
+    strings.set_contains(text("stream.contains"));
+    strings.set_author(text("stream.author"));
+    strings.set_shorter(text("stream.shorter"));
+    strings.set_filter_hint(text("stream.filter_hint"));
+    strings.set_clear(text("stream.clear"));
+    strings.set_no_events(text("stream.no_events"));
+    strings.set_readonly(text("stream.readonly"));
+    strings.set_choose(text("stream.choose"));
+    strings.set_close_events(text("stream.close_events"));
+    strings.set_clear_ask(text("stream.clear_ask"));
+    strings.set_events_hint(text("stream.events_hint"));
     strings.set_empty(text("shell.waiting_for_messages"));
     strings.set_empty_search(text("shell.no_matching_messages"));
     strings.set_current_stream(text("shell.current_stream"));
-    strings.set_target(text("stream.target"));
-    strings.set_write(text("stream.compose"));
+    strings.set_write(text("shell.type_a_message"));
     strings.set_send(text("stream.send"));
     strings.set_follow(text("stream.follow"));
     strings.set_reply(text("shell.reply"));
@@ -782,35 +1254,47 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_pin(text("shell.pin"));
     strings.set_unpin(text("shell.unpin"));
     strings.set_copy(text("stream.copy"));
-    strings.set_status(text("stream.status"));
     strings.set_stream_title(text("stream.title"));
     strings.set_category(text("sources.category"));
     strings.set_viewers(text("stream.viewers"));
-    strings.set_started(text("stream.started"));
-    strings.set_edit(text("stream.edit"));
-    strings.set_save(text("stream.save"));
+    strings.set_partial_hint(text("stream.viewers_partial"));
     strings.set_cancel(text("stream.cancel"));
     strings.set_close(text("stream.close"));
+    strings.set_thumbnail(text("stream.thumbnail"));
+    strings.set_change_thumbnail(text("stream.change_thumbnail"));
+    strings.set_add_tag(text("stream.add_tag"));
+    strings.set_remove_tag(text("stream.remove_tag"));
+    strings.set_uptime(text("stream.uptime"));
+    strings.set_likes(text("stream.likes"));
+}
+
+/// The native handle of the window, for dialogs it owns; 0 when unknown.
+fn owner_handle(window: &AppWindow) -> isize {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use slint::winit_030::WinitWindowAccessor;
+    window
+        .window()
+        .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+            _ => 0,
+        })
+        .unwrap_or(0)
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
-fn live_key(live: Option<bool>) -> &'static str {
-    match live {
-        Some(true) => "stream.live",
-        Some(false) => "stream.offline",
-        None => "stream.unavailable",
+fn channel_name(source: &SourceInfo) -> SharedString {
+    match (source.label.as_str(), source.input.value()) {
+        ("", "") => platform(&source.adapter_id).0,
+        ("", channel) => channel.into(),
+        (label, _) => label.into(),
     }
 }
 
 fn source_name(source: &SourceInfo, locale: &Locale) -> SharedString {
-    let name = match (source.label.as_str(), source.input.value()) {
-        ("", "") => platform(&source.adapter_id).0,
-        ("", channel) => channel.into(),
-        (label, _) => label.into(),
-    };
+    let name = channel_name(source);
     let mode = locale.t(match source.mode {
         SourceMode::Api => "apps.tab.platform_api",
         SourceMode::Website => "apps.tab.website",
@@ -947,6 +1431,8 @@ fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatV
                 .map(|elapsed| gdv_core::time::iso_string(elapsed.as_millis() as i64))
                 .and_then(|iso| iso.get(11..16).map(|time| format!("{time} UTC")));
             let event = payload["event"].as_bool() == Some(true) || !name("event").is_empty();
+            let question = message.text.trim_end().ends_with('?');
+            let first = payload["firstMessage"] == true || payload["firstmessage"] == true;
             StreamChatView {
                 id: message.id.0.to_string().into(),
                 author: message.author.as_str().into(),
@@ -959,23 +1445,30 @@ fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatV
                 avatar: model(avatar),
                 badges: model(badges),
                 stamp: stamp.unwrap_or_default().into(),
-                event_label: if event {
+                question,
+                tag: [
+                    question.then(|| locale.t("engage.tag.question")),
+                    first.then(|| locale.t("engage.tag.first_message")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+                .into(),
+                event_label: if event && !name("event").is_empty() {
+                    name("event").into()
+                } else if event {
                     locale.t("stream.event").into()
                 } else {
                     "".into()
                 },
                 skipped: "".into(),
                 pinned: message.pinned,
-                can_reply: !name("username").is_empty() || !message.author.is_empty(),
+                can_reply: message.source.is_some()
+                    && (!name("username").is_empty() || !message.author.is_empty()),
             }
         }
     }
-}
-
-fn utc(milliseconds: i64) -> String {
-    let iso = gdv_core::time::iso_string(milliseconds);
-    let date_time = iso.split_once('.').map_or(iso.as_str(), |(text, _)| text);
-    format!("{} UTC", date_time.replace('T', " "))
 }
 
 fn web_url(text: &str) -> Option<Url> {
@@ -1034,6 +1527,92 @@ fn chat_text(text: &str) -> StyledText {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn thumbnail(side: u32) -> Option<(Vec<u8>, Image)> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(side, side)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let picture = crate::chat_images::preview(&bytes).unwrap();
+        Some((bytes, Image::from_rgba8(picture)))
+    }
+
+    #[test]
+    fn thumbnail_latest_choice_wins_even_if_the_first_pick_finishes_last() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let ui = window.global::<StreamUi>();
+        ui.set_thumbnail_editable(true);
+        let draft = Thumbnail::default();
+        let remote = draft.fetch.get();
+        let first = draft.begin_pick(&ui);
+        let second = draft.begin_pick(&ui);
+        draft.finish_pick(&ui, second, thumbnail(2), "invalid".into());
+        draft.finish_pick(&ui, first, thumbnail(1), "invalid".into());
+        draft.finish_preview(&ui, remote, thumbnail(3).unwrap().1);
+        assert_eq!(ui.get_thumbnail().size().width, 2);
+        let edit = stream_fields::edit(std::iter::empty(), draft.bytes.borrow().clone());
+        assert_eq!(edit.thumbnail, thumbnail(2).map(|(bytes, _)| bytes));
+        assert!(ui.get_dirty());
+    }
+
+    #[test]
+    fn thumbnail_save_waits_for_the_latest_pick_and_stale_errors_do_not_replace_notices() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let ui = window.global::<StreamUi>();
+        ui.set_thumbnail_editable(true);
+        ui.set_dirty(true);
+        let draft = Thumbnail::default();
+        let first = draft.begin_pick(&ui);
+        let second = draft.begin_pick(&ui);
+        let third = draft.begin_pick(&ui);
+        draft.finish_pick(&ui, first, thumbnail(1), "invalid".into());
+        assert!(!ui.get_can_save_details());
+        assert!(!ui.get_has_thumbnail());
+        draft.finish_pick(&ui, third, thumbnail(3), "invalid".into());
+        assert!(ui.get_can_save_details());
+        ui.set_saving(true);
+        assert!(!ui.get_can_save_details());
+        draft.bytes.borrow_mut().take();
+        ui.set_saving(false);
+        ui.set_dirty(false);
+        ui.set_details_notice("saved".into());
+        draft.finish_pick(&ui, second, None, "invalid".into());
+        assert_eq!(ui.get_details_notice(), "saved");
+        assert!(!ui.get_dirty());
+        let invalid = draft.begin_pick(&ui);
+        draft.finish_pick(&ui, invalid, None, "invalid".into());
+        assert_eq!(ui.get_details_notice(), "invalid");
+        assert!(ui.get_can_save_details());
+    }
+
+    #[test]
+    fn thumbnail_discard_reopen_and_permission_loss_invalidate_pending_loads() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let ui = window.global::<StreamUi>();
+        ui.set_thumbnail_editable(true);
+        let draft = Thumbnail::default();
+        for lose_permission in [false, true] {
+            let first = draft.begin_pick(&ui);
+            draft.finish_pick(&ui, first, thumbnail(1), "invalid".into());
+            let pending = draft.begin_pick(&ui);
+            if lose_permission {
+                draft.set_editable(&ui, false);
+                draft.set_editable(&ui, true);
+            } else {
+                draft.reset(&ui);
+            }
+            draft.finish_pick(&ui, pending, thumbnail(2), "invalid".into());
+            assert!(!ui.get_has_thumbnail());
+            assert!(!ui.get_thumbnail_changed());
+            assert!(!ui.get_dirty());
+            assert!(ui.get_can_save_details());
+            assert!(draft.bytes.borrow().is_none());
+        }
+    }
 
     fn texts(parts: &ModelRc<ChatPart>) -> Vec<String> {
         parts.iter().map(|part| part.text.to_string()).collect()

@@ -146,14 +146,19 @@ async fn partial_reply_keeps_unsent_text(sources: Vec<gdv_core::SourceInfo>) {
     let window = AppWindow::new().unwrap();
     gdv_app::stream_ui::bind(&window, core, Arc::new(Locale::new("en")));
     let ui = window.global::<gdv_app::StreamUi>();
-    let Some(CoreCommand::Sources { reply }) = commands.recv().await else {
-        panic!("expected sources");
-    };
-    reply.send(Ok(sources)).unwrap();
-    let Some(CoreCommand::StreamSnapshot { reply }) = commands.recv().await else {
-        panic!("expected stream snapshot");
-    };
-    reply.send(Ok(Default::default())).unwrap();
+    // The filter settings and the feed load concurrently.
+    let mut sources = Some(sources);
+    for _ in 0..3 {
+        match commands.recv().await.unwrap() {
+            CoreCommand::SettingsGet { key, reply } => {
+                assert_eq!(key, gdv_core::stream_filters::KEY);
+                reply.send(Ok(json!([]))).unwrap();
+            }
+            CoreCommand::Sources { reply } => reply.send(Ok(sources.take().unwrap())).unwrap(),
+            CoreCommand::StreamSnapshot { reply } => reply.send(Ok(Default::default())).unwrap(),
+            _ => panic!("unexpected Stream startup command"),
+        }
+    }
     eventually("partial delivery fixture", || ui.get_can_send()).await;
     ui.set_draft("first second".into());
     ui.invoke_send();
@@ -170,6 +175,163 @@ async fn partial_reply_keeps_unsent_text(sources: Vec<gdv_core::SourceInfo>) {
     assert!(ui.get_notice_error());
     assert_eq!(ui.get_draft(), "second");
     assert_ne!(ui.get_target_index(), 0);
+}
+
+async fn stream_warning_opens_on_pointer_move(window: &AppWindow) {
+    use slint::{platform::WindowEvent, LogicalPosition};
+    let stream = window.global::<gdv_app::StreamUi>();
+    let original = stream.get_viewers_partial();
+    stream.set_viewers_partial(true);
+    let warning = button(
+        window,
+        "Some channels have not reported their viewer count.",
+    );
+    let origin = warning.absolute_position();
+    let size = warning.size();
+    let tip_visible = || {
+        warning
+            .query_descendants()
+            .match_type_name("Text")
+            .find_first()
+            .is_some()
+    };
+    assert!(!tip_visible());
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(origin.x + size.width / 2., origin.y + size.height / 2.),
+    });
+    eventually("tooltip with no button press", tip_visible).await;
+    assert!(!stream.get_details_open());
+    assert_eq!(warning.absolute_position(), origin);
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(origin.x, origin.y - size.height),
+    });
+    eventually("tooltip to close on pointer exit", || !tip_visible()).await;
+    stream.set_viewers_partial(original);
+}
+
+fn stream_destination_rows_have_equal_width(window: &AppWindow) {
+    let stream = window.global::<gdv_app::StreamUi>();
+    click(window, "All");
+    let all = button(window, "All writable channels");
+    for name in stream.get_targets().iter().skip(1) {
+        let row = button(window, &name);
+        assert_eq!(row.absolute_position().x, all.absolute_position().x);
+        assert_eq!(row.size().width, all.size().width);
+    }
+    all.invoke_accessible_default_action();
+}
+
+fn stream_editor_follows_permissions(window: &AppWindow) {
+    use gdv_app::{FieldKind, IconName, StreamFieldView};
+    let stream = window.global::<gdv_app::StreamUi>();
+    let original = stream.get_sources();
+    let mut source = original.row_data(0).unwrap();
+    let has_button = |label: &str| {
+        ElementQuery::from_root(window)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Button)
+            .match_accessible_label(label)
+            .find_first()
+            .is_some()
+    };
+    let edit = format!("Edit {}", source.channel_name);
+    for editable in [false, true] {
+        source.editable = editable;
+        stream.set_sources(Rc::new(slint::VecModel::from(vec![source.clone()])).into());
+        stream.invoke_open_details();
+        assert!(field(window, "Title").is_none());
+        assert_eq!(has_button(&edit), editable);
+        click(window, "Done");
+        assert!(!stream.get_details_open());
+    }
+
+    // The details draw each field by its kind: an input only where the
+    // source can edit, plain text elsewhere.
+    stream.invoke_open_details();
+    click(window, &edit);
+    assert_eq!(stream.get_channel().id, source.id);
+    let rows = |rows: Vec<StreamFieldView>| -> slint::ModelRc<StreamFieldView> {
+        Rc::new(slint::VecModel::from(rows)).into()
+    };
+    let text = |items: &[&str]| -> slint::ModelRc<slint::SharedString> {
+        Rc::new(slint::VecModel::from(
+            items.iter().map(|item| (*item).into()).collect::<Vec<_>>(),
+        ))
+        .into()
+    };
+    let kept = (
+        stream.get_top_fields(),
+        stream.get_short_fields(),
+        stream.get_long_fields(),
+    );
+    stream.set_top_fields(rows(vec![
+        StreamFieldView {
+            key: "title".into(),
+            kind: FieldKind::Line,
+            icon: IconName::Type,
+            label: "Title".into(),
+            value: "Night stream".into(),
+            editable: true,
+            ..Default::default()
+        },
+        StreamFieldView {
+            key: "category".into(),
+            kind: FieldKind::Line,
+            icon: IconName::LayoutGrid,
+            label: "Category".into(),
+            value: "Art".into(),
+            ..Default::default()
+        },
+    ]));
+    stream.set_short_fields(rows(vec![StreamFieldView {
+        key: "visibility".into(),
+        kind: FieldKind::Choice,
+        icon: IconName::Globe,
+        label: "Visibility".into(),
+        choices: text(&["Public", "Unlisted", "Private"]),
+        choice_icons: Rc::new(slint::VecModel::from(vec![
+            IconName::Globe,
+            IconName::Link,
+            IconName::Lock,
+        ]))
+        .into(),
+        selected: Rc::new(slint::VecModel::from(vec![false, true, false])).into(),
+        editable: true,
+        ..Default::default()
+    }]));
+    stream.set_long_fields(rows(vec![StreamFieldView {
+        key: "tags".into(),
+        kind: FieldKind::List,
+        icon: IconName::Tags,
+        label: "Tags".into(),
+        items: text(&["Art", "Coop"]),
+        editable: true,
+        ..Default::default()
+    }]));
+    assert!(field(window, "Title").is_some());
+    // A read-only value keeps the same field, which shows it but takes no typing.
+    assert_eq!(
+        field(window, "Category")
+            .and_then(|category| category.accessible_value())
+            .as_deref(),
+        Some("Art")
+    );
+    assert!(field(window, "Add tag").is_some());
+    assert!(has_button("Remove tag Coop"));
+    assert!(has_button("Private"));
+    assert!(!has_button("Save"));
+    stream.set_dirty(true);
+    assert!(has_button("Save") && has_button("Cancel"));
+    stream.set_dirty(false);
+    stream.set_top_fields(kept.0);
+    stream.set_short_fields(kept.1);
+    stream.set_long_fields(kept.2);
+    click(window, "Back");
+    assert!(stream.get_channel().id.is_empty());
+    assert!(stream.get_details_open());
+    click(window, "Done");
+    assert!(!stream.get_details_open());
+    stream.set_sources(original);
 }
 
 async fn configure_obs_from_setup(window: &AppWindow, core: &CoreHandle) {
@@ -631,6 +793,8 @@ fn setup_routes_and_models_follow_core_state() {
         core.session_start().await.unwrap();
         let stream = window.global::<gdv_app::StreamUi>();
         eventually("the writable stream", || stream.get_can_send()).await;
+        stream_warning_opens_on_pointer_move(&window).await;
+        stream_editor_follows_permissions(&window);
         adapter
             .capture(json!({"type":"test","chatname":"Sample","chatmessage":"hello"}))
             .unwrap();
@@ -659,6 +823,18 @@ fn setup_routes_and_models_follow_core_state() {
         .await;
         stream.invoke_reply(stream.get_rows().row_data(0).unwrap().id);
         assert_ne!(stream.get_target_index(), 0);
+        stream.invoke_cancel_reply();
+        stream.set_target_index(0);
+        stream_destination_rows_have_equal_width(&window);
+        stream.set_draft("both channels".into());
+        stream.invoke_send();
+        eventually("a normal broadcast", || !stream.get_sending()).await;
+        let broadcast = adapter.take_sends_now();
+        assert_eq!(broadcast.len(), 2);
+        assert!(broadcast
+            .iter()
+            .all(|sent| sent.to_string().contains("both channels")));
+        stream.invoke_reply(stream.get_rows().row_data(0).unwrap().id);
         stream.set_draft("only for the first source".into());
         core.source_remove(first).await.unwrap();
         eventually("the first source to disappear", || {
@@ -679,6 +855,10 @@ fn setup_routes_and_models_follow_core_state() {
         assert!(!stream.get_sending());
         assert!(adapter.take_sends_now().is_empty());
         stream.set_target_index(0);
+        stream.invoke_send();
+        assert!(!stream.get_sending());
+        assert!(adapter.take_sends_now().is_empty());
+        stream.invoke_cancel_reply();
         stream.invoke_send();
         eventually("an explicit send to all", || !stream.get_sending()).await;
         assert_eq!(adapter.take_sends_now().len(), 1);

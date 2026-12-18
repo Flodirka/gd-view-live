@@ -515,9 +515,15 @@ async fn run(
     // is given, so a caller that brings its own adapters keeps the registry.
     #[cfg(feature = "test-control")]
     let test_control = config.test_control_port.map(|port| {
-        let adapter = Arc::new(crate::testkit::TestAdapter::with_stream(
-            crate::testkit::StreamProbe::default(),
-        ));
+        let probe = crate::testkit::StreamProbe::default();
+        // Only the synthetic API adapter can edit its loopback stream title.
+        probe
+            .authorized
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        probe
+            .allow_write
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let adapter = Arc::new(crate::testkit::TestAdapter::with_stream(probe));
         registry.register(adapter.clone());
         (port, adapter)
     });
@@ -727,7 +733,7 @@ async fn run(
             CoreCommand::Send {
                 source_id,
                 text,
-                bot,
+                flags,
                 reply,
             } => {
                 // A split text takes a pause between parts: the answer waits
@@ -736,7 +742,7 @@ async fn run(
                     Some(hub) => {
                         let hub = hub.clone();
                         tokio::spawn(async move {
-                            let _ = reply.send(hub.send_text(source_id, &text, bot).await);
+                            let _ = reply.send(hub.post(source_id, &text, flags).await);
                         });
                     }
                     None => {

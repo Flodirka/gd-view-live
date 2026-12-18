@@ -27,9 +27,12 @@
                 "read": [
                   "live",
                   "title",
+                  "category",
+                  "tags",
                   "viewers"
                 ],
-                "edit": []
+                "edit": [],
+                "labels": []
               }
             }
           }
@@ -85,12 +88,29 @@
                   "live",
                   "title",
                   "category",
+                  "tags",
                   "viewers",
-                  "started_at"
+                  "started_at",
+                  "language",
+                  "labels",
+                  "branded",
+                  "thumbnail"
                 ],
                 "edit": [
                   "title",
-                  "category"
+                  "category",
+                  "tags",
+                  "language",
+                  "labels",
+                  "branded"
+                ],
+                "labels": [
+                  "DebatedSocialIssuesAndPolitics",
+                  "DrugsIntoxication",
+                  "SexualThemes",
+                  "ViolentGraphic",
+                  "Gambling",
+                  "ProfanityVulgarity"
                 ]
               }
             }
@@ -136,9 +156,14 @@
                 "read": [
                   "live",
                   "title",
-                  "viewers"
+                  "category",
+                  "tags",
+                  "viewers",
+                  "description",
+                  "thumbnail"
                 ],
-                "edit": []
+                "edit": [],
+                "labels": []
               }
             }
           }
@@ -181,12 +206,26 @@
                   "live",
                   "title",
                   "category",
+                  "tags",
                   "viewers",
-                  "started_at"
+                  "started_at",
+                  "description",
+                  "language",
+                  "visibility",
+                  "likes",
+                  "thumbnail"
                 ],
                 "edit": [
-                  "title"
-                ]
+                  "title",
+                  "category",
+                  "tags",
+                  "description",
+                  "language",
+                  "visibility",
+                  "thumbnail"
+                ],
+                "labels": [],
+                "thumbnail_max_bytes": 52428800
               }
             }
           }

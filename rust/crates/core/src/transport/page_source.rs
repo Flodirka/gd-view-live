@@ -5,7 +5,7 @@ use crate::adapter::{
     Capabilities, CaptureCapabilities, Engine, InsertInto, SendCapabilities, SigninCapabilities,
     Source, SourceHandle, SourceInput, SourceMode, SourceSink, Submit, WebsiteData, WebsiteSignin,
 };
-use crate::stream::{StreamCapabilities, StreamField, StreamFields};
+use crate::stream::{StreamCapabilities, StreamFields};
 use crate::{CoreError, CoreErrorCode as Code, Kit};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -35,8 +35,10 @@ impl WebsiteData {
                 api: false,
             },
             stream: self.stream_script.map(|_| StreamCapabilities {
-                read: vec![StreamField::Live, StreamField::Title, StreamField::Viewers],
+                read: self.stream_read.to_vec(),
                 edit: vec![],
+                labels: vec![],
+                thumbnail_max_bytes: None,
             }),
         }
     }
@@ -186,6 +188,17 @@ impl WebsiteData {
     }
 }
 
+fn metadata_text(value: String) -> Option<String> {
+    let text = value.trim();
+    (!text.is_empty() && text.len() <= 2048).then(|| text.to_owned())
+}
+
+/// A description: YouTube allows 5000 characters.
+fn long_text(value: String) -> Option<String> {
+    let text = value.trim();
+    (!text.is_empty() && text.chars().count() <= 5000).then(|| text.to_owned())
+}
+
 async fn read_stream(
     host: &dyn PageHost,
     page: PageId,
@@ -210,11 +223,22 @@ async fn read_stream(
         .map_err(|_| CoreError::new(Code::ProtocolError))?;
     Ok(StreamFields {
         live: fields.live,
-        title: fields.title.and_then(|title| {
-            let title = title.trim();
-            (!title.is_empty() && title.len() <= 2048).then(|| title.to_owned())
+        title: fields.title.and_then(metadata_text),
+        category: fields.category.and_then(metadata_text),
+        tags: fields.tags.map(|tags| {
+            tags.into_iter()
+                .filter_map(metadata_text)
+                .take(100)
+                .collect()
         }),
         viewers: fields.viewers.filter(|_| fields.live == Some(true)),
+        description: fields.description.and_then(long_text),
+        thumbnail: fields.thumbnail.filter(|address| {
+            address.len() <= 2048
+                && url::Url::parse(address).is_ok_and(|url| {
+                    url.scheme() == "https" && crate::guard::check_request(&url).is_ok()
+                })
+        }),
         ..StreamFields::default()
     })
 }

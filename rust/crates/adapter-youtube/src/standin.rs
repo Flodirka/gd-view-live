@@ -118,6 +118,7 @@ impl Standin {
         });
         Endpoints {
             api: format!("http://127.0.0.1:{port}"),
+            upload: format!("http://127.0.0.1:{port}/upload"),
             stickers: format!("http://127.0.0.1:{port}/stickers.csv"),
         }
     }
@@ -149,6 +150,9 @@ impl Standin {
                         "description": "keep this", "tags": ["one"], "channelTitle": "Own Channel" },
                     "liveStreamingDetails": { "activeLiveChatId": "chat_one",
                         "actualStartTime": "2026-01-01T10:00:00Z", "concurrentViewers": "12" },
+                    "status": { "privacyStatus": "unlisted", "embeddable": true, "license": "youtube",
+                        "uploadStatus": "uploaded" },
+                    "statistics": { "likeCount": "7", "viewCount": "100" },
                 }] }),
             ),
         );
@@ -156,7 +160,10 @@ impl Standin {
             "GET /videoCategories",
             Answer::Json(
                 200,
-                json!({ "items": [{ "snippet": { "title": "Gaming" } }] }),
+                json!({ "items": [
+                    { "id": "20", "snippet": { "title": "Gaming", "assignable": true } },
+                    { "id": "10", "snippet": { "title": "Music", "assignable": true } },
+                ] }),
             ),
         );
     }

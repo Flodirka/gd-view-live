@@ -47,9 +47,11 @@ export component Button {
     // As the 0.2.7 `title`: shown under the button while the pointer rests on
     // it, also on a disabled button. Empty shows none.
     in property <string> tooltip;
+    in property <bool> tooltip-above;
     callback clicked;
 
     property <bool> hover: touch.has-hover && root.enabled;
+    out property <bool> engaged: root.hover || control-focus.has-focus;
     property <color> clear: Tokens.surface-base.transparentize(100%);
     // The software renderer applies `opacity` to each item, not to a layer, so the
     // shadow under a translucent face shows through it. CSS never paints a box
@@ -146,8 +148,8 @@ export component Button {
     }
 
     tip := PopupWindow {
-        x: 0;
-        y: root.height + Tokens.space-1;
+        x: root.tooltip-above ? root.width - self.width : 0;
+        y: root.tooltip-above ? -self.height - Tokens.space-1 : root.height + Tokens.space-1;
         close-policy: no-auto-close;
         Rectangle {
             border-radius: Tokens.radius-md;
@@ -309,5 +311,104 @@ export component CaptionButton {
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+// Select from the design system: the field look of an input; the choices
+// open in an anchored menu. Without a set width it is as wide as its
+// longest choice.
+export component Select inherits Rectangle {
+    in property <[string]> choices;
+    in property <int> current;
+    in property <string> label;
+    in property <bool> enabled: true;
+    // The choice differs from the platform's.
+    in property <bool> changed;
+    callback picked(int);
+    preferred-width: longest.preferred-width + Tokens.space-2 + Tokens.space-1 + Tokens.icon-ui + Tokens.space-2;
+    height: Tokens.control-height;
+    opacity: root.enabled ? 1 : 0.5;
+    background: touch.has-hover && root.enabled ? Tokens.surface-hover : Tokens.surface-raised;
+    border-radius: Tokens.radius-md;
+    border-width: key.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: key.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent : Tokens.line-input;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.current >= 0 ? root.choices[root.current] : "";
+    accessible-action-default => { if root.enabled { choices-menu.show(); } }
+    Rectangle {
+        width: 0;
+        height: 0;
+        longest := VerticalLayout {
+            visible: false;
+            for choice in root.choices: Text { text: choice; font-size: Tokens.font-size-ui; }
+        }
+    }
+    Text {
+        x: Tokens.space-2;
+        width: parent.width - Tokens.space-2 - Tokens.space-1 - Tokens.icon-ui - Tokens.space-2;
+        vertical-alignment: center;
+        overflow: elide;
+        text: root.current >= 0 ? root.choices[root.current] : root.label;
+        color: root.current >= 0 ? Tokens.text-body : Tokens.text-faint;
+        font-size: Tokens.font-size-ui;
+    }
+    Icon {
+        name: IconName.chevron-down;
+        color: Tokens.text-muted;
+        x: parent.width - self.width - Tokens.space-2;
+    }
+    key := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow {
+                choices-menu.show();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { key.focus(); choices-menu.show(); }
+    }
+    choices-menu := PopupWindow {
+        x: 0;
+        y: root.height + Tokens.space-1;
+        width: max(root.width, longest.preferred-width + Tokens.space-7);
+        height: min(menu.preferred-height, 8 * Tokens.control-height);
+        Rectangle {
+            border-radius: Tokens.radius-md;
+            background: Tokens.surface-overlay;
+            border-width: Tokens.line-hairline;
+            border-color: Tokens.line-control;
+            drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
+            drop-shadow-blur: Tokens.shadow-anchored.blur;
+            drop-shadow-color: Tokens.shadow-anchored.color;
+            Flickable {
+                content-width: self.width;
+                content-height: menu.preferred-height;
+                content-y: root.current > 4 ? -(root.current - 4) * (Tokens.control-height + Tokens.space-1) : 0;
+                menu := VerticalLayout {
+                    width: parent.width;
+                    padding: Tokens.space-1;
+                    spacing: Tokens.space-1;
+                    for choice[i] in root.choices: Button {
+                        kind: ButtonKind.ghost;
+                        focusable: true;
+                        pressed-state: root.current == i;
+                        text: choice;
+                        show-icon: false;
+                        if root.current == i: Icon {
+                            name: IconName.check;
+                            color: Tokens.text-accent;
+                            x: Tokens.space-2;
+                        }
+                        clicked => { root.picked(i); choices-menu.close(); }
+                    }
+                }
+            }
+        }
     }
 }

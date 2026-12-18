@@ -25,7 +25,8 @@ async (channel) => {
     const details = player?.videoDetails;
     if (details?.videoId !== video || details.channelId !== channel) return {};
 
-    const broadcast = player.microformat?.playerMicroformatRenderer?.liveBroadcastDetails;
+    const metadata = player.microformat?.playerMicroformatRenderer;
+    const broadcast = metadata?.liveBroadcastDetails;
     const live = broadcast?.isLiveNow ?? details.isLive;
     if (live === false) return { live: false };
     if (live !== true) return {};
@@ -37,5 +38,17 @@ async (channel) => {
     const exactCount = count?.isLive === true && typeof count.originalViewCount === "string" &&
         /^\d+$/.test(count.originalViewCount);
     const viewers = exactCount ? Number(count.originalViewCount) : undefined;
-    return { live: true, title: details.title, viewers: viewers <= 4294967295 ? viewers : undefined };
+    // The largest preview up to 480 pixels wide; the list runs small to large.
+    const pictures = (details.thumbnail?.thumbnails || [])
+        .filter(item => typeof item?.url === "string" && item.url.startsWith("https://"));
+    const picture = pictures.filter(item => !(item.width > 480)).pop() || pictures[0];
+    return {
+        live: true,
+        title: details.title,
+        category: typeof metadata?.category === "string" ? metadata.category : undefined,
+        tags: Array.isArray(details.keywords) ? details.keywords.filter(tag => typeof tag === "string") : undefined,
+        viewers: viewers <= 4294967295 ? viewers : undefined,
+        description: typeof details.shortDescription === "string" ? details.shortDescription : undefined,
+        thumbnail: picture?.url,
+    };
 }

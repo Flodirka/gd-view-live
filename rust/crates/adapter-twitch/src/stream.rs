@@ -37,6 +37,30 @@ pub const START_HOLD: Duration = Duration::from_secs(5 * 60);
 /// The scope Modify Channel Information needs.
 const EDIT_SCOPE: &str = "channel:manage:broadcast";
 
+/// What the channel owner can change with Modify Channel Information.
+pub const EDIT_FIELDS: &[StreamEditField] = &[
+    StreamEditField::Title,
+    StreamEditField::Category,
+    StreamEditField::Tags,
+    StreamEditField::Language,
+    StreamEditField::Labels,
+    StreamEditField::Branded,
+];
+
+/// The content classification labels a channel owner can set. Twitch sets
+/// `MatureGame` from the category.
+pub const LABELS: &[&str] = &[
+    "DebatedSocialIssuesAndPolitics",
+    "DrugsIntoxication",
+    "SexualThemes",
+    "ViolentGraphic",
+    "Gambling",
+    "ProfanityVulgarity",
+];
+
+/// Size of the live preview image Get Streams fills into its address.
+const THUMBNAIL_SIZE: (&str, &str) = ("640", "360");
+
 /// What the reads and edits need, known once the source's setup read the
 /// account and the channel.
 #[derive(Clone)]
@@ -118,7 +142,7 @@ impl StreamState {
 
     pub fn edit_fields(&self) -> Vec<StreamEditField> {
         match self.access() {
-            Some(access) if access.owner => vec![StreamEditField::Title, StreamEditField::Category],
+            Some(access) if access.owner => EDIT_FIELDS.to_vec(),
             _ => Vec::new(),
         }
     }
@@ -188,9 +212,11 @@ impl StreamState {
         fields
     }
 
-    /// Edit title and category as the channel owner, then read the state
-    /// Twitch confirms (`updateChannelInformation`, `twitch.js` 5530-5600):
-    /// Twitch refuses an empty title; an empty category unsets the game.
+    /// Edit the channel information as the channel owner, then read the
+    /// state Twitch confirms (`updateChannelInformation`, `twitch.js`
+    /// 5530-5600): Twitch refuses an empty title; an empty category unsets
+    /// the game; an empty tag list removes every tag. Labels are the full set
+    /// that is on: every other settable label goes off.
     pub async fn edit(&self, kit: &Kit, edit: StreamEdit) -> Result<StreamFields, CoreError> {
         let refused = || CoreError::new(CoreErrorCode::StreamEditRefused);
         let access = self
@@ -221,6 +247,35 @@ impl StreamState {
                 })?
             };
             body.insert("game_id".into(), json!(id));
+        }
+        if let Some(tags) = edit.tags {
+            let tags = clean_list(tags);
+            if !valid_tags(&tags) {
+                return Err(refused());
+            }
+            body.insert("tags".into(), json!(tags));
+        }
+        if let Some(language) = edit.language.as_deref().map(str::trim) {
+            if language.is_empty() {
+                return Err(refused());
+            }
+            body.insert(
+                "broadcaster_language".into(),
+                json!(language.to_lowercase()),
+            );
+        }
+        if let Some(labels) = edit.labels {
+            if labels.iter().any(|label| !LABELS.contains(&label.as_str())) {
+                return Err(refused());
+            }
+            let labels: Vec<_> = LABELS
+                .iter()
+                .map(|id| json!({ "id": id, "is_enabled": labels.iter().any(|label| label == id) }))
+                .collect();
+            body.insert("content_classification_labels".into(), json!(labels));
+        }
+        if let Some(branded) = edit.branded {
+            body.insert("is_branded_content".into(), json!(branded));
         }
         if body.is_empty() {
             return Err(refused());
@@ -266,26 +321,88 @@ fn fields(
         category: text(channel, "game_name")
             .or_else(|| text(stream, "game_name"))
             .filter(|name| !name.is_empty()),
+        tags: channel
+            .and_then(|v| v.get("tags"))
+            .or_else(|| live.and_then(|v| v.get("tags")))
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
         viewers: live
             .and_then(|stream| stream["viewer_count"].as_u64())
             .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
         started_at: text(live, "started_at").or_else(|| held.and_then(|held| held.at.clone())),
+        language: text(channel, "broadcaster_language").filter(|code| !code.is_empty()),
+        labels: channel
+            .and_then(|v| v.get("content_classification_labels"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        branded: channel.and_then(|v| v["is_branded_content"].as_bool()),
+        thumbnail: text(live, "thumbnail_url").map(|address| {
+            address
+                .replace("{width}", THUMBNAIL_SIZE.0)
+                .replace("{height}", THUMBNAIL_SIZE.1)
+        }),
+        ..StreamFields::default()
     }
+}
+
+/// A list without blanks and repeats, as the user typed it.
+fn clean_list(items: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let item = item.trim();
+        if !item.is_empty() && !out.iter().any(|seen| seen.eq_ignore_ascii_case(item)) {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+/// Twitch takes at most 10 tags of 1 to 25 letters or digits each
+/// (`twitch.js` 5546-5550).
+fn valid_tags(tags: &[String]) -> bool {
+    tags.len() <= 10
+        && tags.iter().all(|tag| {
+            (1..=25).contains(&tag.chars().count()) && tag.chars().all(char::is_alphanumeric)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn tags_are_ten_words_of_letters_or_digits() {
+        let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+        assert!(valid_tags(&tags(&["Coop", "Русский", "4K"])));
+        assert!(valid_tags(&[]));
+        assert!(!valid_tags(&tags(&["co-op"])));
+        assert!(!valid_tags(&tags(&["two words"])));
+        assert!(!valid_tags(&tags(&[&"x".repeat(26)])));
+        assert!(valid_tags(&tags(&[&"x".repeat(25)])));
+        let eleven: Vec<String> = (0..11).map(|n| format!("t{n}")).collect();
+        assert!(!valid_tags(&eleven));
+    }
+
+    #[test]
+    fn a_list_drops_blanks_and_repeats() {
+        assert_eq!(
+            clean_list(vec![" Art ".into(), "".into(), "art".into(), "Coop".into()]),
+            ["Art", "Coop"]
+        );
+    }
+
     fn stream() -> Value {
         json!({
             "type": "live", "title": "Old title", "game_name": "Old game",
-            "viewer_count": 42, "started_at": "2026-12-09T18:00:00Z"
+            "viewer_count": 42, "started_at": "2026-12-09T18:00:00Z",
+            "thumbnail_url": "https://static-cdn.jtvnw.net/previews-ttv/live_user_x-{width}x{height}.jpg"
         })
     }
 
     fn channel() -> Value {
-        json!({ "title": "New title", "game_name": "Just Chatting" })
+        json!({
+            "title": "New title", "game_name": "Just Chatting", "tags": ["Music"],
+            "broadcaster_language": "en", "content_classification_labels": ["Gambling"],
+            "is_branded_content": false
+        })
     }
 
     #[test]
@@ -302,8 +419,16 @@ mod tests {
                 live: Some(true),
                 title: Some("New title".into()),
                 category: Some("Just Chatting".into()),
+                tags: Some(vec!["Music".into()]),
                 viewers: Some(42),
                 started_at: Some("2026-12-09T18:00:00Z".into()),
+                language: Some("en".into()),
+                labels: Some(vec!["Gambling".into()]),
+                branded: Some(false),
+                thumbnail: Some(
+                    "https://static-cdn.jtvnw.net/previews-ttv/live_user_x-640x360.jpg".into()
+                ),
+                ..Default::default()
             }
         );
     }
@@ -316,8 +441,13 @@ mod tests {
                 live: Some(false),
                 title: Some("New title".into()),
                 category: Some("Just Chatting".into()),
+                tags: Some(vec!["Music".into()]),
                 viewers: None,
                 started_at: None,
+                language: Some("en".into()),
+                labels: Some(vec!["Gambling".into()]),
+                branded: Some(false),
+                ..Default::default()
             }
         );
     }
@@ -373,8 +503,13 @@ mod tests {
                 live: Some(true),
                 title: Some("New title".into()),
                 category: Some("Just Chatting".into()),
+                tags: Some(vec!["Music".into()]),
                 viewers: None,
                 started_at: Some("2026-12-09T20:00:00Z".into()),
+                language: Some("en".into()),
+                labels: Some(vec!["Gambling".into()]),
+                branded: Some(false),
+                ..Default::default()
             }
         );
     }

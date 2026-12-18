@@ -32,6 +32,7 @@ pub mod sanitize;
 pub mod settings;
 pub mod split;
 pub mod stream;
+pub mod stream_filters;
 pub mod time;
 pub mod transport;
 
@@ -62,5 +63,5 @@ pub use runtime::{start, CoreConfig};
 pub use settings::{profile_dir, temp_profile, SettingsStore, SCHEMA_VERSION};
 pub use stream::{
     StreamCapabilities, StreamEdit, StreamEditField, StreamField, StreamFields, StreamOperation,
-    StreamSnapshot, StreamSource,
+    StreamSnapshot, StreamSource, StreamVisibility,
 };
