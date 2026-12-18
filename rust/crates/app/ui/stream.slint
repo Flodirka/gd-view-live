@@ -203,6 +203,8 @@ export global StreamUi {
     in property <image> thumbnail;
     in property <bool> has-thumbnail;
     in property <bool> thumbnail-editable;
+    in property <bool> thumbnail-pending;
+    out property <bool> can-save-details: !saving && !thumbnail-pending;
     in property <bool> thumbnail-changed;
     // A draft differs from the platform.
     in property <bool> dirty;
@@ -867,6 +869,7 @@ component StreamDialog inherits Rectangle {
     TouchArea {}
     function dismiss() {
         if !StreamUi.saving {
+            if root.in-details { StreamUi.cancel-edit(); }
             StreamUi.filters-open = false;
             StreamUi.details-open = false;
         }
@@ -1084,7 +1087,7 @@ component StreamDialog inherits Rectangle {
                     show-icon: false;
                     kind: ButtonKind.primary;
                     focusable: true;
-                    enabled: !StreamUi.saving;
+                    enabled: root.dirty ? StreamUi.can-save-details : !StreamUi.saving;
                     clicked => { if root.filters { StreamUi.apply-filters(); } else if root.dirty { StreamUi.save-details(); } else { root.back(); } }
                 }
             }

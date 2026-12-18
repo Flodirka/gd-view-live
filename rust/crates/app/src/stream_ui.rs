@@ -51,10 +51,81 @@ struct Presentation {
     fields: [Rc<VecModel<StreamFieldView>>; 3],
     /// The open channel's rows as the platform reports them.
     originals: RefCell<Vec<StreamFieldView>>,
-    /// A picked thumbnail that is not saved yet.
-    thumbnail: Rc<RefCell<Option<Vec<u8>>>>,
+    /// The open channel's draft and preview loads.
+    thumbnail: Rc<Thumbnail>,
+}
+
+#[derive(Default)]
+struct Thumbnail {
+    bytes: RefCell<Option<Vec<u8>>>,
     /// The address of the preview shown or loading.
-    preview: Rc<RefCell<String>>,
+    preview: RefCell<String>,
+    /// Picks and remote previews can finish in either order.
+    pick: Cell<u64>,
+    fetch: Cell<u64>,
+}
+
+impl Thumbnail {
+    fn reset(&self, ui: &StreamUi<'_>) {
+        self.pick.set(self.pick.get() + 1);
+        self.fetch.set(self.fetch.get() + 1);
+        self.bytes.borrow_mut().take();
+        self.preview.borrow_mut().clear();
+        ui.set_thumbnail_pending(false);
+        ui.set_thumbnail_changed(false);
+        ui.set_thumbnail(Image::default());
+        ui.set_has_thumbnail(false);
+        ui.set_dirty(false);
+        ui.set_details_notice("".into());
+    }
+
+    fn set_editable(&self, ui: &StreamUi<'_>, editable: bool) {
+        if !editable && ui.get_thumbnail_editable() {
+            self.reset(ui);
+        }
+        ui.set_thumbnail_editable(editable);
+    }
+
+    fn begin_pick(&self, ui: &StreamUi<'_>) -> u64 {
+        self.pick.set(self.pick.get() + 1);
+        ui.set_thumbnail_pending(true);
+        self.pick.get()
+    }
+
+    fn finish_pick(
+        &self,
+        ui: &StreamUi<'_>,
+        pick: u64,
+        image: Option<(Vec<u8>, Image)>,
+        invalid: SharedString,
+    ) {
+        if self.pick.get() != pick {
+            return;
+        }
+        ui.set_thumbnail_pending(false);
+        if ui.get_saving() || !ui.get_thumbnail_editable() {
+            return;
+        }
+        let Some((bytes, picture)) = image else {
+            ui.set_details_notice(invalid);
+            return;
+        };
+        // A remote preview already in flight must not cover the local draft.
+        self.fetch.set(self.fetch.get() + 1);
+        ui.set_details_notice("".into());
+        ui.set_thumbnail(picture);
+        ui.set_has_thumbnail(true);
+        ui.set_thumbnail_changed(true);
+        *self.bytes.borrow_mut() = Some(bytes);
+        ui.set_dirty(true);
+    }
+
+    fn finish_preview(&self, ui: &StreamUi<'_>, fetch: u64, image: Image) {
+        if self.fetch.get() == fetch {
+            ui.set_thumbnail(image);
+            ui.set_has_thumbnail(true);
+        }
+    }
 }
 
 const SLOTS: [Slot; 3] = [Slot::Top, Slot::Short, Slot::Long];
@@ -88,7 +159,6 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         fields: Default::default(),
         originals: RefCell::default(),
         thumbnail: Rc::default(),
-        preview: Rc::default(),
     });
 
     let ui = window.global::<StreamUi>();
@@ -152,8 +222,7 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         if let Some(window) = this.window.upgrade() {
             let ui = window.global::<StreamUi>();
             ui.set_channel(Default::default());
-            ui.set_details_notice("".into());
-            this.thumbnail.borrow_mut().take();
+            this.thumbnail.reset(&ui);
             for model in &this.fields {
                 model.set_vec(Vec::new());
             }
@@ -170,9 +239,10 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         }
     });
     bind!(ui, this, on_discard_changes, move || {
-        this.thumbnail.borrow_mut().take();
-        this.preview.borrow_mut().clear();
-        this.publish_details(true);
+        if let Some(window) = this.window.upgrade() {
+            this.thumbnail.reset(&window.global::<StreamUi>());
+            this.publish_details(true);
+        }
     });
     bind!(
         ui,
@@ -569,6 +639,8 @@ impl Presentation {
             .iter()
             .any(|source| source.id == id && source.state == gdv_core::SourceState::Connected);
         let Some(row) = data.current_stream(id) else {
+            self.thumbnail.reset(&ui);
+            ui.set_thumbnail_editable(false);
             for model in &self.fields {
                 model.set_vec(Vec::new());
             }
@@ -601,19 +673,16 @@ impl Presentation {
             }
         }
         let editable = connected && row.stream.edit.contains(&StreamEditField::Thumbnail);
-        if !editable {
-            self.thumbnail.borrow_mut().take();
-        }
-        ui.set_thumbnail_editable(editable);
-        ui.set_thumbnail_changed(self.thumbnail.borrow().is_some());
-        if self.thumbnail.borrow().is_none() {
+        self.thumbnail.set_editable(&ui, editable);
+        ui.set_thumbnail_changed(self.thumbnail.bytes.borrow().is_some());
+        if self.thumbnail.bytes.borrow().is_none() {
             let address = row
                 .fields
                 .thumbnail
                 .as_deref()
                 .and_then(web_url)
                 .map_or_else(String::new, String::from);
-            if *self.preview.borrow() != address {
+            if *self.thumbnail.preview.borrow() != address {
                 self.load_preview(&ui, address);
             }
         }
@@ -642,31 +711,29 @@ impl Presentation {
     /// Show the preview at `address`: none when empty; else the current one
     /// until the new one loads.
     fn load_preview(&self, ui: &StreamUi<'_>, address: String) {
-        *self.preview.borrow_mut() = address.clone();
+        let fetch = self.thumbnail.fetch.get() + 1;
+        self.thumbnail.fetch.set(fetch);
+        self.thumbnail.preview.replace(address.clone());
         if address.is_empty() {
             ui.set_has_thumbnail(false);
             return;
         }
-        let loading = crate::chat_images::fetch_preview(address.clone());
-        let (window, preview) = (self.window.clone(), self.preview.clone());
+        let loading = crate::chat_images::fetch_preview(address);
+        let (window, draft) = (self.window.clone(), self.thumbnail.clone());
         let _ = slint::spawn_local(async move {
             let Ok(Some(picture)) = loading.await else {
                 return;
             };
-            if *preview.borrow() != address {
-                return;
-            }
             if let Some(window) = window.upgrade() {
                 let ui = window.global::<StreamUi>();
-                ui.set_thumbnail(Image::from_rgba8(picture));
-                ui.set_has_thumbnail(true);
+                draft.finish_preview(&ui, fetch, Image::from_rgba8(picture));
             }
         });
     }
 
     fn publish_dirty(&self, ui: &StreamUi<'_>) {
         ui.set_dirty(
-            self.thumbnail.borrow().is_some()
+            self.thumbnail.bytes.borrow().is_some()
                 || self
                     .fields
                     .iter()
@@ -742,30 +809,20 @@ impl Presentation {
             let _ = done.send(image);
         });
         let (window, draft) = (self.window.clone(), Rc::clone(&self.thumbnail));
+        let pick = draft.begin_pick(&ui);
         let invalid = self.text("stream.thumbnail_invalid");
         let _ = slint::spawn_local(async move {
-            let Ok(image) = loaded.await else {
-                return;
-            };
+            let image = loaded.await.unwrap_or_default();
             let Some(window) = window.upgrade() else {
                 return;
             };
             let ui = window.global::<StreamUi>();
-            // The channel changed or a save started while the file loaded.
-            if ui.get_channel().id != channel || ui.get_saving() || !ui.get_thumbnail_editable() {
-                return;
-            }
-            let Some((bytes, picture)) = image else {
-                ui.set_details_notice(invalid);
-                return;
-            };
-            ui.set_details_notice("".into());
-            ui.set_thumbnail(Image::from_rgba8(picture));
-            ui.set_has_thumbnail(true);
-            ui.set_thumbnail_changed(true);
-            *draft.borrow_mut() = Some(bytes);
-            // A picked thumbnail is a change.
-            ui.set_dirty(true);
+            draft.finish_pick(
+                &ui,
+                pick,
+                image.map(|(bytes, picture)| (bytes, Image::from_rgba8(picture))),
+                invalid,
+            );
         });
     }
 
@@ -976,12 +1033,12 @@ impl Presentation {
             return;
         };
         let ui = window.global::<StreamUi>();
-        if ui.get_saving() {
+        if !ui.get_can_save_details() {
             return;
         }
         let draft = ui.get_channel();
         let rows: Vec<_> = self.fields.iter().flat_map(|model| model.iter()).collect();
-        let edit = stream_fields::edit(rows.iter(), self.thumbnail.borrow().clone());
+        let edit = stream_fields::edit(rows.iter(), self.thumbnail.bytes.borrow().clone());
         if edit.fields().is_empty() {
             return;
         }
@@ -1004,7 +1061,7 @@ impl Presentation {
                 Ok(()) => {
                     // The picked image stays on screen: the platform's copy
                     // can take a while to change behind the same address.
-                    this.thumbnail.borrow_mut().take();
+                    this.thumbnail.bytes.borrow_mut().take();
                     this.publish_details(true);
                     ui.set_details_notice(this.text("stream.saved"));
                 }
@@ -1470,6 +1527,92 @@ fn chat_text(text: &str) -> StyledText {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn thumbnail(side: u32) -> Option<(Vec<u8>, Image)> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(side, side)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let picture = crate::chat_images::preview(&bytes).unwrap();
+        Some((bytes, Image::from_rgba8(picture)))
+    }
+
+    #[test]
+    fn thumbnail_latest_choice_wins_even_if_the_first_pick_finishes_last() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let ui = window.global::<StreamUi>();
+        ui.set_thumbnail_editable(true);
+        let draft = Thumbnail::default();
+        let remote = draft.fetch.get();
+        let first = draft.begin_pick(&ui);
+        let second = draft.begin_pick(&ui);
+        draft.finish_pick(&ui, second, thumbnail(2), "invalid".into());
+        draft.finish_pick(&ui, first, thumbnail(1), "invalid".into());
+        draft.finish_preview(&ui, remote, thumbnail(3).unwrap().1);
+        assert_eq!(ui.get_thumbnail().size().width, 2);
+        let edit = stream_fields::edit(std::iter::empty(), draft.bytes.borrow().clone());
+        assert_eq!(edit.thumbnail, thumbnail(2).map(|(bytes, _)| bytes));
+        assert!(ui.get_dirty());
+    }
+
+    #[test]
+    fn thumbnail_save_waits_for_the_latest_pick_and_stale_errors_do_not_replace_notices() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let ui = window.global::<StreamUi>();
+        ui.set_thumbnail_editable(true);
+        ui.set_dirty(true);
+        let draft = Thumbnail::default();
+        let first = draft.begin_pick(&ui);
+        let second = draft.begin_pick(&ui);
+        let third = draft.begin_pick(&ui);
+        draft.finish_pick(&ui, first, thumbnail(1), "invalid".into());
+        assert!(!ui.get_can_save_details());
+        assert!(!ui.get_has_thumbnail());
+        draft.finish_pick(&ui, third, thumbnail(3), "invalid".into());
+        assert!(ui.get_can_save_details());
+        ui.set_saving(true);
+        assert!(!ui.get_can_save_details());
+        draft.bytes.borrow_mut().take();
+        ui.set_saving(false);
+        ui.set_dirty(false);
+        ui.set_details_notice("saved".into());
+        draft.finish_pick(&ui, second, None, "invalid".into());
+        assert_eq!(ui.get_details_notice(), "saved");
+        assert!(!ui.get_dirty());
+        let invalid = draft.begin_pick(&ui);
+        draft.finish_pick(&ui, invalid, None, "invalid".into());
+        assert_eq!(ui.get_details_notice(), "invalid");
+        assert!(ui.get_can_save_details());
+    }
+
+    #[test]
+    fn thumbnail_discard_reopen_and_permission_loss_invalidate_pending_loads() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let ui = window.global::<StreamUi>();
+        ui.set_thumbnail_editable(true);
+        let draft = Thumbnail::default();
+        for lose_permission in [false, true] {
+            let first = draft.begin_pick(&ui);
+            draft.finish_pick(&ui, first, thumbnail(1), "invalid".into());
+            let pending = draft.begin_pick(&ui);
+            if lose_permission {
+                draft.set_editable(&ui, false);
+                draft.set_editable(&ui, true);
+            } else {
+                draft.reset(&ui);
+            }
+            draft.finish_pick(&ui, pending, thumbnail(2), "invalid".into());
+            assert!(!ui.get_has_thumbnail());
+            assert!(!ui.get_thumbnail_changed());
+            assert!(!ui.get_dirty());
+            assert!(ui.get_can_save_details());
+            assert!(draft.bytes.borrow().is_none());
+        }
+    }
 
     fn texts(parts: &ModelRc<ChatPart>) -> Vec<String> {
         parts.iter().map(|part| part.text.to_string()).collect()

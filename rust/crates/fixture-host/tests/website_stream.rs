@@ -93,7 +93,10 @@ fn twitch_reports_only_the_exact_live_viewer_count_from_the_channel_page() {
         json!({ "live": false })
     );
     assert_eq!(
-        twitch(&format!(r#"{}<a data-a-target="stream-game-link">Art</a><a data-a-target="stream-tag">Studio</a><a data-a-target="stream-tag-2">Coop</a>"#,count("7"))),
+        twitch(&format!(
+            r#"{}<a data-a-target="stream-game-link">Art</a><a data-a-target="stream-tag">Studio</a><a data-a-target="stream-tag-2">Coop</a>"#,
+            count("7")
+        )),
         json!({"live": true, "title": "Test stream", "viewers": 7, "category":"Art", "tags":["Studio", "Coop"]})
     );
     assert_eq!(twitch(""), json!({}));
@@ -142,11 +145,24 @@ fn youtube_ties_the_watch_response_to_the_current_account_and_broadcast() {
     let count = json!({ "isLive": true, "originalViewCount": "0" });
     let mut tagged = details.clone();
     tagged["keywords"] = json!(["Studio", "Coop"]);
+    tagged["shortDescription"] = json!("Studio session");
+    tagged["thumbnail"] = json!({ "thumbnails": [
+        { "width": 120, "url": "https://example.test/small.jpg" },
+        { "width": 480, "url": "https://example.test/preview.jpg" },
+        { "width": 480, "url": "http://example.test/insecure.jpg" },
+        { "width": 720, "url": "https://example.test/large.jpg" }
+    ] });
     let page = watch(&tagged, json!(true), count.clone()).replace(
-        r#""liveBroadcastDetails":"#,r#""category":"Gaming","liveBroadcastDetails":"#);
+        r#""liveBroadcastDetails":"#,
+        r#""category":"Gaming","liveBroadcastDetails":"#,
+    );
     assert_eq!(
         youtube(&page),
-        json!({"live": true, "title": "Test stream", "viewers": 0, "category":"Gaming", "tags":["Studio", "Coop"]})
+        json!({
+            "live": true, "title": "Test stream", "viewers": 0, "category": "Gaming",
+            "tags": ["Studio", "Coop"], "description": "Studio session",
+            "thumbnail": "https://example.test/preview.jpg"
+        })
     );
     let live = |viewers: Value| {
         let mut row = json!({ "live": true, "title": "Test stream" });
