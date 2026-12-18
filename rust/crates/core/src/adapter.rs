@@ -329,10 +329,12 @@ string_enum! {
 }
 
 /// What travels with an outgoing message beside its text.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SendFlags {
     /// The message comes from a bot, not from the operator.
     pub bot: bool,
+    /// Original platform message id, when the adapter supports native replies.
+    pub reply_parent: Option<String>,
 }
 
 /// A source identifier assigned by the hub when a source starts.

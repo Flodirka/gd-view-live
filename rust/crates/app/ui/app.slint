@@ -1,7 +1,7 @@
 // The main window: the 0.2.7 dock, the title bar overlay and one place at a time.
 
-import { StreamPage, StreamUi, StreamChatView, StreamDetailsView, StreamSourceView, StreamStrings, ChatPart, ChatClock } from "stream.slint";
-export { StreamUi, StreamChatView, StreamDetailsView, StreamSourceView, StreamStrings, ChatPart, ChatClock }
+import { StreamPage, StreamUi, StreamChatView, FilterView, StreamSourceView, StreamStrings, ChatPart, ChatClock } from "stream.slint";
+export { StreamUi, StreamChatView, FilterView, StreamSourceView, StreamStrings, ChatPart, ChatClock }
 import { Tokens, Theme } from "tokens.slint";
 import { IconName } from "icons.slint";
 import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
@@ -53,7 +53,7 @@ export component AppWindow inherits Window {
     in-out property <string> platform-app-notice;
     in property <bool> platform-app-error;
     in-out property <string> platform-app-editor;
-    property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0 || PortsUi.confirm-rotate || StreamUi.details-open;
+    property <bool> platform-dialog-open: root.platform-app-editor != "" || SourceUi.editor != 0 || PortsUi.confirm-rotate || StreamUi.details-open || StreamUi.filters-open;
     in-out property <bool> settings-sources: true;
     in-out property <bool> settings-obs;
     in-out property <bool> settings-ports;
@@ -319,7 +319,7 @@ export component AppWindow inherits Window {
             open-obs => { root.open-obs(); }
         }
 
-        if root.place == Place.stream: StreamPage { vertical-stretch: 1; }
+        if root.place == Place.stream: StreamPage { running: root.session-running; vertical-stretch: 1; }
         if root.place == Place.automation: Rectangle {
             vertical-stretch: 1;
             VerticalLayout {

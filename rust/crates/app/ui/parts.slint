@@ -47,9 +47,11 @@ export component Button {
     // As the 0.2.7 `title`: shown under the button while the pointer rests on
     // it, also on a disabled button. Empty shows none.
     in property <string> tooltip;
+    in property <bool> tooltip-above;
     callback clicked;
 
     property <bool> hover: touch.has-hover && root.enabled;
+    out property <bool> engaged: root.hover || control-focus.has-focus;
     property <color> clear: Tokens.surface-base.transparentize(100%);
     // The software renderer applies `opacity` to each item, not to a layer, so the
     // shadow under a translucent face shows through it. CSS never paints a box
@@ -146,8 +148,8 @@ export component Button {
     }
 
     tip := PopupWindow {
-        x: 0;
-        y: root.height + Tokens.space-1;
+        x: root.tooltip-above ? root.width - self.width : 0;
+        y: root.tooltip-above ? -self.height - Tokens.space-1 : root.height + Tokens.space-1;
         close-policy: no-auto-close;
         Rectangle {
             border-radius: Tokens.radius-md;

@@ -271,11 +271,17 @@ impl Helix {
         channel_id: &str,
         sender_id: &str,
         message: &str,
+        parent: Option<&str>,
     ) -> Result<(), CoreError> {
+        let mut body =
+            json!({ "broadcaster_id": channel_id, "sender_id": sender_id, "message": message });
+        if let Some(id) = parent {
+            body["reply_parent_message_id"] = json!(id);
+        }
         let request = self.authorize(HttpRequest::json(
             "POST",
             &format!("{}/chat/messages", self.endpoints.helix),
-            &json!({ "broadcaster_id": channel_id, "sender_id": sender_id, "message": message }),
+            &body,
         ));
         let response = with_timeout(SEND_TIMEOUT, http::request(request))
             .await?

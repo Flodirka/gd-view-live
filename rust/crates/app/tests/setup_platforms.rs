@@ -146,14 +146,19 @@ async fn partial_reply_keeps_unsent_text(sources: Vec<gdv_core::SourceInfo>) {
     let window = AppWindow::new().unwrap();
     gdv_app::stream_ui::bind(&window, core, Arc::new(Locale::new("en")));
     let ui = window.global::<gdv_app::StreamUi>();
-    let Some(CoreCommand::Sources { reply }) = commands.recv().await else {
-        panic!("expected sources");
-    };
-    reply.send(Ok(sources)).unwrap();
-    let Some(CoreCommand::StreamSnapshot { reply }) = commands.recv().await else {
-        panic!("expected stream snapshot");
-    };
-    reply.send(Ok(Default::default())).unwrap();
+    // The filter settings and the feed load concurrently.
+    let mut sources = Some(sources);
+    for _ in 0..3 {
+        match commands.recv().await.unwrap() {
+            CoreCommand::SettingsGet { key, reply } => {
+                assert_eq!(key, gdv_core::stream_filters::KEY);
+                reply.send(Ok(json!([]))).unwrap();
+            }
+            CoreCommand::Sources { reply } => reply.send(Ok(sources.take().unwrap())).unwrap(),
+            CoreCommand::StreamSnapshot { reply } => reply.send(Ok(Default::default())).unwrap(),
+            _ => panic!("unexpected Stream startup command"),
+        }
+    }
     eventually("partial delivery fixture", || ui.get_can_send()).await;
     ui.set_draft("first second".into());
     ui.invoke_send();
@@ -170,6 +175,39 @@ async fn partial_reply_keeps_unsent_text(sources: Vec<gdv_core::SourceInfo>) {
     assert!(ui.get_notice_error());
     assert_eq!(ui.get_draft(), "second");
     assert_ne!(ui.get_target_index(), 0);
+}
+
+fn stream_editor_follows_permissions(window: &AppWindow) {
+    let stream = window.global::<gdv_app::StreamUi>();
+    let original = stream.get_sources();
+    let mut source = original.row_data(0).unwrap();
+    for (title, category) in [(false, false), (true, false), (true, true), (false, true)] {
+        source.can_edit_title = title;
+        source.can_edit_category = category;
+        stream.set_sources(Rc::new(slint::VecModel::from(vec![source.clone()])).into());
+        stream.invoke_open_details();
+        assert!(field(window, "Title").is_none());
+        assert!(field(window, "Category").is_none());
+        if title || category {
+            click(window, "Edit");
+            assert_eq!(stream.get_channel().id, source.id);
+            assert_eq!(field(window, "Title").is_some(), title);
+            assert_eq!(field(window, "Category").is_some(), category);
+            click(window, "Cancel");
+            assert!(stream.get_channel().id.is_empty());
+            assert!(stream.get_details_open());
+        } else {
+            assert!(ElementQuery::from_root(window)
+                .match_descendants()
+                .match_accessible_role(AccessibleRole::Button)
+                .match_accessible_label("Edit")
+                .find_first()
+                .is_none());
+        }
+        click(window, "Done");
+        assert!(!stream.get_details_open());
+    }
+    stream.set_sources(original);
 }
 
 async fn configure_obs_from_setup(window: &AppWindow, core: &CoreHandle) {
@@ -631,6 +669,7 @@ fn setup_routes_and_models_follow_core_state() {
         core.session_start().await.unwrap();
         let stream = window.global::<gdv_app::StreamUi>();
         eventually("the writable stream", || stream.get_can_send()).await;
+        stream_editor_follows_permissions(&window);
         adapter
             .capture(json!({"type":"test","chatname":"Sample","chatmessage":"hello"}))
             .unwrap();
@@ -659,6 +698,17 @@ fn setup_routes_and_models_follow_core_state() {
         .await;
         stream.invoke_reply(stream.get_rows().row_data(0).unwrap().id);
         assert_ne!(stream.get_target_index(), 0);
+        stream.invoke_cancel_reply();
+        stream.set_target_index(0);
+        stream.set_draft("both channels".into());
+        stream.invoke_send();
+        eventually("a normal broadcast", || !stream.get_sending()).await;
+        let broadcast = adapter.take_sends_now();
+        assert_eq!(broadcast.len(), 2);
+        assert!(broadcast
+            .iter()
+            .all(|sent| sent.to_string().contains("both channels")));
+        stream.invoke_reply(stream.get_rows().row_data(0).unwrap().id);
         stream.set_draft("only for the first source".into());
         core.source_remove(first).await.unwrap();
         eventually("the first source to disappear", || {
@@ -679,6 +729,10 @@ fn setup_routes_and_models_follow_core_state() {
         assert!(!stream.get_sending());
         assert!(adapter.take_sends_now().is_empty());
         stream.set_target_index(0);
+        stream.invoke_send();
+        assert!(!stream.get_sending());
+        assert!(adapter.take_sends_now().is_empty());
+        stream.invoke_cancel_reply();
         stream.invoke_send();
         eventually("an explicit send to all", || !stream.get_sending()).await;
         assert_eq!(adapter.take_sends_now().len(), 1);

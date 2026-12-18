@@ -32,6 +32,7 @@ pub mod sanitize;
 pub mod settings;
 pub mod split;
 pub mod stream;
+pub mod stream_filters;
 pub mod time;
 pub mod transport;
 

@@ -7,9 +7,10 @@ use crate::stream::{
     Change, ChatRow, ComposeError, ContentPart, MessageId, StreamFeed, StreamModel, Target,
 };
 use crate::{
-    AppWindow, ChatClock, ChatPart, StreamChatView, StreamDetailsView, StreamSourceView,
-    StreamStrings, StreamUi,
+    AppWindow, ChatClock, ChatPart, FilterView, StreamChatView, StreamSourceView, StreamStrings,
+    StreamUi,
 };
+use gdv_core::stream_filters::{self, Match, Rule};
 use gdv_core::{
     CoreErrorCode, CoreHandle, SourceId, SourceInfo, SourceMode, StreamEdit, StreamEditField,
 };
@@ -41,8 +42,7 @@ struct Presentation {
     rows: Rc<VecModel<StreamChatView>>,
     keys: RefCell<Vec<RowKey>>,
     targets: RefCell<Vec<SourceId>>,
-    details: Cell<Option<SourceId>>,
-    edit_baseline: RefCell<StreamEdit>,
+    rules: Rc<VecModel<FilterView>>,
     images: ChatImages,
     /// Rows in `rows` that show an animated image.
     animated: Cell<usize>,
@@ -67,8 +67,7 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         rows: Rc::new(VecModel::default()),
         keys: RefCell::new(Vec::new()),
         targets: RefCell::new(Vec::new()),
-        details: Cell::new(None),
-        edit_baseline: RefCell::new(StreamEdit::default()),
+        rules: Rc::new(VecModel::default()),
         images,
         animated: Cell::new(0),
         clock: Timer::default(),
@@ -76,6 +75,7 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
 
     let ui = window.global::<StreamUi>();
     ui.set_rows(ModelRc::from(this.rows.clone()));
+    ui.set_rules(ModelRc::from(this.rules.clone()));
     ui.set_targets(model(vec![this.text("shell.all_writable_channels")]));
     ui.set_viewers_total(this.text("stream.unavailable"));
 
@@ -92,6 +92,7 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
             if window.global::<StreamUi>().get_sending() {
                 return;
             }
+            this.notice("".into(), false);
             this.begin_reply(&value);
         }
     });
@@ -119,28 +120,51 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     bind!(ui, this, on_send, move || {
         this.send();
     });
-    bind!(ui, this, on_open_details, move |value: SharedString| {
-        if let Ok(value) = value.parse() {
-            this.open_details(SourceId(value));
+    bind!(ui, this, on_open_details, move || {
+        if let Some(window) = this.window.upgrade() {
+            let ui = window.global::<StreamUi>();
+            ui.invoke_cancel_edit();
+            ui.set_details_open(true);
         }
-    });
-    bind!(ui, this, on_close_details, move || {
-        this.close_details();
-    });
-    bind!(ui, this, on_edit_details, move || {
-        this.edit_details();
     });
     bind!(ui, this, on_cancel_edit, move || {
         if let Some(window) = this.window.upgrade() {
             let ui = window.global::<StreamUi>();
-            if !ui.get_saving() {
-                ui.set_editing(false);
-                ui.set_details_notice("".into());
-            }
+            ui.set_channel(Default::default());
+            ui.set_details_notice("".into());
         }
     });
-    bind!(ui, this, on_save_details, move || {
-        this.save_details();
+    bind!(ui, this, on_save_details, move || this.save_details());
+    bind!(ui, this, on_test_message, move || {
+        this.stream.borrow_mut().apply(crate::stream::StreamUpdate::Message {
+            source: None,
+            payload: serde_json::json!({"chatname":this.locale.t("shell.test_message"),"chatmessage":this.locale.t("shell.incoming_messages_will_appear_here"),"textonly":true}),
+        });
+        this.publish_rows();
+    });
+    bind!(ui, this, on_clear_chat, move || {
+        this.stream.borrow_mut().clear_chat();
+        this.publish_rows();
+    });
+    bind!(ui, this, on_open_filters, move || this.open_filters(false));
+    bind!(ui, this, on_reset_filters, move || this.open_filters(true));
+    bind!(ui, this, on_add_filter, move || {
+        this.rules.push(FilterView {
+            kind: 0,
+            chat: true,
+            ..Default::default()
+        });
+    });
+    bind!(ui, this, on_remove_filter, move |index| {
+        this.rules.remove(index as usize);
+    });
+    bind!(ui, this, on_apply_filters, move || this.apply_filters());
+    let owner = this.clone();
+    let _ = slint::spawn_local(async move {
+        if let Ok(value) = owner.core.settings_get(stream_filters::KEY).await {
+            let rules = serde_json::from_value(value).unwrap_or_default();
+            owner.set_rules(rules);
+        }
     });
     let weak = Rc::downgrade(&this);
     let _ = slint::spawn_local(async move {
@@ -208,7 +232,24 @@ impl Presentation {
         };
         let ui = window.global::<StreamUi>();
         let stream = self.stream.borrow();
-        let rows: Vec<_> = stream.rows().collect();
+        let (events, rows): (Vec<_>, Vec<_>) = stream.rows().partition(|row| {
+            matches!(row, ChatRow::Message(m) if m.payload["event"] == true ||
+                m.payload["event"].as_str().is_some_and(|s|!s.is_empty()))
+        });
+        let current = ui.get_events();
+        if current.row_count() != events.len()
+            || !events.iter().rev().zip(current.iter()).all(
+                |(row, item)| matches!(row, ChatRow::Message(m) if item.id == m.id.0.to_string()),
+            )
+        {
+            ui.set_events(model(
+                events
+                    .into_iter()
+                    .rev()
+                    .map(|row| chat_view(row, &self.locale, &self.images))
+                    .collect(),
+            ));
+        }
         let new_keys: Vec<_> = rows
             .iter()
             .map(|row| match row {
@@ -346,11 +387,8 @@ impl Presentation {
         };
         let ui = window.global::<StreamUi>();
         let data = self.stream.borrow();
-        let selected_source = usize::try_from(ui.get_source_index())
-            .ok()
-            .and_then(|index| ui.get_sources().row_data(index))
-            .map(|source| source.id);
         let target = self.target(ui.get_target_index());
+        let mut destination = 0;
         let sources: Vec<_> = data
             .sources()
             .iter()
@@ -358,42 +396,73 @@ impl Presentation {
                 let row = data.current_stream(source.id);
                 let fields = row.map(|row| &row.fields);
                 let (_, mark) = platform(&source.adapter_id);
+                let editable = |field| {
+                    source.state == gdv_core::SourceState::Connected
+                        && row.is_some_and(|r| r.stream.edit.contains(&field))
+                };
+                let title = fields.and_then(|f| f.title.as_deref()).unwrap_or_default();
+                let category = fields
+                    .and_then(|f| f.category.as_deref())
+                    .unwrap_or_default();
                 StreamSourceView {
+                    target_index: if source.can_send {
+                        destination += 1;
+                        destination
+                    } else {
+                        -1
+                    },
+                    writable: source.can_send,
+                    can_edit_title: editable(StreamEditField::Title),
+                    can_edit_category: editable(StreamEditField::Category),
+                    original_title: title.into(),
+                    original_category: category.into(),
+                    started: fields
+                        .and_then(|f| f.started_at.as_deref())
+                        .and_then(gdv_core::time::parse_rfc3339_ms)
+                        .map_or_else(SharedString::new, |ms| utc(ms).into()),
                     id: source.id.0.to_string().into(),
                     name: source_name(source, &self.locale),
                     mark,
                     connection: self.text(status_key(source.enabled, &source.state)),
-                    live_state: self.text(live_key(fields.and_then(|fields| fields.live))),
+                    live_state: fields.and_then(|fields| fields.live).map_or_else(
+                        SharedString::new,
+                        |live| {
+                            self.text(if live {
+                                "stream.live"
+                            } else {
+                                "stream.offline"
+                            })
+                        },
+                    ),
                     live: fields.is_some_and(|fields| fields.live == Some(true)),
-                    stream_title: fields
-                        .and_then(|fields| fields.title.as_deref())
-                        .unwrap_or_default()
-                        .into(),
-                    category: fields
-                        .and_then(|fields| fields.category.as_deref())
-                        .unwrap_or_default()
-                        .into(),
+                    stream_title: title.into(),
+                    category: category.into(),
                     viewers: fields.map_or_else(
                         || "".into(),
                         |fields| {
-                            fields.viewers.map_or_else(
-                                || self.text("stream.unavailable"),
-                                |value| value.to_string().into(),
-                            )
+                            fields
+                                .viewers
+                                .map_or_else(SharedString::new, |value| value.to_string().into())
                         },
                     ),
                 }
             })
             .collect();
-        let index = selected_source
-            .and_then(|id| sources.iter().position(|source| source.id == id))
-            .unwrap_or(0);
-        ui.set_source_names(model(
-            sources.iter().map(|source| source.name.clone()).collect(),
-        ));
+        ui.set_connected(
+            data.sources()
+                .iter()
+                .filter(|s| s.state == gdv_core::SourceState::Connected)
+                .count() as i32,
+        );
+        ui.set_footer_title(
+            sources
+                .iter()
+                .find(|s| s.live && !s.stream_title.is_empty())
+                .or_else(|| sources.iter().find(|s| !s.stream_title.is_empty()))
+                .map(|s| s.stream_title.clone())
+                .unwrap_or_default(),
+        );
         ui.set_sources(model(sources));
-        ui.set_source_index(index as i32);
-
         self.publish_targets(&ui, target);
     }
 
@@ -408,6 +477,7 @@ impl Presentation {
                     .map(|source| source_name(source, &self.locale)),
             )
             .collect();
+        ui.set_writable_count(new_targets.len() as i32);
         ui.set_can_send(!new_targets.is_empty());
         // Losing a selected source must never broaden a private choice to all chats.
         let index = match target {
@@ -435,53 +505,9 @@ impl Presentation {
         };
         let ui = window.global::<StreamUi>();
         let model = self.stream.borrow();
-        ui.set_viewers_total(
-            model
-                .snapshot()
-                .filter(|snapshot| !snapshot.sources.is_empty())
-                .map_or_else(
-                    || self.text("stream.unavailable"),
-                    |snapshot| {
-                        let key = if snapshot.partial {
-                            "stream.viewers_partial"
-                        } else {
-                            "stream.viewers_total"
-                        };
-                        template(&self.locale, key, &[("count", snapshot.viewers_total)])
-                    },
-                ),
-        );
-        let Some(id) = self.details.get() else { return };
-        let Some(source) = model.sources().iter().find(|source| source.id == id) else {
-            self.close_details();
-            return;
-        };
-        let detail = model.current_stream(id);
-        let fields = detail.map(|row| &row.fields);
-        let reads = |text: Option<&str>| {
-            text.filter(|text| !text.is_empty())
-                .map_or_else(|| self.text("stream.unavailable"), SharedString::from)
-        };
-        let editable = |field| {
-            source.state == gdv_core::SourceState::Connected
-                && detail.is_some_and(|row| row.stream.edit.contains(&field))
-        };
-        ui.set_details(StreamDetailsView {
-            name: source_name(source, &self.locale),
-            status: self.text(live_key(fields.and_then(|fields| fields.live))),
-            stream_title: reads(fields.and_then(|fields| fields.title.as_deref())),
-            category: reads(fields.and_then(|fields| fields.category.as_deref())),
-            viewers: fields.and_then(|fields| fields.viewers).map_or_else(
-                || self.text("stream.unavailable"),
-                |value| value.to_string().into(),
-            ),
-            started: fields
-                .and_then(|fields| fields.started_at.as_deref())
-                .and_then(gdv_core::time::parse_rfc3339_ms)
-                .map_or_else(|| self.text("stream.unavailable"), |ms| utc(ms).into()),
-            can_edit_title: editable(StreamEditField::Title),
-            can_edit_category: editable(StreamEditField::Category),
-        });
+        let snapshot = model.snapshot();
+        ui.set_viewers_total(snapshot.map_or(0, |s| s.viewers_total).to_string().into());
+        ui.set_viewers_partial(snapshot.is_some_and(|s| s.partial));
     }
 
     fn target(&self, index: i32) -> Target {
@@ -498,8 +524,7 @@ impl Presentation {
         };
         let Ok(id) = value.parse() else { return };
         let ui = window.global::<StreamUi>();
-        let target = self.target(ui.get_target_index());
-        let reply_target = self.stream.borrow_mut().begin_reply(MessageId(id), target);
+        let reply_target = self.stream.borrow_mut().begin_reply(MessageId(id));
         if let Some(target) = reply_target {
             self.publish_targets(&ui, target);
         }
@@ -513,9 +538,12 @@ impl Presentation {
                 .set_reply_label(self.stream.borrow().reply().map_or_else(
                     || "".into(),
                     |reply| {
-                        self.locale
+                        (self
+                            .locale
                             .t("stream.replying")
                             .replace("{user}", &reply.mention)
+                            + " · "
+                            + &reply.quote)
                             .into()
                     },
                 ));
@@ -640,58 +668,6 @@ impl Presentation {
         });
     }
 
-    fn open_details(&self, id: SourceId) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        if !self
-            .stream
-            .borrow()
-            .sources()
-            .iter()
-            .any(|source| source.id == id)
-        {
-            return;
-        }
-        self.details.set(Some(id));
-        let ui = window.global::<StreamUi>();
-        ui.set_editing(false);
-        ui.set_details_notice("".into());
-        self.publish_status();
-        ui.set_details_open(true);
-    }
-
-    fn close_details(&self) {
-        self.details.set(None);
-        if let Some(window) = self.window.upgrade() {
-            let ui = window.global::<StreamUi>();
-            ui.set_details_open(false);
-            ui.set_editing(false);
-        }
-    }
-
-    fn edit_details(&self) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let ui = window.global::<StreamUi>();
-        let model = self.stream.borrow();
-        let Some(row) = self.details.get().and_then(|id| model.current_stream(id)) else {
-            return;
-        };
-        if row.stream.edit.is_empty() {
-            return;
-        }
-        *self.edit_baseline.borrow_mut() = StreamEdit {
-            title: row.fields.title.clone(),
-            category: row.fields.category.clone(),
-        };
-        ui.set_edit_title(row.fields.title.as_deref().unwrap_or_default().into());
-        ui.set_edit_category(row.fields.category.as_deref().unwrap_or_default().into());
-        ui.set_details_notice("".into());
-        ui.set_editing(true);
-    }
-
     fn save_details(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -700,40 +676,23 @@ impl Presentation {
         if ui.get_saving() {
             return;
         }
-        let Some(id) = self.details.get() else { return };
-        let model = self.stream.borrow();
-        let Some(row) = model.current_stream(id) else {
-            return;
-        };
-        let changed = |field, entered: SharedString, current: Option<&str>| {
-            let entered = entered.trim();
-            (row.stream.edit.contains(&field) && entered != current.unwrap_or_default())
-                .then(|| entered.to_owned())
-        };
-        let baseline = self.edit_baseline.borrow();
+        let draft = ui.get_channel();
         let edit = StreamEdit {
-            title: changed(
-                StreamEditField::Title,
-                ui.get_edit_title(),
-                baseline.title.as_deref(),
-            ),
-            category: changed(
-                StreamEditField::Category,
-                ui.get_edit_category(),
-                baseline.category.as_deref(),
-            ),
+            title: (draft.can_edit_title
+                && draft.stream_title.trim() != draft.original_title.as_str())
+            .then(|| draft.stream_title.trim().to_owned()),
+            category: (draft.can_edit_category
+                && draft.category.trim() != draft.original_category.as_str())
+            .then(|| draft.category.trim().to_owned()),
         };
         if edit.title.is_none() && edit.category.is_none() {
-            ui.set_editing(false);
+            ui.invoke_cancel_edit();
             return;
         }
-        let request = match model.prepare_edit(id, edit) {
-            Ok(request) => request,
-            Err(_) => {
-                ui.set_details_error(true);
-                ui.set_details_notice(self.text("stream.edit_refused"));
-                return;
-            }
+        let Ok(id) = draft.id.parse() else { return };
+        let Ok(request) = self.stream.borrow().prepare_edit(SourceId(id), edit) else {
+            ui.set_details_notice(self.text("stream.edit_refused"));
+            return;
         };
         ui.set_saving(true);
         ui.set_details_notice("".into());
@@ -745,21 +704,134 @@ impl Presentation {
             };
             let ui = window.global::<StreamUi>();
             ui.set_saving(false);
-            if this.details.get() != Some(id) {
-                return;
+            match result {
+                Ok(()) => ui.invoke_cancel_edit(),
+                Err(error) => ui.set_details_notice(this.text(match error.code {
+                    CoreErrorCode::StreamEditRefused => "stream.edit_refused",
+                    CoreErrorCode::RateLimited => "stream.rate_limited",
+                    _ => "stream.edit_failed",
+                })),
             }
-            ui.set_details_error(result.is_err());
-            if result.is_ok() {
-                ui.set_editing(false);
+        });
+    }
+
+    fn set_rules(&self, rules: Vec<Rule>) {
+        if let Some(window) = self.window.upgrade() {
+            window
+                .global::<StreamUi>()
+                .set_filtered(rules.iter().any(|r| !r.chat || !r.overlay));
+        }
+        self.stream.borrow_mut().filters = rules;
+        self.publish_rows();
+    }
+
+    fn open_filters(&self, reset: bool) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        let stream = self.stream.borrow();
+        let saved = if reset {
+            &[][..]
+        } else {
+            stream.filters.as_slice()
+        };
+        let mut rows = Vec::new();
+        let mut fixed = |condition: Match, label, mark| {
+            let rule = saved.iter().find(|r| r.condition == condition);
+            let (kind, source) = match condition {
+                Match::Source(id) => (-3, id.to_string().into()),
+                Match::Bots => (-2, SharedString::new()),
+                _ => (-1, SharedString::new()),
+            };
+            rows.push(FilterView {
+                kind,
+                source,
+                label,
+                mark,
+                chat: rule.is_none_or(|r| r.chat),
+                overlay: rule.is_none_or(|r| r.overlay),
+                ..Default::default()
+            });
+        };
+        for source in ui.get_sources().iter() {
+            if let Ok(id) = source.id.parse() {
+                fixed(Match::Source(id), source.name, source.mark);
             }
-            ui.set_details_notice(this.text(match result {
-                Ok(()) => "stream.edit_saved",
-                Err(error) if error.code == CoreErrorCode::StreamEditRefused => {
-                    "stream.edit_refused"
+        }
+        fixed(Match::Bots, self.text("bot.messages"), Default::default());
+        fixed(
+            Match::Commands,
+            self.text("styles.chat_commands"),
+            Default::default(),
+        );
+        for rule in saved {
+            let (kind, value) = match &rule.condition {
+                Match::Contains(s) => (0, s.clone()),
+                Match::Author(s) => (1, s.clone()),
+                Match::Shorter(n) => (2, n.to_string()),
+                _ => continue,
+            };
+            rows.push(FilterView {
+                kind,
+                value: value.into(),
+                chat: rule.chat,
+                overlay: rule.overlay,
+                ..Default::default()
+            });
+        }
+        self.rules.set_vec(rows);
+        ui.set_filter_error("".into());
+        ui.set_filters_open(true);
+    }
+
+    fn apply_filters(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<StreamUi>();
+        let mut rules = Vec::new();
+        for row in self.rules.iter() {
+            let value = row.value.trim();
+            let condition = match row.kind {
+                -3 => Match::Source(row.source.parse().expect("source id")),
+                -2 => Match::Bots,
+                -1 => Match::Commands,
+                0 if !value.is_empty() => Match::Contains(value.into()),
+                1 if !value.is_empty() => Match::Author(value.into()),
+                2 if value.parse::<usize>().is_ok_and(|n| n > 0) => {
+                    Match::Shorter(value.parse().unwrap())
                 }
-                Err(error) if error.code == CoreErrorCode::RateLimited => "stream.rate_limited",
-                Err(_) => "stream.edit_failed",
-            }));
+                _ => {
+                    ui.set_filter_error(self.text("stream.invalid"));
+                    return;
+                }
+            };
+            if row.kind >= 0 || !row.chat || !row.overlay {
+                rules.push(Rule {
+                    condition,
+                    chat: row.chat,
+                    overlay: row.overlay,
+                });
+            }
+        }
+        ui.set_saving(true);
+        let this = self.clone();
+        let _ = slint::spawn_local(async move {
+            let result = this
+                .core
+                .settings_set(stream_filters::KEY, serde_json::json!(rules))
+                .await;
+            if let Some(window) = this.window.upgrade() {
+                let ui = window.global::<StreamUi>();
+                ui.set_saving(false);
+                if result.is_ok() {
+                    this.set_rules(rules);
+                    ui.set_filters_open(false);
+                } else {
+                    ui.set_filter_error(this.text("stream.save_failed"));
+                }
+            }
         });
     }
 }
@@ -767,14 +839,52 @@ impl Presentation {
 fn set_strings(window: &AppWindow, locale: &Locale) {
     let strings = window.global::<StreamStrings>();
     let text = |key| SharedString::from(locale.t(key));
-    strings.set_sources(text("stream.sources"));
-    strings.set_no_sources(text("stream.no_sources"));
-    strings.set_search(text("shell.search_messages"));
+    strings.set_search(text("shell.search"));
+    strings.set_first(text("shell.connect_your_first_platform"));
+    strings.set_setup(text("shell.use_setup_to_connect_a_channel"));
+    strings.set_stopped(text("shell.chat_is_not_collecting"));
+    strings.set_start(text("shell.start_collection_when_you_are_ready"));
+    strings.set_waiting(text("shell.incoming_messages_will_appear_here"));
+    strings.set_change(text("shell.change_the_search_or_filter"));
+    strings.set_all(text("shell.all"));
+    strings.set_all_writable(text("shell.all_writable_channels"));
+    strings.set_send_to(text("shell.send_message_to"));
+    strings.set_sign_in(text("shell.sign_in_to_send_messages"));
+    strings.set_events(text("id.category.events"));
+    strings.set_pause(text("shell.pause_auto_scroll"));
+    strings.set_test(text("shell.test_message"));
+    strings.set_words(text("stream.words"));
+    strings.set_names(text("stream.names"));
+    strings.set_characters(text("stream.characters"));
+    strings.set_apply(text("editor.apply"));
+    strings.set_chat(text("shell.kind.chat"));
+    strings.set_done(text("shell.done"));
+    strings.set_edit_channel(text("stream.edit_channel"));
+    strings.set_edit(text("sources.edit_row"));
+    strings.set_save(text("shell.save"));
+    strings.set_inactive(text("stream.inactive"));
+    strings.set_filters(text("stream.filters"));
+    strings.set_filter_title(text("stream.filter_title"));
+    strings.set_show_in(text("stream.show_in"));
+    strings.set_overlay(text("stream.overlay"));
+    strings.set_add_rule(text("stream.add_rule"));
+    strings.set_remove_rule(text("stream.remove_rule"));
+    strings.set_reset(text("stream.reset"));
+    strings.set_contains(text("stream.contains"));
+    strings.set_author(text("stream.author"));
+    strings.set_shorter(text("stream.shorter"));
+    strings.set_filter_hint(text("stream.filter_hint"));
+    strings.set_clear(text("stream.clear"));
+    strings.set_no_events(text("stream.no_events"));
+    strings.set_readonly(text("stream.readonly"));
+    strings.set_choose(text("stream.choose"));
+    strings.set_close_events(text("stream.close_events"));
+    strings.set_clear_ask(text("stream.clear_ask"));
+    strings.set_events_hint(text("stream.events_hint"));
     strings.set_empty(text("shell.waiting_for_messages"));
     strings.set_empty_search(text("shell.no_matching_messages"));
     strings.set_current_stream(text("shell.current_stream"));
-    strings.set_target(text("stream.target"));
-    strings.set_write(text("stream.compose"));
+    strings.set_write(text("shell.type_a_message"));
     strings.set_send(text("stream.send"));
     strings.set_follow(text("stream.follow"));
     strings.set_reply(text("shell.reply"));
@@ -782,27 +892,16 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_pin(text("shell.pin"));
     strings.set_unpin(text("shell.unpin"));
     strings.set_copy(text("stream.copy"));
-    strings.set_status(text("stream.status"));
     strings.set_stream_title(text("stream.title"));
     strings.set_category(text("sources.category"));
     strings.set_viewers(text("stream.viewers"));
-    strings.set_started(text("stream.started"));
-    strings.set_edit(text("stream.edit"));
-    strings.set_save(text("stream.save"));
+    strings.set_partial_hint(text("stream.viewers_partial"));
     strings.set_cancel(text("stream.cancel"));
     strings.set_close(text("stream.close"));
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items)))
-}
-
-fn live_key(live: Option<bool>) -> &'static str {
-    match live {
-        Some(true) => "stream.live",
-        Some(false) => "stream.offline",
-        None => "stream.unavailable",
-    }
 }
 
 fn source_name(source: &SourceInfo, locale: &Locale) -> SharedString {
@@ -947,6 +1046,8 @@ fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatV
                 .map(|elapsed| gdv_core::time::iso_string(elapsed.as_millis() as i64))
                 .and_then(|iso| iso.get(11..16).map(|time| format!("{time} UTC")));
             let event = payload["event"].as_bool() == Some(true) || !name("event").is_empty();
+            let question = message.text.trim_end().ends_with('?');
+            let first = payload["firstMessage"] == true || payload["firstmessage"] == true;
             StreamChatView {
                 id: message.id.0.to_string().into(),
                 author: message.author.as_str().into(),
@@ -959,14 +1060,27 @@ fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatV
                 avatar: model(avatar),
                 badges: model(badges),
                 stamp: stamp.unwrap_or_default().into(),
-                event_label: if event {
+                question,
+                tag: [
+                    question.then(|| locale.t("engage.tag.question")),
+                    first.then(|| locale.t("engage.tag.first_message")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+                .into(),
+                event_label: if event && !name("event").is_empty() {
+                    name("event").into()
+                } else if event {
                     locale.t("stream.event").into()
                 } else {
                     "".into()
                 },
                 skipped: "".into(),
                 pinned: message.pinned,
-                can_reply: !name("username").is_empty() || !message.author.is_empty(),
+                can_reply: message.source.is_some()
+                    && (!name("username").is_empty() || !message.author.is_empty()),
             }
         }
     }

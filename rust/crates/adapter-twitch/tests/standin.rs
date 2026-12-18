@@ -1687,17 +1687,23 @@ async fn a_saved_source_binds_only_the_signed_in_channel() {
             core.published_within(Duration::from_millis(500)).await,
             ["signed-in channel"]
         );
-        core.handle.send_text(id, "reply", false).await.unwrap();
+        let replies = core
+            .handle
+            .send_to_channels(&[id], "reply", Some("msg-one".into()))
+            .await;
+        assert!(replies[0].1.is_ok());
         core.handle.send_text(id, "bot reply", true).await.unwrap();
         let requests = standin.requests();
         assert!(requests.iter().any(|r| r.path == "/helix/users?id=1001"));
         assert!(!requests.iter().any(|r| r.path.contains("other_channel")));
         assert!(requests.iter().any(|r| r.path == "/helix/chat/messages"
             && r.body["broadcaster_id"] == "1001"
-            && r.body["sender_id"] == "1001"));
+            && r.body["sender_id"] == "1001"
+            && r.body["reply_parent_message_id"] == "msg-one"));
         assert!(requests.iter().any(|r| r.path == "/helix/chat/messages"
             && r.body["broadcaster_id"] == "1001"
-            && r.body["sender_id"] == "1002"));
+            && r.body["sender_id"] == "1002"
+            && r.body.get("reply_parent_message_id").is_none()));
         core.handle.shutdown().await.unwrap();
     }
 }

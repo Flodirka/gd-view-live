@@ -398,9 +398,18 @@ async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site:
             ..StreamFields::default()
         }
     );
-    assert!(source.send("bot", SendFlags { bot: true }).await.is_err());
+    assert!(source
+        .send(
+            "bot",
+            SendFlags {
+                bot: true,
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err());
     source
-        .send("hello <b> & '", SendFlags { bot: false })
+        .send("hello <b> & '", SendFlags::default())
         .await
         .unwrap();
     let event = timeout(WAIT, rx.recv()).await.unwrap().unwrap();

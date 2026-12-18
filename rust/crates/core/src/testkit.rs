@@ -255,9 +255,14 @@ fn start_test_source(
     let sends = Arc::clone(sends);
     tokio::spawn(async move {
         while let Some((text, flags, reply)) = send_rx.recv().await {
-            sends.lock().expect("send log lock poisoned").push(json!({
-                "data": { "tid": id.0, "response": text, "bot": flags.bot }
-            }));
+            let mut data = json!({ "tid": id.0, "response": text, "bot": flags.bot });
+            if let Some(parent) = flags.reply_parent {
+                data["reply_parent"] = json!(parent);
+            }
+            sends
+                .lock()
+                .expect("send log lock poisoned")
+                .push(json!({"data":data}));
             let _ = reply.send(Ok(()));
         }
     });

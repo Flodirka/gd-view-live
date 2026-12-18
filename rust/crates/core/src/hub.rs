@@ -299,11 +299,28 @@ impl HubHandle {
         text: &str,
         bot: bool,
     ) -> Result<SendResult, CoreError> {
+        self.post(
+            id,
+            text,
+            SendFlags {
+                bot,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn post(
+        &self,
+        id: SourceId,
+        text: &str,
+        flags: SendFlags,
+    ) -> Result<SendResult, CoreError> {
         let (reply, answer) = oneshot::channel();
         self.command(HubCommand::Send {
             id,
             text: text.to_string(),
-            bot,
+            flags,
             reply,
         })?;
         answer
@@ -419,7 +436,7 @@ enum HubCommand {
     Send {
         id: SourceId,
         text: String,
-        bot: bool,
+        flags: SendFlags,
         reply: oneshot::Sender<Result<SendResult, CoreError>>,
     },
     Frame {
@@ -789,12 +806,23 @@ impl HubRuntime {
             source_adapter_id: adapter_id.unwrap_or_default().to_string(),
             source_tid: tid,
         };
-        let result = self.relay.publish(message.payload.to_string());
-        #[cfg(feature = "diagnostics")]
-        if let (Ok(()), Some(source), Some(measurements)) = (&result, tid, &self.measurements) {
-            measurements.update(source, |row| row.relay_enqueued += 1);
+        let filters = self.settings.get(crate::stream_filters::KEY);
+        if filters.is_null()
+            || crate::stream_filters::visible(
+                &serde_json::from_value::<Vec<crate::stream_filters::Rule>>(filters)
+                    .unwrap_or_default(),
+                tid,
+                &message.payload,
+                true,
+            )
+        {
+            let result = self.relay.publish(message.payload.to_string());
+            #[cfg(feature = "diagnostics")]
+            if let (Ok(()), Some(source), Some(measurements)) = (&result, tid, &self.measurements) {
+                measurements.update(source, |row| row.relay_enqueued += 1);
+            }
+            let _ = result;
         }
-        let _ = result;
         let _ = self.core_events.send(CoreEvent::Message {
             source_id: tid,
             payload: message.payload.clone(),
@@ -964,7 +992,16 @@ impl HubRuntime {
             _ => bot || frame.get("botRoleControlled").is_some_and(truthy),
         };
         for id in targets {
-            self.send_to_source(id, response, bot_account, shown, None);
+            self.send_to_source(
+                id,
+                response,
+                SendFlags {
+                    bot: bot_account,
+                    ..Default::default()
+                },
+                shown,
+                None,
+            );
         }
     }
 
@@ -985,7 +1022,7 @@ impl HubRuntime {
         &mut self,
         id: u64,
         response: &str,
-        bot: bool,
+        flags: SendFlags,
         shown: bool,
         reply: Option<oneshot::Sender<Result<SendResult, CoreError>>>,
     ) {
@@ -1081,7 +1118,7 @@ impl HubRuntime {
                 if let Some(measurements) = &measurements {
                     measurements.update(id, |row| row.attempted_parts += 1);
                 }
-                if let Err(error) = source.send(&part.text, SendFlags { bot }).await {
+                if let Err(error) = source.send(&part.text, flags.clone()).await {
                     #[cfg(feature = "diagnostics")]
                     if let Some(measurements) = &measurements {
                         measurements.update(id, |row| {
@@ -1114,7 +1151,7 @@ impl HubRuntime {
                     source_id: id,
                     adapter_id: adapter_id.clone(),
                     text: part.text,
-                    bot,
+                    bot: flags.bot,
                 });
             }
             #[cfg(feature = "diagnostics")]
@@ -1503,10 +1540,10 @@ pub async fn start_hub(config: HubConfig) -> HubHandle {
                         HubCommand::Send {
                             id,
                             text,
-                            bot,
+                            flags,
                             reply,
                         } => {
-                            runtime.send_to_source(id.0, &text, bot, false, Some(reply));
+                            runtime.send_to_source(id.0, &text, flags, false, Some(reply));
                         }
                         HubCommand::Frame { frame, reply } => {
                             let _ = reply.send(runtime.handle_frame(&frame).await);
