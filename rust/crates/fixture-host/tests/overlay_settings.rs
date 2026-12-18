@@ -83,6 +83,40 @@ fn legacy_settings_migrate_platform_filters_and_image_tags_to_adapter_ids() {
 
 #[test]
 #[ignore = "needs Edge"]
+fn badges_draw_before_the_name_in_both_views_and_unsafe_or_disabled_badges_do_not() {
+    let got = run(r#"
+        const p = await benchPage();
+        const png = 'data:image/png;base64,iVBORw0KGgo=';
+        const chatbadges = [{ type: 'img', src: png }, { type: 'text', text: 'mod' }, { type: 'img', src: 'javascript:x' }, png];
+        const badges = () => p.listNodes().map(row => [...row.childNodes]
+            .filter(node => node.className === 'gdv-badge')
+            .map(node => node.tagName === 'IMG' ? node.getAttribute('src') : node.textContent));
+        const beforeName = () => p.listNodes().map(row => {
+            const nodes = [...row.childNodes];
+            return nodes.findIndex(node => node.className === 'gdv-badge') < nodes.findIndex(node => node.className === 'gdv-name');
+        });
+        await p.respond({});
+        p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'cards', chatbadges });
+        const cards = { badges: badges(), before: beforeName() };
+        await p.respond({ chat: { view: 'Log' } }, p.refresh());
+        p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'log', chatbadges });
+        const log = { badges: badges(), before: beforeName() };
+        await p.respond({ chat: { showBadges: false } }, p.refresh());
+        p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'off', chatbadges });
+        return { cards, log, off: badges().slice(-1) };
+    "#);
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    assert_eq!(
+        got["cards"],
+        json!({ "badges": [[png, "mod", png]], "before": [true] })
+    );
+    assert_eq!(got["log"]["badges"][1], json!([png, "mod", png]));
+    assert_eq!(got["log"]["before"][1], json!(true));
+    assert_eq!(got["off"], json!([[]]));
+}
+
+#[test]
+#[ignore = "needs Edge"]
 fn canvas_padding_sets_the_top_and_bottom_inset_in_both_views_side_padding_sets_the_sides() {
     let got = run(r#"
         const p = await benchPage();

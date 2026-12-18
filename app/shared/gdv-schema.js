@@ -34,7 +34,7 @@
 		"chat": {
 			"view": ["enum", "Cards", ["Cards", "Log"]], "alignment": ["string", "Bottom"], "scale": ["number", 100, 50, 200], "limit": ["number", 8, 1, 20],
 			"showtime": ["number", 0, 0], "overflow": ["string", "Scroll"], "animation": ["string", "None"],
-			"showPlatform": ["boolean", true], "showAuthor": ["boolean", true], "source": ["platformId", ""], "content": ["string", "All"]
+			"showPlatform": ["boolean", true], "showBadges": ["boolean", true], "showAuthor": ["boolean", true], "source": ["platformId", ""], "content": ["string", "All"]
 		},
 		"log": {
 			"lineSpacing": ["number", 2, 0, 16], "lineHeight": ["number", 140, 100, 200],
