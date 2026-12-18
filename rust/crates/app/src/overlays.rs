@@ -61,6 +61,7 @@ pub fn bind(
         if let Some(window) = weak.upgrade() {
             let ui = window.global::<OverlayUi>();
             ui.set_adding(false);
+            open_first(&window);
         }
     });
     let dispatch = {
@@ -93,6 +94,17 @@ pub fn bind(
             }
         }
     });
+}
+
+/// With nothing open, the editor opens the first widget.
+pub(crate) fn open_first(window: &AppWindow) {
+    let ui = window.global::<OverlayUi>();
+    if ui.get_adding() || !ui.get_selected().is_empty() {
+        return;
+    }
+    if let Some(widget) = window.global::<SetupUi>().get_widgets().iter().next() {
+        select_widget(window, widget.id);
+    }
 }
 
 fn select_widget(window: &AppWindow, id: SharedString) {
@@ -294,6 +306,7 @@ async fn refresh(weak: &slint::Weak<AppWindow>, core: &CoreHandle, locale: &Loca
         setup.set_widgets(ModelRc::from(Rc::new(VecModel::from(widgets))));
         setup.set_widgets_loaded(true);
         setup.set_widgets_error(SharedString::default());
+        open_first(&window);
     } else {
         setup.set_widgets_error(locale.t("overlays.load_failed").into());
     }

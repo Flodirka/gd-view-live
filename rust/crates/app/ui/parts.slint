@@ -280,6 +280,12 @@ export component EmptyState {
     }
 }
 
+// Stands in for a control while its region has no data (DESIGN.md, Screen structure).
+export component Skeleton inherits Rectangle {
+    background: Tokens.surface-hover;
+    border-radius: Tokens.radius-sm;
+}
+
 // One button of the title bar overlay: minimize, maximize or restore, close.
 export component CaptionButton {
     in property <IconName> icon;

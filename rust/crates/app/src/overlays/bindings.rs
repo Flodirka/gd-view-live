@@ -535,6 +535,7 @@ impl Panel {
                 Ok(Some(next)) if next.is_empty() => {
                     ui.set_selected(SharedString::default());
                     ui.set_draft_name(SharedString::default());
+                    super::open_first(&window);
                 }
                 Ok(Some(next)) => select_widget(&window, next.into()),
                 Ok(None) => this.load(),
