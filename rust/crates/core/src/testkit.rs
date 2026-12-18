@@ -693,6 +693,13 @@ pub struct TestSigninFlow {
 }
 
 impl WebsiteSigninFlow for TestSigninFlow {
+    fn sign_out(
+        &self,
+        _signin: crate::adapter::WebsiteSignin,
+    ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn sign_in(
         &self,
         _adapter_id: &str,

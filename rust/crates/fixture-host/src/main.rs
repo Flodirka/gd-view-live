@@ -126,7 +126,8 @@ impl Host {
             None => {
                 self.kit
                     .credentials
-                    .sign_out(ADAPTER, SourceMode::Api, AccountRole::Main)?;
+                    .sign_out(ADAPTER, SourceMode::Api, AccountRole::Main, None)
+                    .await?;
             }
         }
         let id = match saved {

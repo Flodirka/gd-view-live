@@ -906,7 +906,14 @@ async fn run(
                 role,
                 reply,
             } => {
-                let result = kit.credentials.sign_out(&adapter_id, mode, role);
+                let website = kit
+                    .website_signin
+                    .as_deref()
+                    .zip(registry.signin(&adapter_id).website);
+                let result = kit
+                    .credentials
+                    .sign_out(&adapter_id, mode, role, website)
+                    .await;
                 if let Ok(true) = result {
                     // Running sources drop the removed credential.
                     if let Some(hub) = &hub {

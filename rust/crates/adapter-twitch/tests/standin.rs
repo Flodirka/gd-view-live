@@ -852,7 +852,8 @@ async fn a_late_validation_writes_no_removed_or_replaced_token() {
     source
         .kit
         .credentials
-        .sign_out("twitch", SourceMode::Api, AccountRole::Main)
+        .sign_out("twitch", SourceMode::Api, AccountRole::Main, None)
+        .await
         .unwrap();
     assert_eq!(source.next().await, SourceSignal::Connected);
     assert_eq!(

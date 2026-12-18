@@ -126,6 +126,12 @@ pub struct WebsiteSession {
 /// profile opens the sign-in address, the user signs in, and the flow returns
 /// the cookies of the cookie domain. Dropping the future cancels it.
 pub trait WebsiteSigninFlow: Send + Sync {
+    /// Clear the login held by the browser before removing the vault entry.
+    fn sign_out(
+        &self,
+        signin: WebsiteSignin,
+    ) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send + '_>>;
+
     fn sign_in(
         &self,
         adapter_id: &str,
@@ -401,15 +407,22 @@ impl Credentials {
 
     /// Drop the credential of one mode and account role. Website mode has
     /// only the `main` account. True when one was stored.
-    pub fn sign_out(
+    pub async fn sign_out(
         &self,
         adapter_id: &str,
         mode: SourceMode,
         role: AccountRole,
+        website: Option<(&dyn WebsiteSigninFlow, WebsiteSignin)>,
     ) -> Result<bool, CoreError> {
         match mode {
             SourceMode::Api => self.vault.remove(&api_namespace(adapter_id, role)),
             SourceMode::Website if role == AccountRole::Main => {
+                if self.website_session(adapter_id)?.is_none() {
+                    return Ok(false);
+                }
+                let (flow, signin) =
+                    website.ok_or_else(|| CoreError::new(CoreErrorCode::SigninBrowserMissing))?;
+                flow.sign_out(signin).await?;
                 self.vault.remove(&namespace(adapter_id, mode))
             }
             SourceMode::Website => Ok(false),
@@ -491,8 +504,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tokens_and_sessions_round_trip_and_list_as_accounts() {
+    #[tokio::test]
+    async fn tokens_and_sessions_round_trip_and_list_as_accounts() {
         let dir = crate::settings::temp_profile("credentials-round-trip");
         let _ = std::fs::remove_dir_all(&dir);
         let credentials = Credentials::open(&dir);
@@ -571,10 +584,12 @@ mod tests {
         assert!(!format!("{client:?}").contains("client-secret"));
 
         assert!(credentials
-            .sign_out("test", SourceMode::Api, AccountRole::Main)
+            .sign_out("test", SourceMode::Api, AccountRole::Main, None)
+            .await
             .unwrap());
         assert!(!credentials
-            .sign_out("test", SourceMode::Api, AccountRole::Main)
+            .sign_out("test", SourceMode::Api, AccountRole::Main, None)
+            .await
             .unwrap());
         assert_eq!(
             credentials.api_token("test", AccountRole::Main).unwrap(),
@@ -600,8 +615,8 @@ mod tests {
 
     /// The account name lands only on the token that was checked: never on a
     /// token signed out meanwhile, nor on one a new sign-in replaced.
-    #[test]
-    fn an_account_name_lands_only_on_the_checked_token() {
+    #[tokio::test]
+    async fn an_account_name_lands_only_on_the_checked_token() {
         let dir = crate::settings::temp_profile("credentials-name-account");
         let _ = std::fs::remove_dir_all(&dir);
         let credentials = Credentials::open(&dir);
@@ -621,7 +636,10 @@ mod tests {
         let stored = credentials.api_token("test", main).unwrap().unwrap();
         assert_eq!(stored.account, Some(name.clone()));
 
-        credentials.sign_out("test", SourceMode::Api, main).unwrap();
+        credentials
+            .sign_out("test", SourceMode::Api, main, None)
+            .await
+            .unwrap();
         assert!(!credentials
             .name_api_account("test", main, "token-a", &name)
             .unwrap());
@@ -641,8 +659,8 @@ mod tests {
 
     /// Two roles of one adapter are stored and read apart; signing out the
     /// bot leaves the main account; the list names each role.
-    #[test]
-    fn two_roles_of_one_adapter_are_kept_apart() {
+    #[tokio::test]
+    async fn two_roles_of_one_adapter_are_kept_apart() {
         let dir = crate::settings::temp_profile("credentials-roles");
         let _ = std::fs::remove_dir_all(&dir);
         let credentials = Credentials::open(&dir);
@@ -678,7 +696,8 @@ mod tests {
         assert!(accounts.iter().all(|account| account.adapter_id == "test"));
 
         assert!(credentials
-            .sign_out("test", SourceMode::Api, AccountRole::Bot)
+            .sign_out("test", SourceMode::Api, AccountRole::Bot, None)
+            .await
             .unwrap());
         assert_eq!(
             credentials.api_token("test", AccountRole::Bot).unwrap(),
@@ -689,7 +708,8 @@ mod tests {
             Some(main)
         );
         assert!(!credentials
-            .sign_out("test", SourceMode::Website, AccountRole::Bot)
+            .sign_out("test", SourceMode::Website, AccountRole::Bot, None)
+            .await
             .unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
