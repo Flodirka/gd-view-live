@@ -52,15 +52,16 @@ struct Presentation {
     /// The open channel's rows as the platform reports them.
     originals: RefCell<Vec<StreamFieldView>>,
     /// A picked thumbnail that is not saved yet.
-    thumbnail: RefCell<Option<Vec<u8>>>,
+    thumbnail: Rc<RefCell<Option<Vec<u8>>>>,
     /// The address of the preview shown or loading.
     preview: Rc<RefCell<String>>,
 }
 
 const SLOTS: [Slot; 3] = [Slot::Top, Slot::Short, Slot::Long];
 
-/// The largest image file the thumbnail picker reads.
-const MAX_THUMBNAIL_FILE: u64 = 16 * 1024 * 1024;
+/// The largest image file the thumbnail picker reads when the source
+/// declares no limit.
+const MAX_THUMBNAIL_FILE: u64 = 50 * 1024 * 1024;
 
 macro_rules! bind {
     ($ui:ident, $state:ident, $method:ident, $callback:expr) => {{
@@ -86,7 +87,7 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         clock: Timer::default(),
         fields: Default::default(),
         originals: RefCell::default(),
-        thumbnail: RefCell::default(),
+        thumbnail: Rc::default(),
         preview: Rc::default(),
     });
 
@@ -717,9 +718,8 @@ impl Presentation {
             return;
         };
         // The source's declared limits decide which file it takes.
-        let stream = ui
-            .get_channel()
-            .id
+        let channel = ui.get_channel().id;
+        let stream = channel
             .parse()
             .ok()
             .and_then(|id| self.stream.borrow().current_stream(SourceId(id)).cloned())
@@ -727,25 +727,46 @@ impl Presentation {
             .unwrap_or_default();
         let max = stream
             .thumbnail_max_bytes
-            .map_or(MAX_THUMBNAIL_FILE, u64::from)
-            .min(MAX_THUMBNAIL_FILE);
-        let image = std::fs::metadata(&path)
-            .ok()
-            .filter(|meta| meta.len() <= max)
-            .and_then(|_| std::fs::read(&path).ok())
-            .filter(|bytes| stream.thumbnail_type(bytes).is_some());
-        let Some((bytes, picture)) = image
-            .and_then(|bytes| crate::chat_images::preview(&bytes).map(|picture| (bytes, picture)))
-        else {
-            ui.set_details_notice(self.text("stream.thumbnail_invalid"));
-            return;
-        };
-        ui.set_details_notice("".into());
-        ui.set_thumbnail(Image::from_rgba8(picture));
-        ui.set_has_thumbnail(true);
-        ui.set_thumbnail_changed(true);
-        *self.thumbnail.borrow_mut() = Some(bytes);
-        self.publish_dirty(&ui);
+            .map_or(MAX_THUMBNAIL_FILE, u64::from);
+        // Read and decode off the window thread: a large file takes time.
+        let (done, loaded) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let image = std::fs::metadata(&path)
+                .ok()
+                .filter(|meta| meta.len() <= max)
+                .and_then(|_| std::fs::read(&path).ok())
+                .filter(|bytes| stream.thumbnail_type(bytes).is_some())
+                .and_then(|bytes| {
+                    crate::chat_images::preview(&bytes).map(|picture| (bytes, picture))
+                });
+            let _ = done.send(image);
+        });
+        let (window, draft) = (self.window.clone(), Rc::clone(&self.thumbnail));
+        let invalid = self.text("stream.thumbnail_invalid");
+        let _ = slint::spawn_local(async move {
+            let Ok(image) = loaded.await else {
+                return;
+            };
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let ui = window.global::<StreamUi>();
+            // The channel changed or a save started while the file loaded.
+            if ui.get_channel().id != channel || ui.get_saving() || !ui.get_thumbnail_editable() {
+                return;
+            }
+            let Some((bytes, picture)) = image else {
+                ui.set_details_notice(invalid);
+                return;
+            };
+            ui.set_details_notice("".into());
+            ui.set_thumbnail(Image::from_rgba8(picture));
+            ui.set_has_thumbnail(true);
+            ui.set_thumbnail_changed(true);
+            *draft.borrow_mut() = Some(bytes);
+            // A picked thumbnail is a change.
+            ui.set_dirty(true);
+        });
     }
 
     fn publish_targets(&self, ui: &StreamUi<'_>, target: Target) {

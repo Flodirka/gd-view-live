@@ -52,8 +52,12 @@ pub const EDIT_FIELDS: &[StreamEditField] = &[
     StreamEditField::Thumbnail,
 ];
 
-/// Largest thumbnail `thumbnails.set` takes.
-pub const MAX_THUMBNAIL_BYTES: u32 = 2 * 1024 * 1024;
+/// Largest thumbnail `thumbnails.set` takes. A video in the Movies category
+/// takes 2 MiB; the API answers `invalidImage` for a larger one.
+pub const MAX_THUMBNAIL_BYTES: u32 = 50 * 1024 * 1024;
+
+/// Longest tag list `videos.update` takes, counted as `tags_length` does.
+const MAX_TAGS_LENGTH: usize = 500;
 
 /// What the reads and edits need, known once the source found its
 /// broadcast.
@@ -242,6 +246,10 @@ impl StreamState {
             changes.insert("defaultAudioLanguage".into(), Value::from(language));
         }
         if let Some(category) = edit.category.as_deref().map(str::trim) {
+            // A video always has a category: an empty one is refused.
+            if category.is_empty() {
+                return Err(refused());
+            }
             let id = api.category_id(category).await?.ok_or_else(|| {
                 CoreError::with_data(
                     CoreErrorCode::StreamEditRefused,
@@ -256,6 +264,9 @@ impl StreamState {
                 .map(|tag| tag.trim())
                 .filter(|tag| !tag.is_empty())
                 .collect();
+            if tags_length(&tags) > MAX_TAGS_LENGTH {
+                return Err(refused());
+            }
             changes.insert("tags".into(), Value::from(tags));
         }
         if let Some(description) = edit.description {
@@ -286,6 +297,14 @@ impl StreamState {
         let video = api.video(&access.video_id).await?.ok_or_else(refused)?;
         Ok(self.fields(&api, &video).await)
     }
+}
+
+/// The length YouTube counts for a tag list: the characters of every tag, a
+/// comma between tags, and two quotes around a tag with a space.
+fn tags_length(tags: &[&str]) -> usize {
+    let quoted = tags.iter().filter(|tag| tag.contains(' ')).count() * 2;
+    let text: usize = tags.iter().map(|tag| tag.chars().count()).sum();
+    text + quoted + tags.len().saturating_sub(1)
 }
 
 /// A text field of the video.
@@ -344,6 +363,15 @@ mod tests {
             json!({ "title": "new", "categoryId": "20", "description": "keep me",
                 "tags": ["a", "b"], "defaultLanguage": "en" })
         );
+    }
+
+    #[test]
+    fn a_tag_with_a_space_counts_its_quotes_and_tags_count_their_commas() {
+        assert_eq!(tags_length(&[]), 0);
+        assert_eq!(tags_length(&["ab", "c d"]), 2 + 1 + 3 + 2);
+        let long = "x".repeat(MAX_TAGS_LENGTH);
+        assert_eq!(tags_length(&[long.as_str()]), MAX_TAGS_LENGTH);
+        assert!(tags_length(&[long.as_str(), "y"]) > MAX_TAGS_LENGTH);
     }
 
     #[test]

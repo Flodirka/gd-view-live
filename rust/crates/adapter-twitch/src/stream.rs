@@ -249,7 +249,11 @@ impl StreamState {
             body.insert("game_id".into(), json!(id));
         }
         if let Some(tags) = edit.tags {
-            body.insert("tags".into(), json!(clean_list(tags)));
+            let tags = clean_list(tags);
+            if !valid_tags(&tags) {
+                return Err(refused());
+            }
+            body.insert("tags".into(), json!(tags));
         }
         if let Some(language) = edit.language.as_deref().map(str::trim) {
             if language.is_empty() {
@@ -351,9 +355,31 @@ fn clean_list(items: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Twitch takes at most 10 tags of 1 to 25 letters or digits each
+/// (`twitch.js` 5546-5550).
+fn valid_tags(tags: &[String]) -> bool {
+    tags.len() <= 10
+        && tags.iter().all(|tag| {
+            (1..=25).contains(&tag.chars().count()) && tag.chars().all(char::is_alphanumeric)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_are_ten_words_of_letters_or_digits() {
+        let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+        assert!(valid_tags(&tags(&["Coop", "Русский", "4K"])));
+        assert!(valid_tags(&[]));
+        assert!(!valid_tags(&tags(&["co-op"])));
+        assert!(!valid_tags(&tags(&["two words"])));
+        assert!(!valid_tags(&tags(&[&"x".repeat(26)])));
+        assert!(valid_tags(&tags(&[&"x".repeat(25)])));
+        let eleven: Vec<String> = (0..11).map(|n| format!("t{n}")).collect();
+        assert!(!valid_tags(&eleven));
+    }
 
     #[test]
     fn a_list_drops_blanks_and_repeats() {

@@ -387,7 +387,7 @@ impl Api {
     /// `youtube.html` 6274; `videoCategories.list`, 1 unit). A number is an id
     /// already.
     pub async fn category_id(&self, name: &str) -> Result<Option<String>, CoreError> {
-        if name.bytes().all(|b| b.is_ascii_digit()) {
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
             return Ok(Some(name.to_string()));
         }
         let answer = self

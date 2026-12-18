@@ -225,7 +225,7 @@
                   "thumbnail"
                 ],
                 "labels": [],
-                "thumbnail_max_bytes": 2097152
+                "thumbnail_max_bytes": 52428800
               }
             }
           }

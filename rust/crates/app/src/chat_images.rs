@@ -39,7 +39,9 @@ const MAX_FETCHES: usize = 4;
 /// Browsers show a frame of 10 ms or less for 100 ms.
 const SHORT_FRAME_MS: u32 = 10;
 /// Largest side of a stream preview the decoder accepts, in pixels.
-const MAX_PREVIEW_SIDE: u32 = 2048;
+const MAX_PREVIEW_SIDE: u32 = 4096;
+/// Largest decoded stream preview: one 4096 × 4096 RGBA image.
+const MAX_PREVIEW_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 /// Stream previews are scaled down to this width.
 const PREVIEW_WIDTH: u32 = 480;
 const DEFAULT_FRAME_MS: u32 = 100;
@@ -193,7 +195,7 @@ pub fn preview(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_PREVIEW_SIDE);
     limits.max_image_height = Some(MAX_PREVIEW_SIDE);
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits.max_alloc = Some(MAX_PREVIEW_DECODE_BYTES);
     reader.limits(limits);
     let mut picture = reader.decode().ok()?.to_rgba8();
     let (width, height) = picture.dimensions();

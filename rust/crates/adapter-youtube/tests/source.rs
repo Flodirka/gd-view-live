@@ -354,6 +354,14 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
             category: Some("No such category".into()),
             ..Default::default()
         },
+        StreamEdit {
+            category: Some(" ".into()),
+            ..Default::default()
+        },
+        StreamEdit {
+            tags: Some(vec!["x".repeat(400), "y".repeat(100)]),
+            ..Default::default()
+        },
     ] {
         let error = running.source.edit_stream(refused).await.unwrap_err();
         assert_eq!(error.code, CoreErrorCode::StreamEditRefused);

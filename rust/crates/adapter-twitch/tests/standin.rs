@@ -1339,6 +1339,20 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
         .unwrap_err();
     assert_eq!(refused.code, CoreErrorCode::StreamEditRefused);
 
+    // A tag Twitch does not take refuses the edit before the request.
+    let refused = core
+        .handle
+        .stream_edit(
+            id,
+            StreamEdit {
+                tags: Some(vec!["co-op".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CoreErrorCode::StreamEditRefused);
+
     let error = core
         .handle
         .stream_edit(
