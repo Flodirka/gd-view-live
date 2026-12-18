@@ -348,6 +348,30 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
     assert_eq!(saved["style"]["padding"], 3);
 
     click(window, "Style");
+    click(window, "Message panel");
+    let badges = |value: &str| {
+        editor.get_fields().iter().any(|field| {
+            field.group == "chat"
+                && field.key == "showBadges"
+                && field.title == "Show badges"
+                && field.kind == "boolean"
+                && field.value == value
+        })
+    };
+    eventually("badges enabled by default", || badges("true")).await;
+    editor.invoke_change("chat".into(), "showBadges".into(), "false".into());
+    eventually("badges hidden", || badges("false") && !overlay.get_busy()).await;
+    assert_eq!(
+        core.settings_get(&key).await.unwrap()["chat"]["showBadges"],
+        false
+    );
+    editor.invoke_change("chat".into(), "showBadges".into(), "true".into());
+    eventually("badges restored", || badges("true") && !overlay.get_busy()).await;
+    assert_eq!(
+        core.settings_get(&key).await.unwrap()["chat"]["showBadges"],
+        true
+    );
+
     click(window, "Platform colors");
     let rows = || {
         editor

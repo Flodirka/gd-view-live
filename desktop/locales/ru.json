@@ -2025,6 +2025,7 @@
  "editor.showtime": "Время показа (с)",
  "editor.animation": "Анимация",
  "editor.showPlatform": "Показывать платформу",
+ "editor.showBadges": "Показывать значки",
  "editor.showAuthor": "Показывать автора",
  "editor.source": "Платформа",
  "editor.content": "Содержимое",
