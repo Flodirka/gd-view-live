@@ -1,19 +1,31 @@
 //! Slint presentation and CoreHandle bindings for Stream.
 
+use crate::chat_images::{ChatImage, ChatImages, Picture, TIMELINE_STEP_MS};
 use crate::locale::Locale;
 use crate::sources::{platform, status_key};
-use crate::stream::{Change, ChatRow, ComposeError, MessageId, StreamFeed, StreamModel, Target};
+use crate::stream::{
+    Change, ChatRow, ComposeError, ContentPart, MessageId, StreamFeed, StreamModel, Target,
+};
 use crate::{
-    AppWindow, StreamChatView, StreamDetailsView, StreamSourceView, StreamStrings, StreamUi,
+    AppWindow, ChatClock, ChatPart, StreamChatView, StreamDetailsView, StreamSourceView,
+    StreamStrings, StreamUi,
 };
 use gdv_core::{
     CoreErrorCode, CoreHandle, SourceId, SourceInfo, SourceMode, StreamEdit, StreamEditField,
 };
-use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, StyledText, VecModel};
+use slint::{
+    Color, ComponentHandle, Model, ModelRc, SharedString, StyledText, Timer, TimerMode, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use url::Url;
+
+/// How often an animated chat image may change its frame.
+const CLOCK_TICK: Duration = Duration::from_millis(30);
+/// The chat clock starts again from zero after this many steps.
+const CLOCK_WRAP: u128 = 1 << 30;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowKey {
@@ -31,6 +43,10 @@ struct Presentation {
     targets: RefCell<Vec<SourceId>>,
     details: Cell<Option<SourceId>>,
     edit_baseline: RefCell<StreamEdit>,
+    images: ChatImages,
+    /// Rows in `rows` that show an animated image.
+    animated: Cell<usize>,
+    clock: Timer,
 }
 
 macro_rules! bind {
@@ -42,6 +58,7 @@ macro_rules! bind {
 
 pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     set_strings(window, &locale);
+    let (images, mut loaded) = ChatImages::new();
     let this = Rc::new(Presentation {
         window: window.as_weak(),
         core,
@@ -52,6 +69,9 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         targets: RefCell::new(Vec::new()),
         details: Cell::new(None),
         edit_baseline: RefCell::new(StreamEdit::default()),
+        images,
+        animated: Cell::new(0),
+        clock: Timer::default(),
     });
 
     let ui = window.global::<StreamUi>();
@@ -121,6 +141,13 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     });
     bind!(ui, this, on_save_details, move || {
         this.save_details();
+    });
+    let weak = Rc::downgrade(&this);
+    let _ = slint::spawn_local(async move {
+        while let Some((address, picture)) = loaded.recv().await {
+            let Some(this) = weak.upgrade() else { break };
+            this.image_loaded(address, picture);
+        }
     });
     let _ = slint::spawn_local(async move { this.follow_feed().await });
 }
@@ -204,10 +231,10 @@ impl Presentation {
                 .filter(|offset| new_keys[prefix..].starts_with(&keys[prefix + offset..]));
             if let Some(removed) = removed_front {
                 for _ in 0..removed {
-                    self.rows.remove(prefix);
+                    self.remove_row(prefix);
                 }
                 for row in &rows[keys.len() - removed..] {
-                    self.rows.push(chat_view(row, &self.locale));
+                    self.insert_row(self.rows.row_count(), row);
                 }
             } else {
                 let suffix = keys[prefix..]
@@ -217,7 +244,7 @@ impl Presentation {
                     .take_while(|(a, b)| a == b)
                     .count();
                 for _ in prefix..keys.len() - suffix {
-                    self.rows.remove(prefix);
+                    self.remove_row(prefix);
                 }
                 for (index, row) in rows
                     .iter()
@@ -225,14 +252,75 @@ impl Presentation {
                     .take(rows.len() - suffix)
                     .skip(prefix)
                 {
-                    self.rows.insert(index, chat_view(row, &self.locale));
+                    self.insert_row(index, row);
                 }
             }
             *keys = new_keys;
+            self.update_clock();
             ui.set_row_revision(ui.get_row_revision().wrapping_add(1));
         }
         drop(stream);
         self.publish_follow();
+    }
+
+    fn remove_row(&self, index: usize) {
+        if self.rows.row_data(index).is_some_and(|row| animated(&row)) {
+            self.animated.set(self.animated.get() - 1);
+        }
+        self.rows.remove(index);
+    }
+
+    fn insert_row(&self, index: usize, row: &ChatRow) {
+        let view = chat_view(row, &self.locale, &self.images);
+        if animated(&view) {
+            self.animated.set(self.animated.get() + 1);
+        }
+        self.rows.insert(index, view);
+    }
+
+    /// Shows a loaded image in every row that waits for it.
+    fn image_loaded(&self, address: String, picture: Option<Picture>) {
+        let Some(image) = self.images.store(address.clone(), picture) else {
+            return;
+        };
+        for index in 0..self.rows.row_count() {
+            let Some(row) = self.rows.row_data(index) else {
+                continue;
+            };
+            let was_animated = animated(&row);
+            for parts in [&row.parts, &row.badges, &row.avatar] {
+                for at in 0..parts.row_count() {
+                    if let Some(part) = parts.row_data(at) {
+                        if !part.image && part.source == address.as_str() {
+                            parts.set_row_data(at, picture_part(&image, &part.text, &address));
+                        }
+                    }
+                }
+            }
+            if !was_animated && animated(&row) {
+                self.animated.set(self.animated.get() + 1);
+            }
+        }
+        self.update_clock();
+    }
+
+    /// The chat clock runs only while a row shows an animated image.
+    fn update_clock(&self) {
+        let running = self.clock.running();
+        if self.animated.get() > 0 && !running {
+            let window = self.window.clone();
+            let start = Instant::now();
+            self.clock.start(TimerMode::Repeated, CLOCK_TICK, move || {
+                if let Some(window) = window.upgrade() {
+                    let step = start.elapsed().as_millis() / u128::from(TIMELINE_STEP_MS);
+                    window
+                        .global::<ChatClock>()
+                        .set_step((step % CLOCK_WRAP) as i32);
+                }
+            });
+        } else if self.animated.get() == 0 && running {
+            self.clock.stop();
+        }
     }
 
     fn publish_follow(&self) {
@@ -738,7 +826,68 @@ fn template(locale: &Locale, key: &str, values: &[(&str, u64)]) -> SharedString 
     text.into()
 }
 
-fn chat_view(row: &ChatRow, locale: &Locale) -> StreamChatView {
+fn animated(row: &StreamChatView) -> bool {
+    [&row.parts, &row.badges, &row.avatar]
+        .iter()
+        .any(|parts| parts.iter().any(|part| part.frames > 1))
+}
+
+fn picture_part(image: &ChatImage, label: &str, address: &str) -> ChatPart {
+    ChatPart {
+        image: true,
+        text: label.into(),
+        source: address.into(),
+        picture: image.image.clone(),
+        frames: image.frames,
+        frame_width: image.width,
+        frame_height: image.height,
+        timeline: image.timeline.clone(),
+        ..Default::default()
+    }
+}
+
+/// An image part when the address is a web address: loaded, or its label
+/// until it loads. Any other address shows only the label.
+fn image_part(source: &str, label: &str, images: &ChatImages) -> ChatPart {
+    let Some(url) = web_url(source) else {
+        return ChatPart {
+            text: label.into(),
+            ..Default::default()
+        };
+    };
+    let address = url.as_str();
+    match images.get(address) {
+        Some(image) => picture_part(&image, label, address),
+        None => ChatPart {
+            text: label.into(),
+            source: address.into(),
+            ..Default::default()
+        },
+    }
+}
+
+fn word_part(word: &str) -> ChatPart {
+    let address = word.trim_end_matches(LINK_END);
+    ChatPart {
+        text: word.into(),
+        link: web_url(address).map_or_else(SharedString::new, |url| url.as_str().into()),
+        ..Default::default()
+    }
+}
+
+/// Words and images of rich content; the layout wraps between parts.
+fn content_view(parts: &[ContentPart], images: &ChatImages) -> Vec<ChatPart> {
+    let mut out = Vec::new();
+    for part in parts {
+        match part {
+            ContentPart::Text(text) => out.extend(text.split_whitespace().map(word_part)),
+            ContentPart::Image { source, label } => out.push(image_part(source, label, images)),
+        }
+    }
+    out
+}
+
+fn chat_view(row: &ChatRow, locale: &Locale, images: &ChatImages) -> StreamChatView {
     match row {
         ChatRow::Skipped(count) => StreamChatView {
             skipped: template(locale, "stream.skipped", &[("count", *count)]),
@@ -747,31 +896,50 @@ fn chat_view(row: &ChatRow, locale: &Locale) -> StreamChatView {
         ChatRow::Message(message) => {
             let payload = &message.payload;
             let name = |field: &str| payload[field].as_str().unwrap_or_default();
-            let kind = payload["adapter"].as_str().unwrap_or_else(|| name("type"));
+            // The message's own platform, as 0.2.7 shows it; else the source's.
+            let mark = [name("type"), name("adapter")]
+                .into_iter()
+                .map(|id| platform(id).1)
+                .find(|mark| !mark.path.is_empty())
+                .unwrap_or_else(|| platform("").1);
+            let avatar: Vec<_> = Some(name("chatimg"))
+                .filter(|source| web_url(source).is_some())
+                .map(|source| image_part(source, "", images))
+                .into_iter()
+                .collect();
             let author_color = name("nameColor")
                 .strip_prefix('#')
                 .filter(|hex| hex.len() == 6)
                 .and_then(|hex| u32::from_str_radix(hex, 16).ok())
                 .map(|rgb| Color::from_argb_encoded(0xff000000 | rgb));
-            let badges = payload["chatbadges"]
+            let badges: Vec<_> = payload["chatbadges"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|badge| {
-                    let fields = if badge["type"] == "text" {
+                    let text = badge["type"] == "text";
+                    let fields = if text {
                         ["text", "title", "alt"]
                     } else {
                         ["title", "alt", "text"]
                     };
-                    fields
+                    let label = fields
                         .iter()
                         .filter_map(|key| badge[*key].as_str())
                         .map(str::trim)
                         .find(|text| !text.is_empty())
+                        .unwrap_or_default();
+                    let source = badge["src"].as_str().filter(|_| !text);
+                    match source.filter(|source| web_url(source).is_some()) {
+                        Some(source) => Some(image_part(source, label, images)),
+                        None => (!label.is_empty()).then(|| ChatPart {
+                            text: label.into(),
+                            ..Default::default()
+                        }),
+                    }
                 })
                 .take(3)
-                .collect::<Vec<_>>()
-                .join(" · ");
+                .collect();
             let stamp = message
                 .received_at
                 .duration_since(std::time::UNIX_EPOCH)
@@ -783,10 +951,13 @@ fn chat_view(row: &ChatRow, locale: &Locale) -> StreamChatView {
                 id: message.id.0.to_string().into(),
                 author: message.author.as_str().into(),
                 body: chat_text(&message.text),
+                rich: !message.parts.is_empty(),
+                parts: model(content_view(&message.parts, images)),
                 author_color: author_color.unwrap_or_default(),
                 custom_author_color: author_color.is_some(),
-                mark: platform(kind).1,
-                badges: badges.into(),
+                mark,
+                avatar: model(avatar),
+                badges: model(badges),
                 stamp: stamp.unwrap_or_default().into(),
                 event_label: if event {
                     locale.t("stream.event").into()
@@ -826,6 +997,9 @@ fn escape_markdown(text: &str, out: &mut String) {
     }
 }
 
+/// Punctuation after an address that is not part of it.
+const LINK_END: [char; 8] = ['.', ',', '!', '?', ')', ']', '}', ';'];
+
 fn chat_text(text: &str) -> StyledText {
     if !text.contains("https://") && !text.contains("http://") {
         return StyledText::from_plain_text(text);
@@ -834,7 +1008,7 @@ fn chat_text(text: &str) -> StyledText {
     let mut linked = false;
     for segment in text.split_inclusive(char::is_whitespace) {
         let word = segment.trim_end();
-        let address = word.trim_end_matches(['.', ',', '!', '?', ')', ']', '}', ';']);
+        let address = word.trim_end_matches(LINK_END);
         if let Some(url) = web_url(address) {
             linked = true;
             markdown.push('[');
@@ -861,8 +1035,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn texts(parts: &ModelRc<ChatPart>) -> Vec<String> {
+        parts.iter().map(|part| part.text.to_string()).collect()
+    }
+
     #[test]
-    fn chat_shows_text_badges_and_image_badge_labels_without_exposing_sources() {
+    fn chat_shows_text_badges_and_image_badges_without_exposing_sources() {
+        let (images, _results) = ChatImages::new();
+        // Known failures: the test starts no fetch.
+        for address in [
+            "https://example.invalid/unlabelled",
+            "https://example.invalid/labelled",
+        ] {
+            images.store(address.into(), None);
+        }
         let mut stream = StreamModel::default();
         let update = crate::stream::StreamUpdate::Message {
             source: None,
@@ -876,16 +1062,75 @@ mod tests {
                     {"type": "img", "src": "file:///local.png", "title": " ", "alt": "Mod"},
                     {"type": "img", "src": "https://example.invalid/unlabelled"},
                     {"type": "img", "src": "https://example.invalid/labelled", "title": "Owner"},
-                    {"type": "text", "text": "Beyond limit"}
                 ]
             }),
         };
         assert!(stream.apply(update).is_some());
         let locale = Locale::new("en");
         let body = "Look https://example.invalid/chat";
-        let view = chat_view(stream.rows().next().unwrap(), &locale);
-        assert_eq!(view.badges.as_str(), "🛡️ · Mod · Owner");
+        let view = chat_view(stream.rows().next().unwrap(), &locale, &images);
+        assert_eq!(texts(&view.badges), ["🛡️", "Mod", ""]);
+        let sources: Vec<_> = view.badges.iter().map(|badge| badge.source).collect();
+        assert_eq!(sources, ["", "", "https://example.invalid/unlabelled"]);
+        assert!(!view.rich);
+        assert_eq!(view.parts.row_count(), 0);
         assert_eq!(view.body, chat_text(body));
         assert_ne!(view.body, StyledText::from_plain_text(body));
+    }
+
+    #[test]
+    fn rich_chat_flows_words_and_images_and_loaded_images_replace_labels() {
+        let (images, _results) = ChatImages::new();
+        let emote = "https://example.invalid/emote.gif";
+        let avatar = "https://example.invalid/avatar.png";
+        images.store(emote.into(), None);
+        images.store(avatar.into(), None);
+        let mut stream = StreamModel::default();
+        stream.apply(crate::stream::StreamUpdate::Message {
+            source: None,
+            payload: json!({
+                "type": "twitch",
+                "adapter": "test",
+                "chatimg": avatar,
+                "chatname": "Viewer",
+                "chatmessage": "hi <img src=\"https://example.invalid/emote.gif\" alt=\"Wave\"> see https://example.invalid/a. <img src=\"data:x\" alt=\"Local\">",
+            }),
+        });
+        let view = chat_view(stream.rows().next().unwrap(), &Locale::new("en"), &images);
+        assert!(view.rich);
+        assert_eq!(view.mark, platform("twitch").1);
+        assert!(!view.mark.path.is_empty());
+        assert_eq!(view.avatar.row_data(0).unwrap().source, avatar);
+        assert_eq!(
+            texts(&view.parts),
+            ["hi", "Wave", "see", "https://example.invalid/a.", "Local"]
+        );
+        let parts: Vec<_> = view.parts.iter().collect();
+        assert_eq!(parts[1].source, emote);
+        assert!(!parts[1].image);
+        assert_eq!(parts[3].link, "https://example.invalid/a");
+        assert_eq!(parts[4].source, "");
+        assert!(!animated(&view));
+
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for shade in [0, 255] {
+                let frame = image::RgbaImage::from_pixel(2, 2, image::Rgba([shade, 0, 0, 255]));
+                encoder.encode_frame(image::Frame::new(frame)).unwrap();
+            }
+        }
+        let picture = crate::chat_images::decode(&gif).unwrap();
+        let image = images.store(emote.into(), Some(picture)).unwrap();
+        view.parts
+            .set_row_data(1, picture_part(&image, &parts[1].text, emote));
+        assert!(animated(&view));
+        let again = chat_view(stream.rows().next().unwrap(), &Locale::new("en"), &images);
+        let part = again.parts.row_data(1).unwrap();
+        assert!(part.image);
+        assert_eq!(
+            (part.frames, part.frame_width, part.text.as_str()),
+            (2, 2, "Wave")
+        );
     }
 }

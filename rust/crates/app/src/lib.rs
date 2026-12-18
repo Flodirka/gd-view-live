@@ -6,6 +6,7 @@
 
 slint::include_modules!();
 
+pub mod chat_images;
 #[cfg(test)]
 mod design_tokens;
 #[cfg(test)]
