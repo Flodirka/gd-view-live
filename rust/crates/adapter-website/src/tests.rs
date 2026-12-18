@@ -387,7 +387,13 @@ async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site:
     let declared = data.capabilities(100).stream.unwrap();
     assert_eq!(
         declared.read,
-        [StreamField::Live, StreamField::Title, StreamField::Category, StreamField::Tags, StreamField::Viewers]
+        [
+            StreamField::Live,
+            StreamField::Title,
+            StreamField::Category,
+            StreamField::Tags,
+            StreamField::Viewers
+        ]
     );
     assert!(declared.edit.is_empty());
     assert_eq!(

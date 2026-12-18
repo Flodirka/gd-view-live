@@ -9,6 +9,7 @@ slint::include_modules!();
 pub mod chat_images;
 #[cfg(test)]
 mod design_tokens;
+pub mod file_pick;
 #[cfg(test)]
 mod icons;
 pub mod locale;
@@ -22,7 +23,6 @@ pub mod session;
 pub mod shell;
 pub mod sources;
 pub mod stream;
-pub mod file_pick;
 pub mod stream_fields;
 pub mod stream_ui;
 pub mod theme;

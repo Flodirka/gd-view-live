@@ -141,7 +141,9 @@ impl StreamState {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             category: self.category(api, category_id).await,
-            tags: video.pointer("/snippet/tags").and_then(|v| serde_json::from_value(v.clone()).ok()),
+            tags: video
+                .pointer("/snippet/tags")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             viewers: details
                 .and_then(|details| details.get("concurrentViewers"))
                 .and_then(|value| {
@@ -265,7 +267,10 @@ impl StreamState {
                 return Err(refused());
             }
             let mut change = Map::new();
-            change.insert("privacyStatus".into(), serde_json::to_value(visibility).unwrap_or_default());
+            change.insert(
+                "privacyStatus".into(),
+                serde_json::to_value(visibility).unwrap_or_default(),
+            );
             let status = writable(&video["status"], WRITABLE_STATUS, &change);
             api.update_status(&access.video_id, status).await?;
         }
@@ -279,7 +284,10 @@ impl StreamState {
 
 /// A text field of the video.
 fn text(video: &Value, pointer: &str) -> Option<String> {
-    video.pointer(pointer).and_then(Value::as_str).map(str::to_string)
+    video
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// The content type of a JPEG or PNG that `thumbnails.set` takes.

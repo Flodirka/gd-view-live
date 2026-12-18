@@ -365,7 +365,7 @@ impl Adapter for TestAdapter {
                         StreamField::Live,
                         StreamField::Title,
                         StreamField::Category,
-                    StreamField::Tags,
+                        StreamField::Tags,
                         StreamField::Viewers,
                         StreamField::StartedAt,
                     ],

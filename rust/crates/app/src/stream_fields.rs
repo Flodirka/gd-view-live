@@ -19,21 +19,57 @@ pub enum Slot {
 }
 
 const VISIBILITY: [(StreamVisibility, &str, IconName); 3] = [
-    (StreamVisibility::Public, "stream.visibility.public", IconName::Globe),
-    (StreamVisibility::Unlisted, "stream.visibility.unlisted", IconName::Link),
-    (StreamVisibility::Private, "stream.visibility.private", IconName::Lock),
+    (
+        StreamVisibility::Public,
+        "stream.visibility.public",
+        IconName::Globe,
+    ),
+    (
+        StreamVisibility::Unlisted,
+        "stream.visibility.unlisted",
+        IconName::Link,
+    ),
+    (
+        StreamVisibility::Private,
+        "stream.visibility.private",
+        IconName::Lock,
+    ),
 ];
 
 /// Languages offered for a stream, by ISO 639-1 code, each named in itself.
 const LANGUAGES: [(&str, &str); 32] = [
-    ("ar", "العربية"), ("bg", "Български"), ("ca", "Català"), ("cs", "Čeština"),
-    ("da", "Dansk"), ("de", "Deutsch"), ("el", "Ελληνικά"), ("en", "English"),
-    ("es", "Español"), ("fi", "Suomi"), ("fr", "Français"), ("hi", "हिन्दी"),
-    ("hu", "Magyar"), ("id", "Bahasa Indonesia"), ("it", "Italiano"), ("ja", "日本語"),
-    ("ko", "한국어"), ("ms", "Bahasa Melayu"), ("nl", "Nederlands"), ("no", "Norsk"),
-    ("pl", "Polski"), ("pt", "Português"), ("ro", "Română"), ("ru", "Русский"),
-    ("sk", "Slovenčina"), ("sv", "Svenska"), ("th", "ไทย"), ("tl", "Tagalog"),
-    ("tr", "Türkçe"), ("uk", "Українська"), ("vi", "Tiếng Việt"), ("zh", "中文"),
+    ("ar", "العربية"),
+    ("bg", "Български"),
+    ("ca", "Català"),
+    ("cs", "Čeština"),
+    ("da", "Dansk"),
+    ("de", "Deutsch"),
+    ("el", "Ελληνικά"),
+    ("en", "English"),
+    ("es", "Español"),
+    ("fi", "Suomi"),
+    ("fr", "Français"),
+    ("hi", "हिन्दी"),
+    ("hu", "Magyar"),
+    ("id", "Bahasa Indonesia"),
+    ("it", "Italiano"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("ms", "Bahasa Melayu"),
+    ("nl", "Nederlands"),
+    ("no", "Norsk"),
+    ("pl", "Polski"),
+    ("pt", "Português"),
+    ("ro", "Română"),
+    ("ru", "Русский"),
+    ("sk", "Slovenčina"),
+    ("sv", "Svenska"),
+    ("th", "ไทย"),
+    ("tl", "Tagalog"),
+    ("tr", "Türkçe"),
+    ("uk", "Українська"),
+    ("vi", "Tiếng Việt"),
+    ("zh", "中文"),
 ];
 
 fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -46,7 +82,11 @@ fn texts<S: AsRef<str>>(items: &[S]) -> ModelRc<SharedString> {
 
 /// The rows of one source. A field shows when the source reports a value
 /// or the connected source can edit it.
-pub fn rows(source: &StreamSource, connected: bool, locale: &Locale) -> Vec<(Slot, StreamFieldView)> {
+pub fn rows(
+    source: &StreamSource,
+    connected: bool,
+    locale: &Locale,
+) -> Vec<(Slot, StreamFieldView)> {
     let caps = &source.stream;
     let fields = &source.fields;
     let can = |field| connected && caps.edit.contains(&field);
@@ -67,51 +107,124 @@ pub fn rows(source: &StreamSource, connected: bool, locale: &Locale) -> Vec<(Slo
         }
     };
     let line = FieldKind::Line;
-    text(Slot::Top, "title", line, IconName::Type, "stream.title", fields.title.as_ref(), StreamEditField::Title);
-    text(Slot::Top, "category", line, IconName::LayoutGrid, "sources.category", fields.category.as_ref(), StreamEditField::Category);
-    text(Slot::Long, "description", FieldKind::Block, IconName::AlignLeft, "stream.description", fields.description.as_ref(), StreamEditField::Description);
+    text(
+        Slot::Top,
+        "title",
+        line,
+        IconName::Type,
+        "stream.title",
+        fields.title.as_ref(),
+        StreamEditField::Title,
+    );
+    text(
+        Slot::Top,
+        "category",
+        line,
+        IconName::LayoutGrid,
+        "sources.category",
+        fields.category.as_ref(),
+        StreamEditField::Category,
+    );
+    text(
+        Slot::Long,
+        "description",
+        FieldKind::Block,
+        IconName::AlignLeft,
+        "stream.description",
+        fields.description.as_ref(),
+        StreamEditField::Description,
+    );
 
     let editable = can(StreamEditField::Language);
     let language = fields.language.as_deref().unwrap_or_default();
     if editable || !language.is_empty() {
-        let mut codes: Vec<&str> = if editable { LANGUAGES.iter().map(|(code, _)| *code).collect() } else { vec![] };
+        let mut codes: Vec<&str> = if editable {
+            LANGUAGES.iter().map(|(code, _)| *code).collect()
+        } else {
+            vec![]
+        };
         if !language.is_empty() && !codes.iter().any(|code| code.eq_ignore_ascii_case(language)) {
             codes.push(language);
         }
         let name = |code: &str| -> SharedString {
-            LANGUAGES.iter().find(|(known, _)| *known == code).map_or(code, |(_, name)| *name).into()
+            LANGUAGES
+                .iter()
+                .find(|(known, _)| *known == code)
+                .map_or(code, |(_, name)| *name)
+                .into()
         };
-        let at = codes.iter().position(|code| code.eq_ignore_ascii_case(language));
-        let mut view = row("language", FieldKind::Select, IconName::Languages, "stream.language", editable);
+        let at = codes
+            .iter()
+            .position(|code| code.eq_ignore_ascii_case(language));
+        let mut view = row(
+            "language",
+            FieldKind::Select,
+            IconName::Languages,
+            "stream.language",
+            editable,
+        );
         view.items = texts(&codes);
         view.choices = list(codes.iter().map(|code| name(code)).collect());
-        view.selected = list(codes.iter().map(|code| code.eq_ignore_ascii_case(language)).collect());
+        view.selected = list(
+            codes
+                .iter()
+                .map(|code| code.eq_ignore_ascii_case(language))
+                .collect(),
+        );
         view.current = at.map_or(-1, |at| at as i32);
         view.value = at.map_or_else(SharedString::new, |at| name(codes[at]));
         out.push((Slot::Short, view));
     }
     let editable = can(StreamEditField::Visibility);
     if editable || fields.visibility.is_some() {
-        let mut view = row("visibility", FieldKind::Choice, IconName::Globe, "stream.visibility", editable);
+        let mut view = row(
+            "visibility",
+            FieldKind::Choice,
+            IconName::Globe,
+            "stream.visibility",
+            editable,
+        );
         let shown: Vec<_> = VISIBILITY
             .iter()
             .filter(|(value, ..)| editable || fields.visibility == Some(*value))
             .collect();
-        view.choices = list(shown.iter().map(|(_, key, _)| locale.t(key).into()).collect());
+        view.choices = list(
+            shown
+                .iter()
+                .map(|(_, key, _)| locale.t(key).into())
+                .collect(),
+        );
         view.choice_icons = list(shown.iter().map(|(.., icon)| *icon).collect());
-        view.selected = list(shown.iter().map(|(value, ..)| fields.visibility == Some(*value)).collect());
+        view.selected = list(
+            shown
+                .iter()
+                .map(|(value, ..)| fields.visibility == Some(*value))
+                .collect(),
+        );
         out.push((Slot::Short, view));
     }
     let editable = can(StreamEditField::Branded);
     if editable || fields.branded.is_some() {
-        let mut view = row("branded", FieldKind::Toggle, IconName::BadgeDollarSign, "stream.branded", editable);
+        let mut view = row(
+            "branded",
+            FieldKind::Toggle,
+            IconName::BadgeDollarSign,
+            "stream.branded",
+            editable,
+        );
         view.on = fields.branded == Some(true);
         out.push((Slot::Short, view));
     }
     let editable = can(StreamEditField::Tags);
     let tags = fields.tags.as_deref().unwrap_or_default();
     if editable || !tags.is_empty() {
-        let mut view = row("tags", FieldKind::List, IconName::Tags, "stream.tags", editable);
+        let mut view = row(
+            "tags",
+            FieldKind::List,
+            IconName::Tags,
+            "stream.tags",
+            editable,
+        );
         view.items = texts(tags);
         out.push((Slot::Long, view));
     }
@@ -119,7 +232,13 @@ pub fn rows(source: &StreamSource, connected: bool, locale: &Locale) -> Vec<(Slo
     let on = fields.labels.as_deref().unwrap_or_default();
     if editable || !on.is_empty() {
         let ids = if editable { caps.labels.as_slice() } else { on };
-        let mut view = row("labels", FieldKind::Multi, IconName::ShieldAlert, "stream.labels", editable);
+        let mut view = row(
+            "labels",
+            FieldKind::Multi,
+            IconName::ShieldAlert,
+            "stream.labels",
+            editable,
+        );
         view.items = texts(ids);
         view.choices = list(ids.iter().map(|id| label_name(locale, id)).collect());
         view.selected = list(ids.iter().map(|id| on.contains(id)).collect());
@@ -146,7 +265,10 @@ pub fn same(a: &StreamFieldView, b: &StreamFieldView) -> bool {
 /// The new rows with the user's drafts kept. A draft stays while its field
 /// is still editable with the same choices; it stops being a change once
 /// the platform reports the same value.
-pub fn merge(rows: &[(Slot, StreamFieldView)], drafts: &[StreamFieldView]) -> Vec<(Slot, StreamFieldView)> {
+pub fn merge(
+    rows: &[(Slot, StreamFieldView)],
+    drafts: &[StreamFieldView],
+) -> Vec<(Slot, StreamFieldView)> {
     rows.iter()
         .map(|(slot, row)| {
             let draft = drafts.iter().find(|draft| {
@@ -170,24 +292,43 @@ pub fn merge(rows: &[(Slot, StreamFieldView)], drafts: &[StreamFieldView]) -> Ve
 }
 
 /// One edit from the changed rows and a picked thumbnail.
-pub fn edit<'a>(drafts: impl Iterator<Item = &'a StreamFieldView>, thumbnail: Option<Vec<u8>>) -> StreamEdit {
+pub fn edit<'a>(
+    drafts: impl Iterator<Item = &'a StreamFieldView>,
+    thumbnail: Option<Vec<u8>>,
+) -> StreamEdit {
     let mut edit = StreamEdit {
         thumbnail,
         ..Default::default()
     };
     for draft in drafts.filter(|draft| draft.changed) {
         let value = || Some(draft.value.trim().to_owned());
-        let chosen = || draft.selected.iter().enumerate().filter(|(_, on)| *on).map(|(at, _)| at);
+        let chosen = || {
+            draft
+                .selected
+                .iter()
+                .enumerate()
+                .filter(|(_, on)| *on)
+                .map(|(at, _)| at)
+        };
         match draft.key.as_str() {
             "title" => edit.title = value(),
             "category" => edit.category = value(),
-            "language" => edit.language = chosen().next().and_then(|at| draft.items.row_data(at)).map(String::from),
+            "language" => {
+                edit.language = chosen()
+                    .next()
+                    .and_then(|at| draft.items.row_data(at))
+                    .map(String::from)
+            }
             "description" => edit.description = value(),
             "tags" => edit.tags = Some(draft.items.iter().map(String::from).collect()),
             "visibility" => edit.visibility = chosen().next().map(|at| VISIBILITY[at].0),
             "labels" => {
                 let ids: Vec<_> = draft.items.iter().collect();
-                edit.labels = Some(chosen().filter_map(|at| ids.get(at).map(|id| id.to_string())).collect());
+                edit.labels = Some(
+                    chosen()
+                        .filter_map(|at| ids.get(at).map(|id| id.to_string()))
+                        .collect(),
+                );
             }
             "branded" => edit.branded = Some(draft.on),
             _ => {}
@@ -223,7 +364,10 @@ pub fn choose(view: &mut StreamFieldView, at: usize) {
     if view.kind == FieldKind::Multi {
         selected[at] = !selected[at];
     } else {
-        selected.iter_mut().enumerate().for_each(|(i, on)| *on = i == at);
+        selected
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, on)| *on = i == at);
         view.current = at as i32;
     }
     view.selected = list(selected);
@@ -260,7 +404,9 @@ mod tests {
     }
 
     fn keys(rows: &[(Slot, StreamFieldView)]) -> Vec<(Slot, String, bool)> {
-        rows.iter().map(|(slot, row)| (*slot, row.key.to_string(), row.editable)).collect()
+        rows.iter()
+            .map(|(slot, row)| (*slot, row.key.to_string(), row.editable))
+            .collect()
     }
 
     #[test]
@@ -292,7 +438,9 @@ mod tests {
             StreamEditField::Branded,
         ];
         // A disconnected source edits nothing.
-        assert!(rows(&source(all.clone()), false, &Locale::new("en")).iter().all(|(_, row)| !row.editable));
+        assert!(rows(&source(all.clone()), false, &Locale::new("en"))
+            .iter()
+            .all(|(_, row)| !row.editable));
         let original = rows(&source(all), true, &Locale::new("en"));
         assert_eq!(
             keys(&original),
@@ -312,7 +460,10 @@ mod tests {
             |row: &mut StreamFieldView| add_item(row, " Art "),
             |row: &mut StreamFieldView| choose(row, 1),
         ];
-        for (key, change) in ["title", "visibility", "tags", "labels"].into_iter().zip(edits) {
+        for (key, change) in ["title", "visibility", "tags", "labels"]
+            .into_iter()
+            .zip(edits)
+        {
             let row = drafts.iter_mut().find(|row| row.key == key).unwrap();
             change(row);
             row.changed = true;
@@ -334,7 +485,11 @@ mod tests {
         confirmed.fields.tags = Some(vec!["Art".into()]);
         let fresh = rows(&confirmed, true, &Locale::new("en"));
         let merged = merge(&fresh, &drafts);
-        let changed: Vec<_> = merged.iter().filter(|(_, row)| row.changed).map(|(_, row)| row.key.to_string()).collect();
+        let changed: Vec<_> = merged
+            .iter()
+            .filter(|(_, row)| row.changed)
+            .map(|(_, row)| row.key.to_string())
+            .collect();
         assert_eq!(changed, ["title"]);
     }
 
@@ -343,7 +498,12 @@ mod tests {
         let mut source = source(vec![StreamEditField::Language]);
         source.fields.language = Some("en-US".into());
         let rows = rows(&source, true, &Locale::new("en"));
-        let mut view = rows.iter().find(|(_, row)| row.key == "language").unwrap().1.clone();
+        let mut view = rows
+            .iter()
+            .find(|(_, row)| row.key == "language")
+            .unwrap()
+            .1
+            .clone();
         assert_eq!(view.choices.row_data(7).unwrap(), "English");
         assert_eq!(view.choices.iter().last().unwrap(), "en-US");
         assert_eq!(view.current, LANGUAGES.len() as i32);

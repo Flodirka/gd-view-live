@@ -428,7 +428,8 @@ impl Api {
     /// answer is the stored video.
     pub async fn update_status(&self, video_id: &str, status: Value) -> Result<Value, CoreError> {
         let body = json!({ "id": video_id, "status": status });
-        self.send("PUT", "videos", &[("part", "status")], &body).await
+        self.send("PUT", "videos", &[("part", "status")], &body)
+            .await
     }
 
     /// Upload a JPEG or PNG as the video's thumbnail (`thumbnails.set`, 50

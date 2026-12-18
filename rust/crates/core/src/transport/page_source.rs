@@ -224,7 +224,12 @@ async fn read_stream(
         live: fields.live,
         title: fields.title.and_then(metadata_text),
         category: fields.category.and_then(metadata_text),
-        tags: fields.tags.map(|tags| tags.into_iter().filter_map(metadata_text).take(100).collect()),
+        tags: fields.tags.map(|tags| {
+            tags.into_iter()
+                .filter_map(metadata_text)
+                .take(100)
+                .collect()
+        }),
         viewers: fields.viewers.filter(|_| fields.live == Some(true)),
         description: fields.description.and_then(long_text),
         thumbnail: fields.thumbnail.filter(|address| {

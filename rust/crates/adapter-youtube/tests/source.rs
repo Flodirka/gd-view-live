@@ -326,7 +326,10 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
     );
 
     // The thumbnail goes to the upload address as the image itself.
-    standin.answer("POST /upload/thumbnails/set", Answer::Json(200, json!({ "items": [] })));
+    standin.answer(
+        "POST /upload/thumbnails/set",
+        Answer::Json(200, json!({ "items": [] })),
+    );
     running
         .source
         .edit_stream(StreamEdit {

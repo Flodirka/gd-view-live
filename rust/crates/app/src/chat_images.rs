@@ -401,7 +401,12 @@ mod tests {
     fn a_wide_preview_scales_to_the_preview_width() {
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(&[0; 960 * 540 * 4], 960, 540, image::ExtendedColorType::Rgba8)
+            .write_image(
+                &[0; 960 * 540 * 4],
+                960,
+                540,
+                image::ExtendedColorType::Rgba8,
+            )
             .unwrap();
         let picture = preview(&png).unwrap();
         assert_eq!((picture.width(), picture.height()), (480, 270));

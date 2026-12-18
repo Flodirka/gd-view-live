@@ -1314,8 +1314,8 @@ async fn the_owner_source_reads_and_edits_the_stream_state() {
     let patch = standin
         .requests()
         .into_iter()
-        .filter(|r| r.method == "PATCH")
-        .last()
+        .rev()
+        .find(|r| r.method == "PATCH")
         .expect("a second channel edit");
     let labels: Vec<_> = gdv_adapter_twitch::stream::LABELS
         .iter()

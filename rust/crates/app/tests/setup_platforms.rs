@@ -182,11 +182,18 @@ async fn stream_warning_opens_on_pointer_move(window: &AppWindow) {
     let stream = window.global::<gdv_app::StreamUi>();
     let original = stream.get_viewers_partial();
     stream.set_viewers_partial(true);
-    let warning = button(window, "Some channels have not reported their viewer count.");
+    let warning = button(
+        window,
+        "Some channels have not reported their viewer count.",
+    );
     let origin = warning.absolute_position();
     let size = warning.size();
     let tip_visible = || {
-        warning.query_descendants().match_type_name("Text").find_first().is_some()
+        warning
+            .query_descendants()
+            .match_type_name("Text")
+            .find_first()
+            .is_some()
     };
     assert!(!tip_visible());
     window.window().dispatch_event(WindowEvent::PointerMoved {
@@ -247,9 +254,16 @@ fn stream_editor_follows_permissions(window: &AppWindow) {
         Rc::new(slint::VecModel::from(rows)).into()
     };
     let text = |items: &[&str]| -> slint::ModelRc<slint::SharedString> {
-        Rc::new(slint::VecModel::from(items.iter().map(|item| (*item).into()).collect::<Vec<_>>())).into()
+        Rc::new(slint::VecModel::from(
+            items.iter().map(|item| (*item).into()).collect::<Vec<_>>(),
+        ))
+        .into()
     };
-    let kept = (stream.get_top_fields(), stream.get_short_fields(), stream.get_long_fields());
+    let kept = (
+        stream.get_top_fields(),
+        stream.get_short_fields(),
+        stream.get_long_fields(),
+    );
     stream.set_top_fields(rows(vec![
         StreamFieldView {
             key: "title".into(),
@@ -275,7 +289,12 @@ fn stream_editor_follows_permissions(window: &AppWindow) {
         icon: IconName::Globe,
         label: "Visibility".into(),
         choices: text(&["Public", "Unlisted", "Private"]),
-        choice_icons: Rc::new(slint::VecModel::from(vec![IconName::Globe, IconName::Link, IconName::Lock])).into(),
+        choice_icons: Rc::new(slint::VecModel::from(vec![
+            IconName::Globe,
+            IconName::Link,
+            IconName::Lock,
+        ]))
+        .into(),
         selected: Rc::new(slint::VecModel::from(vec![false, true, false])).into(),
         editable: true,
         ..Default::default()
@@ -291,7 +310,12 @@ fn stream_editor_follows_permissions(window: &AppWindow) {
     }]));
     assert!(field(window, "Title").is_some());
     // A read-only value keeps the same field, which shows it but takes no typing.
-    assert_eq!(field(window, "Category").and_then(|category| category.accessible_value()).as_deref(), Some("Art"));
+    assert_eq!(
+        field(window, "Category")
+            .and_then(|category| category.accessible_value())
+            .as_deref(),
+        Some("Art")
+    );
     assert!(field(window, "Add tag").is_some());
     assert!(has_button("Remove tag Coop"));
     assert!(has_button("Private"));

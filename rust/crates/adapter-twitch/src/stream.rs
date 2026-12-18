@@ -255,7 +255,10 @@ impl StreamState {
             if language.is_empty() {
                 return Err(refused());
             }
-            body.insert("broadcaster_language".into(), json!(language.to_lowercase()));
+            body.insert(
+                "broadcaster_language".into(),
+                json!(language.to_lowercase()),
+            );
         }
         if let Some(labels) = edit.labels {
             if labels.iter().any(|label| !LABELS.contains(&label.as_str())) {
@@ -314,7 +317,8 @@ fn fields(
         category: text(channel, "game_name")
             .or_else(|| text(stream, "game_name"))
             .filter(|name| !name.is_empty()),
-        tags: channel.and_then(|v| v.get("tags"))
+        tags: channel
+            .and_then(|v| v.get("tags"))
             .or_else(|| live.and_then(|v| v.get("tags")))
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
         viewers: live

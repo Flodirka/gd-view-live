@@ -1,12 +1,12 @@
 //! Slint presentation and CoreHandle bindings for Stream.
 
 use crate::chat_images::{ChatImage, ChatImages, Picture, TIMELINE_STEP_MS};
-use crate::stream_fields::{self, Slot};
 use crate::locale::Locale;
 use crate::sources::{platform, status_key};
 use crate::stream::{
     Change, ChatRow, ComposeError, ContentPart, MessageId, StreamFeed, StreamModel, Target,
 };
+use crate::stream_fields::{self, Slot};
 use crate::{
     AppWindow, ChatClock, ChatPart, FilterView, StreamChatView, StreamFieldView, StreamSourceView,
     StreamStrings, StreamUi,
@@ -173,18 +173,38 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
         this.preview.borrow_mut().clear();
         this.publish_details(true);
     });
-    bind!(ui, this, on_field_edited, move |key: SharedString, value: SharedString| {
-        this.change(&key, |row| row.value = value);
-    });
-    bind!(ui, this, on_tag_added, move |key: SharedString, tag: SharedString| {
-        this.change(&key, |row| stream_fields::add_item(row, &tag));
-    });
-    bind!(ui, this, on_tag_removed, move |key: SharedString, at: i32| {
-        this.change(&key, |row| stream_fields::remove_item(row, at as usize));
-    });
-    bind!(ui, this, on_choice_toggled, move |key: SharedString, at: i32| {
-        this.change(&key, |row| stream_fields::choose(row, at as usize));
-    });
+    bind!(
+        ui,
+        this,
+        on_field_edited,
+        move |key: SharedString, value: SharedString| {
+            this.change(&key, |row| row.value = value);
+        }
+    );
+    bind!(
+        ui,
+        this,
+        on_tag_added,
+        move |key: SharedString, tag: SharedString| {
+            this.change(&key, |row| stream_fields::add_item(row, &tag));
+        }
+    );
+    bind!(
+        ui,
+        this,
+        on_tag_removed,
+        move |key: SharedString, at: i32| {
+            this.change(&key, |row| stream_fields::remove_item(row, at as usize));
+        }
+    );
+    bind!(
+        ui,
+        this,
+        on_choice_toggled,
+        move |key: SharedString, at: i32| {
+            this.change(&key, |row| stream_fields::choose(row, at as usize));
+        }
+    );
     bind!(ui, this, on_switch_toggled, move |key: SharedString| {
         this.change(&key, |row| row.on = !row.on);
     });
@@ -465,8 +485,17 @@ impl Presentation {
                     id: source.id.0.to_string().into(),
                     name: source_name(source, &self.locale),
                     channel_name: channel_name(source),
-                    failed: source.enabled && matches!(source.state, gdv_core::SourceState::Error { .. }),
-                    pending: source.enabled && matches!(source.state, gdv_core::SourceState::Connecting | gdv_core::SourceState::Reconnecting { .. } | gdv_core::SourceState::Switched { .. } | gdv_core::SourceState::Connected) && fields.and_then(|f| f.live).is_none(),
+                    failed: source.enabled
+                        && matches!(source.state, gdv_core::SourceState::Error { .. }),
+                    pending: source.enabled
+                        && matches!(
+                            source.state,
+                            gdv_core::SourceState::Connecting
+                                | gdv_core::SourceState::Reconnecting { .. }
+                                | gdv_core::SourceState::Switched { .. }
+                                | gdv_core::SourceState::Connected
+                        )
+                        && fields.and_then(|f| f.live).is_none(),
                     mark,
                     connection: self.text(status_key(source.enabled, &source.state)),
                     live_state: fields.and_then(|fields| fields.live).map_or_else(
@@ -590,14 +619,20 @@ impl Presentation {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as i64);
-        ui.set_likes(row.fields.likes.map_or_else(SharedString::new, |likes| likes.to_string().into()));
+        ui.set_likes(
+            row.fields
+                .likes
+                .map_or_else(SharedString::new, |likes| likes.to_string().into()),
+        );
         ui.set_started(
             row.fields
                 .started_at
                 .as_deref()
                 .filter(|_| row.fields.live == Some(true))
                 .and_then(gdv_core::time::parse_rfc3339_ms)
-                .map_or_else(SharedString::new, |ms| stream_fields::uptime(ms, now).into()),
+                .map_or_else(SharedString::new, |ms| {
+                    stream_fields::uptime(ms, now).into()
+                }),
         );
         drop(data);
         self.publish_dirty(&ui);
@@ -631,7 +666,10 @@ impl Presentation {
     fn publish_dirty(&self, ui: &StreamUi<'_>) {
         ui.set_dirty(
             self.thumbnail.borrow().is_some()
-                || self.fields.iter().any(|model| model.iter().any(|row| row.changed)),
+                || self
+                    .fields
+                    .iter()
+                    .any(|model| model.iter().any(|row| row.changed)),
         );
     }
 
@@ -673,7 +711,8 @@ impl Presentation {
         if ui.get_saving() || !ui.get_thumbnail_editable() {
             return;
         }
-        let Some(path) = crate::file_pick::image(owner_handle(&window), &self.locale.t("stream.images"))
+        let Some(path) =
+            crate::file_pick::image(owner_handle(&window), &self.locale.t("stream.images"))
         else {
             return;
         };
@@ -681,8 +720,8 @@ impl Presentation {
             .ok()
             .filter(|meta| meta.len() <= MAX_THUMBNAIL_FILE)
             .and_then(|_| std::fs::read(&path).ok());
-        let Some((bytes, picture)) =
-            image.and_then(|bytes| crate::chat_images::preview(&bytes).map(|picture| (bytes, picture)))
+        let Some((bytes, picture)) = image
+            .and_then(|bytes| crate::chat_images::preview(&bytes).map(|picture| (bytes, picture)))
         else {
             ui.set_details_notice(self.text("stream.thumbnail_invalid"));
             return;

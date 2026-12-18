@@ -238,7 +238,10 @@ impl Adapter for Twitch {
                     StreamField::Thumbnail,
                 ],
                 edit: stream::EDIT_FIELDS.to_vec(),
-                labels: stream::LABELS.iter().map(|label| label.to_string()).collect(),
+                labels: stream::LABELS
+                    .iter()
+                    .map(|label| label.to_string())
+                    .collect(),
             }),
         }
     }
