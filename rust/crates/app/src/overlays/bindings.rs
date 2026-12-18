@@ -29,7 +29,7 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 fn fields(section: &str) -> (&'static str, &'static str) {
     match section {
         "text" => ("style","font size foreground accentColor authorColor"),
-        "panel" => ("style","background panelColor panelAlpha borderWidth borderColor shape radius padding spacing shadow showPlatform showAuthor"),
+        "panel" => ("style","background panelColor panelAlpha borderWidth borderColor shape radius padding spacing shadow showPlatform showBadges showAuthor"),
         "typography" => ("typography","fontWeight nameWeight nameColorMode customNameColor strokeWidth strokeColor textShadow"),
         "chat" => ("chat","limit showtime animation"),
         "filters" => ("filters","source content hideBots hideCommands muted words minLength"),
@@ -184,7 +184,7 @@ impl Panel {
             let group = match key {
                 "size" => "root",
                 "sidePadding" => "typography",
-                "source" | "content" | "showAuthor" | "showPlatform" => "chat",
+                "source" | "content" | "showAuthor" | "showPlatform" | "showBadges" => "chat",
                 _ => group,
             };
             let per_platform = group == "images"
