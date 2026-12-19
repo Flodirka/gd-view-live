@@ -1,6 +1,6 @@
 [package]
 name = "gdv-fixture-host"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 description = "Test host for the raw-frame fixtures and the end-to-end bench: the core with test control, the Twitch and YouTube adapters and their local stand-ins. Never shipped."
