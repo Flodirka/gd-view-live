@@ -281,7 +281,7 @@ component Inspector inherits VerticalLayout {
         mouse-drag-pan-enabled: false;
         vertical-stretch: 1;
         panel := VerticalLayout {
-            width: parent.width;
+            width: parent.width - Tokens.space-3;
             spacing: Tokens.space-3;
             alignment: start;
             VerticalLayout {
@@ -486,7 +486,7 @@ component TemplateList inherits Rectangle {
         content-height: max(self.height, rows.preferred-height);
         mouse-drag-pan-enabled: false;
         rows := VerticalLayout {
-            width: parent.width;
+            width: parent.width - Tokens.space-3;
             padding: Tokens.space-3;
             spacing: Tokens.space-2;
             alignment: start;
@@ -777,7 +777,7 @@ export component OverlaysPage inherits Rectangle {
                     content-height: max(self.height, panel.preferred-height);
                     mouse-drag-pan-enabled: false;
                     panel := VerticalLayout {
-                        width: parent.width;
+                        width: parent.width - Tokens.space-3;
                         padding: Tokens.space-3;
                         spacing: Tokens.space-2;
                         alignment: start;

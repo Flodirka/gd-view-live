@@ -1039,7 +1039,7 @@ export component Select inherits Rectangle {
                 content-height: menu.preferred-height;
                 content-y: root.current > 4 ? -(root.current - 4) * (Tokens.control-height + Tokens.space-1) : 0;
                 menu := VerticalLayout {
-                    width: parent.width;
+                    width: parent.width - Tokens.space-3;
                     padding: Tokens.space-1;
                     spacing: Tokens.space-1;
                     for choice[i] in root.choices: Button {
@@ -1223,7 +1223,7 @@ export component TextArea inherits Rectangle {
         height: parent.height - 2 * Tokens.space-2;
         content-height: max(self.height, field.preferred-height);
         field := TextInput {
-            width: parent.width;
+            width: parent.width - Tokens.space-3;
             single-line: false;
             wrap: word-wrap;
             read-only: root.read-only;

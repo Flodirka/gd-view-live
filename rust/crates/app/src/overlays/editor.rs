@@ -84,12 +84,12 @@ fn in_part(part: &str, group: &str, key: &str) -> bool {
     match (part, group) {
         ("colors", "style") => matches!(
             key,
-            "foreground" | "accentColor" | "panelColor" | "borderColor" | "authorColor"
+            "foreground" | "glowColor" | "panelColor" | "borderColor" | "authorColor"
         ),
         ("colors", "typography") => {
             matches!(key, "nameColorMode" | "customNameColor" | "strokeColor")
         }
-        ("colors", "canvas") => matches!(key, "canvasColor" | "borderColor"),
+        ("colors", "canvas") => matches!(key, "canvasColor" | "borderColor" | "glowColor"),
         ("typography", "style") => {
             matches!(key, "font" | "fontFamily" | "textCase" | "italic")
         }
@@ -335,6 +335,7 @@ pub async fn remove(core: &CoreHandle, id: &str) -> Result<(), CoreError> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

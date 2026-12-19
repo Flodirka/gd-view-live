@@ -1087,7 +1087,7 @@ export component StreamPage inherits Rectangle {
                 content-width: self.width;
                 content-height: options.preferred-height;
                 options := VerticalLayout {
-                    width: parent.width;
+                    width: parent.width - Tokens.space-3;
                     padding: Tokens.space-2;
                     spacing: Tokens.space-1;
                     Note { text: StreamStrings.send-to; }

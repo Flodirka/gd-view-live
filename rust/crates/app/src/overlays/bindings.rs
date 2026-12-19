@@ -16,8 +16,9 @@ struct Panel {
     test: Cell<usize>,
     bounds: Cell<Option<(f32, f32, f32, f32)>>,
     url: RefCell<Option<Url>>,
-    /// The last change made while another one was saving: it runs after that one.
-    pending: RefCell<Option<(SharedString, (SharedString, SharedString))>>,
+    /// Changes made while another one was saving, the last value per setting:
+    /// they run in order after that one.
+    pending: RefCell<Vec<(SharedString, (SharedString, SharedString))>>,
     #[cfg(windows)]
     preview: RefCell<Option<preview::Preview>>,
     adapters: RefCell<Vec<String>>,
@@ -44,16 +45,19 @@ const TEST_MESSAGES: [(&str, &str); 7] = [
 ];
 
 /// The settings of one box: the message and every part box share them (gdv-render.js `box`).
-const BOX: &str = "#shape {g}.shape {g}.radius {g}.cut {g}.tail #fill {g}.background {g}.panelColor {g}.panelColor2 {g}.panelAlpha {g}.borderWidth {g}.borderColor {g}.shadow #space {g}.paddingSides {g}.padding {g}.paddingY {g}.paddingTop {g}.paddingRight {g}.paddingBottom {g}.paddingLeft";
+const BOX: &str = "#shape {g}.shape {g}.radius {g}.cut {g}.tail #fill {g}.background {g}.panelColor {g}.panelColor2 {g}.panelAlpha {g}.borderWidth {g}.borderColor {g}.shadow {g}.glowColor #space {g}.paddingSides {g}.padding {g}.paddingY {g}.paddingTop {g}.paddingRight {g}.paddingBottom {g}.paddingLeft";
+
+/// How the messages come and go: shown with the message element they apply to.
+const MESSAGES: &str = "#messages chat.view chat.limit chat.showtime chat.animation";
 
 /// The settings of one element of the widget (the inspector's element list), as
 /// `group.key` tokens; `#name` starts a heading.
 fn fields(element: &str, log: bool) -> String {
     let boxed = |group: &str| BOX.replace("{g}", group);
     match element {
-        "overlay" => "#size dimensions.width dimensions.height chat.scale chat.alignment #space canvas.padding typography.sidePadding #messages chat.view chat.limit chat.showtime chat.animation style.accentColor #background canvas.canvasColor canvas.bgOpacity canvas.opacity canvas.bgImage canvas.bgFit canvas.bgPosition canvas.bgImageOpacity canvas.bgSlice #border canvas.borderWidth canvas.borderColor canvas.radius canvas.shadow canvas.frameImage canvas.frameSlice canvas.frameRepeat #advanced root.customCss".into(),
-        "message" if log => "#layout log.lineSpacing".into(),
-        "message" => format!("#layout images.layout parts.width style.spacing parts.innerGap {} #images images.boxRule images.boxes images.boxFit images.boxSlice images.boxScale images.frameRule images.frames images.frameSlice images.frameEdge images.frameRepeat images.frameCenter", boxed("style")),
+        "overlay" => "#size dimensions.width dimensions.height chat.scale chat.alignment #space canvas.padding typography.sidePadding #background canvas.canvasColor canvas.bgOpacity canvas.opacity canvas.bgImage canvas.bgFit canvas.bgPosition canvas.bgImageOpacity canvas.bgSlice #border canvas.borderWidth canvas.borderColor canvas.radius canvas.shadow canvas.glowColor canvas.frameImage canvas.frameSlice canvas.frameRepeat #advanced root.customCss".into(),
+        "message" if log => format!("{MESSAGES} #layout log.lineSpacing"),
+        "message" => format!("{MESSAGES} #layout images.layout parts.width style.spacing parts.innerGap {} #images images.boxRule images.boxes images.boxFit images.boxSlice images.boxScale images.frameRule images.frames images.frameSlice images.frameEdge images.frameRepeat images.frameCenter", boxed("style")),
         "portrait" => "images.portraitRule images.portraits images.portraitSize images.portraitShape images.portraitPlace".into(),
         "header" | "body" => boxed(element),
         "icon" => format!("parts.iconSize #placement parts.iconLine parts.iconAlign #badge parts.iconStyle {}", boxed("iconBadge").replacen("#shape ", "", 1)),
@@ -98,6 +102,7 @@ fn applies(editor: &Editor, group: &str, key: &str) -> bool {
         "panelColor" | "panelAlpha" => !is("background", "transparent"),
         "panelColor2" => is("background", "gradient"),
         "borderColor" => number(group, "borderWidth") > 0.0,
+        "glowColor" => is("shadow", "Glow"),
         "padding" | "paddingY" if group != "canvas" => editor.value(group, "paddingSides") != true,
         "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft" => {
             editor.value(group, "paddingSides") == true
@@ -162,7 +167,7 @@ fn options(group: &str, key: &str, field: &Value) -> Vec<String> {
         "font" => {
             "Inter / system|Serif|Monospace|Georgia|Trebuchet MS|Roboto|Courier Prime|Merriweather"
         }
-        "authorColor" => "Platform|Accent|Text",
+        "authorColor" => "Platform|Text",
         "background" => "bubble|gradient|transparent",
         "shape" => "Rounded|Rectangle|Pill|Speech bubble|Slanted|Notched",
         "shadow" | "textShadow" => "None|Soft|Glow",
@@ -512,7 +517,6 @@ impl Panel {
             .as_str()
             .unwrap_or("Platform");
         let shown = match rule {
-            "Accent" => editor.value("style", "accentColor").as_str(),
             "Platform" => None,
             _ => editor.value("style", "foreground").as_str(),
         };
@@ -792,7 +796,9 @@ impl Panel {
         if ui.get_busy() {
             // A change typed or picked while the last one saves is kept, not lost.
             if let (true, Some(field)) = (action == "change", field) {
-                *self.pending.borrow_mut() = Some((value, field));
+                let mut pending = self.pending.borrow_mut();
+                pending.retain(|(_, queued)| *queued != field);
+                pending.push((value, field));
             }
             return;
         }
@@ -830,7 +836,8 @@ impl Panel {
                     this.controls();
                 }
             }
-            if let Some((value, field)) = pending {
+            // The first runs now; the others wait in the queue again until it ends.
+            for (value, field) in pending {
                 this.dispatch("change".into(), value, Some(field));
             }
         });

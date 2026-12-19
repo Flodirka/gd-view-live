@@ -80,7 +80,7 @@
 
 	// One box of a message part: fill, border, shape, shadow and the space inside. Every part uses it.
 	// Slanted and Notched cut corners off the shape, so the cut adds to the space inside and text never reaches a cut corner.
-	function box(node, g, accent) {
+	function box(node, g) {
 		var p = pads(g), s = node.style, c = g.cut, b = g.borderWidth, a = alphaHex(g.panelAlpha);
 		var solid = g.background === 'transparent' ? 'transparent' : g.panelColor + a;
 		var fill = g.background === 'gradient' ? 'linear-gradient(' + g.panelColor + a + ',' + g.panelColor2 + a + ')' : solid;
@@ -98,12 +98,12 @@
 				node.appendChild(skin);
 			});
 			node.classList.add('gdv-sliced');
-			if (g.shadow !== 'None') s.filter = 'drop-shadow(' + (g.shadow === 'Glow' ? '0 0 6px ' + accent : '0 2px 4px #0008') + ')';
+			if (g.shadow !== 'None') s.filter = 'drop-shadow(' + (g.shadow === 'Glow' ? '0 0 6px ' + g.glowColor : '0 2px 4px #0008') + ')';
 		} else {
 			s.background = fill;
 			s.border = b + 'px solid ' + g.borderColor;
 			s.borderRadius = radius(g);
-			s.boxShadow = shadow(g.shadow, accent);
+			s.boxShadow = shadow(g.shadow, g.glowColor);
 			// The tail takes its own space beside the box, so it never covers a neighbor or leaves the overlay.
 			if (g.shape === 'Speech bubble') {
 				node.classList.add(g.tail === 'Bottom' ? 'gdv-tail-b' : 'gdv-tail');
@@ -135,8 +135,8 @@
 		return node;
 	}
 
-	function shadow(kind, accent) {
-		return kind === 'Glow' ? '0 0 14px ' + accent + '77' : kind === 'Soft' ? '0 3px 12px #0005' : 'none';
+	function shadow(kind, glow) {
+		return kind === 'Glow' ? '0 0 14px ' + glow + '77' : kind === 'Soft' ? '0 3px 12px #0005' : 'none';
 	}
 
 	function css(visual) {
@@ -149,7 +149,7 @@
 		var lines = [
 			'html,body{margin:0;background:transparent;overflow:hidden;height:100%}',
 			'.gdv-chat-host{position:relative}',
-			'.gdv-chat{position:absolute;top:' + inset + 'px;right:' + inset + 'px;bottom:' + inset + 'px;left:' + inset + 'px;isolation:isolate;box-sizing:border-box;overflow:hidden;border:' + cv.borderWidth + 'px solid ' + cv.borderColor + ';border-radius:' + cv.radius + 'px;box-shadow:' + shadow(cv.shadow, st.accentColor) + ';background:' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
+			'.gdv-chat{position:absolute;top:' + inset + 'px;right:' + inset + 'px;bottom:' + inset + 'px;left:' + inset + 'px;isolation:isolate;box-sizing:border-box;overflow:hidden;border:' + cv.borderWidth + 'px solid ' + cv.borderColor + ';border-radius:' + cv.radius + 'px;box-shadow:' + shadow(cv.shadow, cv.glowColor) + ';background:' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
 			'.gdv-viewport{box-sizing:border-box;height:100%;overflow:hidden;padding:' + Math.max(cv.padding, reach) + 'px ' + Math.max(ty.sidePadding, reach) + 'px}',
 			'.gdv-list{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;justify-content:' + (chat.alignment === 'Top' ? 'flex-start' : 'flex-end') + ';zoom:' + (chat.scale / 100) + '}',
 			'.gdv-bg{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;pointer-events:none}',
@@ -215,7 +215,6 @@
 	function nameColor(visual, platform) {
 		var st = visual.style, ty = visual.typography;
 		if (ty.nameColorMode === 'Custom') return ty.customNameColor;
-		if (st.authorColor === 'Accent') return st.accentColor;
 		if (st.authorColor && st.authorColor !== 'Platform') return st.foreground;
 		return platform.nameColor;
 	}
@@ -367,11 +366,11 @@
 		var platform = lookOf(visual, payload);
 		if (!accepts(visual, payload)) return null;
 		var chat = visual.chat, images = visual.images, parts = visual.parts, log = chat.view === 'Log', st = visual.style;
-		var accent = st.accentColor, layout = log ? 'Line' : images.layout;
+		var layout = log ? 'Line' : images.layout;
 		var colors = visual.messageStyles[messageKind(payload)];
 		var line = el('div', (log ? 'gdv-log-line' : 'gdv-line') + (chat.animation !== 'None' ? ' gdv-anim' : ''), 'message');
 		if (colors.foreground || platform.textColor !== st.foreground) line.style.color = colors.foreground || platform.textColor;
-		if (!log) box(line, st, accent);
+		if (!log) box(line, st);
 		var full = !log && parts.width === 'Full width';
 		if (full) line.className += ' gdv-full';
 		var fill = log ? '' : pick(images.boxes, images.boxRule, payload, platform, seed || 0);
@@ -394,7 +393,7 @@
 			var icon = el('span', 'gdv-mark gdv-platform', 'icon'), size = parts.iconSize;
 			icon.style.color = platform.color;
 			icon.innerHTML = '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '">' + platform.svg + '</svg>';
-			if (parts.iconStyle === 'Badge') box(icon, visual.iconBadge, accent);
+			if (parts.iconStyle === 'Badge') box(icon, visual.iconBadge);
 			marks.icon = icon;
 		}
 		var badgeNodes = chat.showBadges !== false ? badges(payload.chatbadges) : [];
@@ -403,7 +402,7 @@
 			badgeNodes.forEach(function (node) { marks.badges.appendChild(node); });
 		}
 		if (chat.showAuthor !== false && payload.chatname) {
-			var plate = box(el('span', 'gdv-mark', 'name'), visual.namePlate, accent);
+			var plate = box(el('span', 'gdv-mark', 'name'), visual.namePlate);
 			var name = text(el('b', 'gdv-name'), visual.nameText, colors.nameColor || nameColor(visual, platform));
 			var format = visual.log.nameFormat, brackets = format === 'Brackets', colon = format === 'Colon', colored = visual.log.nameColon;
 			name.textContent = (brackets && colored ? '[' : '') + String(payload.chatname) + (colored ? (brackets ? ']' : colon ? ':' : '') : '');
@@ -413,7 +412,7 @@
 			marks.name = plate;
 		}
 		if (parts.showTime) {
-			var time = box(el('span', 'gdv-mark', 'time'), visual.timePlate, accent);
+			var time = box(el('span', 'gdv-mark', 'time'), visual.timePlate);
 			time.appendChild(text(el('span', ''), visual.timeText, visual.timeText.color)).textContent = clock(payload);
 			marks.time = time;
 		}
@@ -437,8 +436,8 @@
 			main.appendChild(message);
 		} else {
 			// Stacked and Dialog: a header box with the marks above a body box with the text.
-			var stack = el('div', 'gdv-stack'), head = box(el('div', 'gdv-head', 'header'), visual.header, accent);
-			var body = box(el('div', 'gdv-body', 'body'), visual.body, accent);
+			var stack = el('div', 'gdv-stack'), head = box(el('div', 'gdv-head', 'header'), visual.header);
+			var body = box(el('div', 'gdv-body', 'body'), visual.body);
 			headLines(parts, marks).forEach(function (node) { head.appendChild(node); });
 			if (portrait && !outside && layout === 'Stacked') head.insertBefore(portrait, head.firstChild);
 			body.appendChild(message);

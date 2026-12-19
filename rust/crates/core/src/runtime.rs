@@ -1150,8 +1150,7 @@ mod tests {
         .unwrap_or_else(|_| panic!("no {state:?} for source {}", id.0))
     }
 
-    /// A sign-out restarts the running sources of that adapter and mode, so
-    /// none keeps the removed credential; other modes keep running.
+    /// Test message from the editor reaches the overlay channel through the hub.
     #[tokio::test]
     async fn a_test_message_goes_to_the_overlay_channel() {
         let dir = settings::temp_profile("runtime-test-message");
@@ -1189,6 +1188,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sign-out restarts the running sources of that adapter and mode, so
+    /// none keeps the removed credential; other modes keep running.
     #[tokio::test]
     async fn a_signout_restarts_the_sources_of_its_adapter_and_mode() {
         let dir = settings::temp_profile("runtime-signout-restart");

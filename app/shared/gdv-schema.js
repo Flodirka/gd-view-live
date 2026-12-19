@@ -9,7 +9,7 @@
 		},
 		"style": {
 			"font": ["string", "Inter / system"], "fontFamily": ["string", ""],
-			"foreground": ["color", "#faf1cc"], "accentColor": ["color", "#ee9a3a"],
+			"foreground": ["color", "#faf1cc"], "glowColor": ["color", "#ee9a3a"],
 			"panelColor": ["color", "#19141f"], "panelAlpha": ["number", 90, 0, 100],
 			"background": ["string", "bubble"], "borderWidth": ["number", 1, 0, 12], "borderColor": ["color", "#6e5940"],
 			"shape": ["string", "Rounded"], "radius": ["number", 8, 0, 48], "padding": ["number", 12, 0, 40], "paddingY": ["number", 12, 0, 40],
@@ -41,7 +41,7 @@
 			"shape": ["string", "Rectangle"], "radius": ["number", 6, 0, 48], "cut": ["number", 10, 0, 40], "tail": ["enum", "Left", ["Left", "Bottom"]],
 			"padding": ["number", 0, 0, 40], "paddingY": ["number", 0, 0, 40], "paddingSides": ["boolean", false],
 			"paddingTop": ["number", 0, 0, 40], "paddingRight": ["number", 0, 0, 40], "paddingBottom": ["number", 0, 0, 40], "paddingLeft": ["number", 0, 0, 40],
-			"shadow": ["enum", "None", ["None", "Soft", "Glow"]]
+			"shadow": ["enum", "None", ["None", "Soft", "Glow"]], "glowColor": ["color", "#ee9a3a"]
 		},
 		"body": "header", "namePlate": "header", "timePlate": "header", "iconBadge": "header",
 		"typography": {
@@ -56,7 +56,7 @@
 			"bgImageOpacity": ["number", 100, 0, 100], "bgSlice": ["string", "32"],
 			"borderWidth": ["number", 0, 0, 12], "borderColor": ["color", "#6e5940"],
 			"radius": ["number", 0, 0, 48], "padding": ["number", 4, 0, 40],
-			"shadow": ["enum", "None", ["None", "Soft", "Glow"]],
+			"shadow": ["enum", "None", ["None", "Soft", "Glow"]], "glowColor": ["color", "#ee9a3a"],
 			"frameImage": ["media", null], "frameSlice": ["string", "16"],
 			"frameRepeat": ["enum", "Stretch", ["Stretch", "Repeat"]]
 		},
