@@ -1,6 +1,6 @@
-use super::editor::{self, Editor, FIELDS, STYLES};
+use super::editor::{self, Editor, FIELDS, PARTS, STYLES, TEMPLATES};
 use super::*;
-use crate::{EditorField, EditorUi};
+use crate::{EditorElement, EditorField, EditorUi, IconName, TemplateView, TemplatesUi};
 use gdv_core::media::MediaAsset;
 use slint::{Color, Weak};
 use std::cell::{Cell, RefCell};
@@ -12,12 +12,16 @@ struct Panel {
     locale: Arc<Locale>,
     profile: PathBuf,
     request: Cell<u64>,
+    /// The next sample of the Test message round.
+    test: Cell<usize>,
     bounds: Cell<Option<(f32, f32, f32, f32)>>,
     url: RefCell<Option<Url>>,
     #[cfg(windows)]
     preview: RefCell<Option<preview::Preview>>,
     adapters: RefCell<Vec<String>>,
     styles: RefCell<Vec<Value>>,
+    /// Built-in templates, then the saved styles.
+    templates: RefCell<Vec<Value>>,
     assets: RefCell<Vec<MediaAsset>>,
     editor: RefCell<Option<Editor>>,
 }
@@ -26,22 +30,115 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
-fn fields(section: &str) -> (&'static str, &'static str) {
-    match section {
-        "text" => ("style","font size foreground accentColor authorColor"),
-        "panel" => ("style","background panelColor panelAlpha borderWidth borderColor shape radius padding spacing shadow showPlatform showBadges showAuthor"),
-        "typography" => ("typography","fontWeight nameWeight nameColorMode customNameColor strokeWidth strokeColor textShadow"),
-        "chat" => ("chat","limit showtime animation"),
-        "filters" => ("filters","source content hideBots hideCommands muted words minLength"),
-        "log" => ("log","lineSpacing lineHeight nameFormat nameColon"),
-        "layout" => ("chat","alignment scale"),
-        "dimensions" => ("dimensions","width height"),
-        "canvas" => ("canvas","sidePadding padding canvasColor bgOpacity opacity bgImage bgFit bgPosition bgImageOpacity bgSlice borderWidth borderColor radius shadow frameImage frameSlice frameRepeat"),
-        "boxes" => ("images","layout boxRule boxes boxFit boxSlice boxScale"),
-        "frames" => ("images","frameRule frames frameSlice frameEdge frameRepeat frameCenter"),
-        "portraits" => ("images","portraitRule portraits portraitSize portraitShape portraitPlace"),
-        "customCss" => ("root","customCss"),
-        _ => ("","")
+/// The Test message round: sample viewer names (the same in every language) and string keys.
+const TEST_MESSAGES: [(&str, &str); 7] = [
+    ("GD View Live", "testWorking"),
+    ("Mika", "testGg"),
+    ("Nik · GD View", "testSupport"),
+    ("NewGuest", "testFirst"),
+    ("Dev Patel", "testQuestion"),
+    ("Nik · GD View", "testTelegram"),
+    ("QuietFox", "testGiveaway"),
+];
+
+/// The settings of one box: the message and every part box share them (gdv-render.js `box`).
+const BOX: &str = "#shape {g}.shape {g}.radius {g}.cut {g}.tail #fill {g}.background {g}.panelColor {g}.panelColor2 {g}.panelAlpha {g}.borderWidth {g}.borderColor {g}.shadow #space {g}.paddingSides {g}.padding {g}.paddingY {g}.paddingTop {g}.paddingRight {g}.paddingBottom {g}.paddingLeft";
+
+/// The settings of one element of the widget (the inspector's element list), as
+/// `group.key` tokens; `#name` starts a heading.
+fn fields(element: &str, log: bool) -> String {
+    let boxed = |group: &str| BOX.replace("{g}", group);
+    match element {
+        "overlay" => "#size dimensions.width dimensions.height chat.scale chat.alignment #space canvas.padding typography.sidePadding #messages chat.view chat.limit chat.showtime chat.animation style.accentColor #background canvas.canvasColor canvas.bgOpacity canvas.opacity canvas.bgImage canvas.bgFit canvas.bgPosition canvas.bgImageOpacity canvas.bgSlice #border canvas.borderWidth canvas.borderColor canvas.radius canvas.shadow canvas.frameImage canvas.frameSlice canvas.frameRepeat #advanced root.customCss".into(),
+        "message" if log => "#layout log.lineSpacing".into(),
+        "message" => format!("#layout images.layout parts.width style.spacing parts.innerGap {} #images images.boxRule images.boxes images.boxFit images.boxSlice images.boxScale images.frameRule images.frames images.frameSlice images.frameEdge images.frameRepeat images.frameCenter", boxed("style")),
+        "portrait" => "images.portraitRule images.portraits images.portraitSize images.portraitShape images.portraitPlace".into(),
+        "header" | "body" => boxed(element),
+        "icon" => format!("parts.iconSize #placement parts.iconLine parts.iconAlign #badge parts.iconStyle {}", boxed("iconBadge").replacen("#shape ", "", 1)),
+        "badges" => "#placement parts.badgesLine parts.badgesAlign".into(),
+        "name" => format!("#text name.nameColor nameText.font nameText.size typography.nameWeight nameText.textCase nameText.italic log.nameFormat log.nameColon #placement parts.nameAlign #plate {}", boxed("namePlate").replacen("#shape ", "", 1)),
+        "time" => format!("#text timeText.font timeText.size timeText.fontWeight timeText.color timeText.textCase timeText.italic #placement parts.timeLine parts.timeAlign #plate {}", boxed("timePlate").replacen("#shape ", "", 1)),
+        "text" => "#text style.font root.size style.foreground typography.fontWeight style.textCase style.italic log.lineHeight #readability typography.strokeWidth typography.strokeColor typography.textShadow #platforms".into(),
+        _ => String::new(),
+    }
+}
+
+/// The setting the eye of an element toggles in the element list.
+fn visibility(element: &str) -> Option<(&'static str, &'static str)> {
+    match element {
+        "portrait" => Some(("images", "portraitRule")),
+        "icon" => Some(("chat", "showPlatform")),
+        "badges" => Some(("chat", "showBadges")),
+        "name" => Some(("chat", "showAuthor")),
+        "time" => Some(("parts", "showTime")),
+        _ => None,
+    }
+}
+
+fn shown(editor: &Editor, group: &str, key: &str) -> bool {
+    match editor.value(group, key) {
+        Value::Bool(on) => *on,
+        value => value != "Off",
+    }
+}
+
+/// Whether a setting applies with the current values: a setting that changes
+/// nothing on screen is left out, so the panel shows only what works.
+fn applies(editor: &Editor, group: &str, key: &str) -> bool {
+    let is = |k: &str, v: &str| editor.value(group, k) == v;
+    let number = |g: &str, k: &str| editor.value(g, k).as_f64().unwrap_or_default();
+    let stacked =
+        editor.value("chat", "view") != "Log" && editor.value("images", "layout") != "Line";
+    match key {
+        "radius" if group != "canvas" => is("shape", "Rounded") || is("shape", "Speech bubble"),
+        "cut" => is("shape", "Slanted") || is("shape", "Notched"),
+        "tail" => is("shape", "Speech bubble"),
+        "panelColor" | "panelAlpha" => !is("background", "transparent"),
+        "panelColor2" => is("background", "gradient"),
+        "borderColor" => number(group, "borderWidth") > 0.0,
+        "padding" | "paddingY" if group != "canvas" => editor.value(group, "paddingSides") != true,
+        "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft" => {
+            editor.value(group, "paddingSides") == true
+        }
+        "innerGap" => stacked,
+        "iconLine" | "badgesLine" | "timeLine" => stacked,
+        "nameColon" => editor.value("log", "nameFormat") != "Plain",
+        _ if group == "iconBadge" => editor.value("parts", "iconStyle") == "Badge",
+        "boxes" | "boxFit" | "boxScale" => editor.value("images", "boxRule") != "Off",
+        "boxSlice" => {
+            editor.value("images", "boxRule") != "Off"
+                && editor.value("images", "boxFit") == "Slice"
+        }
+        "frames" | "frameSlice" | "frameEdge" | "frameCenter" | "frameRepeat"
+            if group == "images" =>
+        {
+            editor.value("images", "frameRule") != "Off"
+        }
+        "portraits" => !matches!(
+            editor.value("images", "portraitRule").as_str(),
+            Some("Off" | "Avatar")
+        ),
+        "portraitSize" | "portraitShape" | "portraitPlace" => {
+            editor.value("images", "portraitRule") != "Off"
+        }
+        "bgFit" | "bgPosition" | "bgImageOpacity" => !editor.value("canvas", "bgImage").is_null(),
+        "bgSlice" => {
+            !editor.value("canvas", "bgImage").is_null()
+                && editor.value("canvas", "bgFit") == "Slice"
+        }
+        "frameSlice" | "frameRepeat" => !editor.value("canvas", "frameImage").is_null(),
+        "strokeColor" => number("typography", "strokeWidth") > 0.0,
+        _ => true,
+    }
+}
+
+/// The label of a setting where one key name means different things by group.
+fn label<'a>(group: &str, key: &'a str) -> &'a str {
+    match (group, key) {
+        // The overlay keeps its vertical space as `padding` (gdv-render.js `.gdv-viewport`).
+        ("canvas", "padding") => "verticalPadding",
+        ("timeText" | "nameText", "size") => "partSize",
+        _ => key,
     }
 }
 
@@ -54,21 +151,25 @@ fn image_rule(key: &str) -> Option<&'static str> {
     }
 }
 
-fn options(key: &str, field: &Value) -> Vec<String> {
+fn options(group: &str, key: &str, field: &Value) -> Vec<String> {
     let choices = match key {
+        // A part font may stay empty: the part uses the message text font.
+        "font" if group != "style" => {
+            "|Inter / system|Serif|Monospace|Georgia|Trebuchet MS|Roboto|Courier Prime|Merriweather"
+        }
         "font" => {
             "Inter / system|Serif|Monospace|Georgia|Trebuchet MS|Roboto|Courier Prime|Merriweather"
         }
         "authorColor" => "Platform|Accent|Text",
-        "background" => "bubble|transparent",
-        "shape" => "Rounded|Rectangle|Pill|Speech bubble",
+        "background" => "bubble|gradient|transparent",
+        "shape" => "Rounded|Rectangle|Pill|Speech bubble|Slanted|Notched",
         "shadow" | "textShadow" => "None|Soft|Glow",
         "nameColorMode" => "Theme|Custom",
         "alignment" => "Bottom|Top",
         "animation" => "None|Fade",
         "content" => "All|Chat only|Alerts only",
         "bgPosition" => "Center|Top|Bottom|Left|Right",
-        "layout" => "Line|Dialog",
+        "layout" => "Line|Stacked|Dialog",
         "boxRule" | "frameRule" => "Off|Same for all|By platform|Random per message",
         "portraitRule" => "Off|Avatar|Same for all|By platform|Random per message",
         "boxFit" => "Stretch|Cover|Tile|Slice",
@@ -109,90 +210,68 @@ impl Panel {
         let (w, h) = editor.dimensions();
         ui.set_dimensions(format!("{w} × {h} px").into());
         ui.set_view(i32::from(editor.value("chat", "view") == "Log"));
-        let section = ui.get_section();
-        let (group, keys) = fields(&section);
-        let mut rows = Vec::new();
-        if section == "platforms" {
-            // The same fallback order as `lookOf` in gdv-render.js: own color, then `*`, then
-            // the built-in name color or the style text color.
-            let colors = editor.value("root", "platforms");
-            let color = |id: &str, key: &str| colors[id][key].as_str().unwrap_or_default();
-            let foreground = editor
-                .value("style", "foreground")
-                .as_str()
-                .unwrap_or_default();
-            let adapters = self.adapters.borrow();
-            for id in std::iter::once("*").chain(adapters.iter().map(String::as_str)) {
-                let (name, mark) = if id == "*" {
-                    (self.t("allPlatforms"), Default::default())
-                } else {
-                    crate::sources::platform(id)
-                };
-                let built_in = if mark.path.is_empty() {
-                    self.t("option.platform").to_string()
-                } else {
-                    let c = mark.dark;
-                    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
-                };
-                let inherited = |key: &str, last: &str| match color("*", key) {
-                    any if id != "*" && !any.is_empty() => any.to_owned(),
-                    _ => last.to_owned(),
-                };
-                let set = ["nameColor", "textColor"]
-                    .iter()
-                    .any(|k| !color(id, k).is_empty());
+        let log = editor.value("chat", "view") == "Log";
+        // Header and body are boxes of the Stacked and Dialog cards only.
+        let stacked = !log && editor.value("images", "layout") != "Line";
+        let elements: Vec<_> = [
+            ("overlay", 0, IconName::Monitor),
+            ("message", 1, IconName::MessageSquare),
+            ("portrait", 2, IconName::ImageUp),
+            ("header", 2, IconName::AlignLeft),
+            ("icon", 3, IconName::Radio),
+            ("badges", 3, IconName::Star),
+            ("name", 3, IconName::Tags),
+            ("time", 3, IconName::Clock),
+            ("body", 2, IconName::Square),
+            ("text", 3, IconName::Type),
+        ]
+        .into_iter()
+        .filter(|(id, _, _)| stacked || !matches!(*id, "header" | "body"))
+        .map(|(id, depth, icon)| EditorElement {
+            id: id.into(),
+            title: self.t(&format!("el.{id}")),
+            depth: if stacked || depth < 3 { depth } else { 2 },
+            icon,
+            can_hide: visibility(id).is_some(),
+            hidden: visibility(id).is_some_and(|(group, key)| !shown(editor, group, key)),
+        })
+        .collect();
+        if !elements.iter().any(|e| e.id == ui.get_section()) {
+            ui.set_section("message".into());
+        }
+        let element = ui.get_section();
+        ui.set_elements(model(elements));
+        let mut rows: Vec<EditorField> = Vec::new();
+        for token in fields(&element, log).split_whitespace() {
+            if let Some(heading) = token.strip_prefix('#') {
                 rows.push(EditorField {
-                    group: "platforms".into(),
-                    key: id.into(),
-                    title: name.clone(),
-                    kind: "platform".into(),
-                    value: if set { "set" } else { "" }.into(),
-                    mark,
+                    group: "heading".into(),
+                    key: heading.into(),
+                    title: self.t(&format!("h.{heading}")),
+                    kind: "heading".into(),
                     ..Default::default()
                 });
-                for (key, label, placeholder) in [
-                    (
-                        "nameColor",
-                        "authorColor",
-                        inherited("nameColor", &built_in),
-                    ),
-                    (
-                        "textColor",
-                        "foreground",
-                        inherited("textColor", foreground),
-                    ),
-                ] {
-                    let value = color(id, key);
-                    rows.push(EditorField {
-                        group: "platforms".into(),
-                        key: format!("{id}.{key}").into(),
-                        title: format!("{name} · {}", self.t(label)).into(),
-                        kind: "color".into(),
-                        value: value.into(),
-                        swatch: swatch(if value.is_empty() {
-                            &placeholder
-                        } else {
-                            value
-                        }),
-                        placeholder: placeholder.into(),
-                        ..Default::default()
-                    });
+                if heading == "platforms" {
+                    self.platform_rows(editor, &mut rows);
                 }
+                continue;
             }
-        }
-        for key in keys.split_whitespace() {
-            let group = match key {
-                "size" => "root",
-                "sidePadding" => "typography",
-                "source" | "content" | "showAuthor" | "showPlatform" | "showBadges" => "chat",
-                _ => group,
+            let Some((group, key)) = token.split_once('.') else {
+                continue;
             };
+            if !applies(editor, group, key) {
+                continue;
+            }
+            if group == "name" {
+                rows.push(self.name_color(editor));
+                continue;
+            }
             let per_platform = group == "images"
                 && image_rule(key).is_some_and(|rule| editor.value(group, rule) == "By platform");
             let field = &FIELDS[group][key];
             let mut kind = field[0].as_str().unwrap_or("number");
             let value = editor.value(group, key);
-            let mut choices = options(key, field);
+            let mut choices = options(group, key, field);
             let mut current = choices
                 .iter()
                 .position(|v| value == v.as_str())
@@ -200,6 +279,9 @@ impl Panel {
             let mut labels: Vec<SharedString> = choices
                 .drain(..)
                 .map(|name| {
+                    if name.is_empty() {
+                        return self.t("sameAsText");
+                    }
                     self.locale
                         .lookup(&format!("editor.option.{}", option_key(&name)))
                         .unwrap_or(&name)
@@ -208,32 +290,28 @@ impl Panel {
                 .collect();
             let text = match kind {
                 "media" | "mediaSet" => {
-                    labels.push(self.t("none"));
-                    for (i, asset) in self.assets.borrow().iter().enumerate() {
-                        if value["id"] == asset.id {
-                            current = i + 1;
-                        }
-                        labels.push(asset.file_name.as_str().into());
-                    }
-                    if per_platform {
-                        String::new()
+                    // The picked files, one row each; a set lists its images in order.
+                    let assets = self.assets.borrow();
+                    let name = |id: &Value| {
+                        assets.iter().find(|a| *id == a.id).map_or_else(
+                            || id.as_str().unwrap_or_default().to_owned(),
+                            |a| a.file_name.clone(),
+                        )
+                    };
+                    labels = if kind == "media" {
+                        value.get("id").map(name).into_iter().collect::<Vec<_>>()
                     } else {
                         value
                             .as_array()
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|v| {
-                                        self.assets
-                                            .borrow()
-                                            .iter()
-                                            .find(|a| v["media"]["id"] == a.id)
-                                            .map(|a| a.file_name.clone())
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            })
-                            .unwrap_or_default()
+                            .into_iter()
+                            .flatten()
+                            .map(|item| name(&item["media"]["id"]))
+                            .collect()
                     }
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+                    String::new()
                 }
                 "platformId" => {
                     labels.push(self.t("any"));
@@ -269,11 +347,7 @@ impl Panel {
             rows.push(EditorField {
                 group: group.into(),
                 key: key.into(),
-                title: self.t(if group == "canvas" && key == "padding" {
-                    "verticalPadding"
-                } else {
-                    key
-                }),
+                title: self.t(label(group, key)),
                 kind: kind.into(),
                 value: text.as_str().into(),
                 choices: model(labels),
@@ -321,7 +395,134 @@ impl Panel {
                 }
             }
         }
-        ui.set_fields(model(rows));
+        // A heading with no setting under it is left out.
+        let mut shown: Vec<EditorField> = Vec::new();
+        for row in rows.into_iter().rev() {
+            if row.kind == "heading" && shown.last().is_none_or(|next| next.kind == "heading") {
+                continue;
+            }
+            shown.push(row);
+        }
+        shown.reverse();
+        ui.set_fields(model(shown));
+        #[cfg(windows)]
+        if let Some(view) = self.preview.borrow().as_ref() {
+            let _ = view.select(&element);
+        }
+    }
+
+    /// The platform colors table: one row per platform, then its name and text colors.
+    fn platform_rows(&self, editor: &Editor, rows: &mut Vec<EditorField>) {
+        // The same fallback order as `lookOf` in gdv-render.js: own color, then `*`, then
+        // the built-in name color or the style text color.
+        let colors = editor.value("root", "platforms");
+        let color = |id: &str, key: &str| colors[id][key].as_str().unwrap_or_default();
+        let foreground = editor
+            .value("style", "foreground")
+            .as_str()
+            .unwrap_or_default();
+        let adapters = self.adapters.borrow();
+        for id in std::iter::once("*").chain(adapters.iter().map(String::as_str)) {
+            let (name, mark) = if id == "*" {
+                (self.t("allPlatforms"), Default::default())
+            } else {
+                crate::sources::platform(id)
+            };
+            let built_in = if mark.path.is_empty() {
+                self.t("option.platform").to_string()
+            } else {
+                let c = mark.dark;
+                format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+            };
+            let inherited = |key: &str, last: &str| match color("*", key) {
+                any if id != "*" && !any.is_empty() => any.to_owned(),
+                _ => last.to_owned(),
+            };
+            let set = ["nameColor", "textColor"]
+                .iter()
+                .any(|k| !color(id, k).is_empty());
+            rows.push(EditorField {
+                group: "platforms".into(),
+                key: id.into(),
+                title: name.clone(),
+                kind: "platform".into(),
+                value: if set { "set" } else { "" }.into(),
+                mark,
+                ..Default::default()
+            });
+            for (key, label, placeholder) in [
+                (
+                    "nameColor",
+                    "authorColor",
+                    inherited("nameColor", &built_in),
+                ),
+                (
+                    "textColor",
+                    "foreground",
+                    inherited("textColor", foreground),
+                ),
+            ] {
+                let value = color(id, key);
+                rows.push(EditorField {
+                    group: "platforms".into(),
+                    key: format!("{id}.{key}").into(),
+                    title: format!("{name} · {}", self.t(label)).into(),
+                    kind: "color".into(),
+                    value: value.into(),
+                    swatch: swatch(if value.is_empty() {
+                        &placeholder
+                    } else {
+                        value
+                    }),
+                    placeholder: placeholder.into(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    /// The name color row: the custom color when it is set, else the theme rule
+    /// (`nameColor` in gdv-render.js) as its placeholder.
+    fn name_color(&self, editor: &Editor) -> EditorField {
+        let custom = editor.value("typography", "nameColorMode") == "Custom";
+        let value = if custom {
+            editor
+                .value("typography", "customNameColor")
+                .as_str()
+                .unwrap_or_default()
+        } else {
+            ""
+        };
+        let rule = editor
+            .value("style", "authorColor")
+            .as_str()
+            .unwrap_or("Platform");
+        let shown = match rule {
+            "Accent" => editor.value("style", "accentColor").as_str(),
+            "Platform" => None,
+            _ => editor.value("style", "foreground").as_str(),
+        };
+        EditorField {
+            group: "name".into(),
+            key: "nameColor".into(),
+            title: self.t("authorColor"),
+            kind: "color".into(),
+            value: value.into(),
+            swatch: swatch(if custom {
+                value
+            } else {
+                shown.unwrap_or_default()
+            }),
+            placeholder: if custom {
+                Default::default()
+            } else {
+                self.locale
+                    .lookup(&format!("editor.option.{}", option_key(rule)))
+                    .unwrap_or(rule)
+                    .into()
+            },
+            ..Default::default()
+        }
     }
 
     fn change(
@@ -353,6 +554,14 @@ impl Panel {
             }
             return editor.set("root", "platforms", colors);
         }
+        if group == "name" {
+            // A picked name color sets the custom color; an empty one returns to the theme rule.
+            if text.is_empty() {
+                return editor.set("typography", "nameColorMode", json!("Theme"));
+            }
+            editor.set("typography", "customNameColor", json!(text))?;
+            return editor.set("typography", "nameColorMode", json!("Custom"));
+        }
         if group == "imagePlatform" {
             let (key, row) = key.split_once('.').ok_or_else(invalid)?;
             let rule = image_rule(key).ok_or_else(invalid)?;
@@ -375,7 +584,7 @@ impl Panel {
             return editor.set("images", key, items);
         }
         let field = &FIELDS[group][key];
-        let choices = options(key, field);
+        let choices = options(group, key, field);
         let index = || text.parse::<usize>().map_err(|_| invalid());
         let value = match field[0].as_str().ok_or_else(invalid)? {
             "list" => json!(text
@@ -394,6 +603,19 @@ impl Panel {
                         .get(index()? - 1)
                         .ok_or_else(invalid)?)
                 }
+            }
+            "mediaSet" if text.starts_with('-') => {
+                let row = text[1..].parse::<usize>().map_err(|_| invalid())?;
+                let mut items = editor
+                    .value(group, key)
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if row >= items.len() {
+                    return Err(invalid());
+                }
+                items.remove(row);
+                Value::Array(items)
             }
             kind @ ("media" | "mediaSet") => {
                 let i = index()?;
@@ -447,7 +669,26 @@ impl Panel {
                 editor.save_style(&self.core, value).await?;
                 return Ok(None);
             }
+            "template" => {
+                let (index, part) = value.split_once(':').ok_or_else(invalid)?;
+                let part = part.parse::<usize>().ok().and_then(|i| PARTS.get(i));
+                let template = index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| self.templates.borrow().get(i).cloned());
+                editor.apply_template(&template.ok_or_else(invalid)?, part.ok_or_else(invalid)?)?;
+            }
             "reset" => editor.reset(),
+            "toggle" => {
+                // The eye of the element list; a portrait shows the chat avatar when it turns on.
+                let (group, key) = visibility(value).ok_or_else(invalid)?;
+                let on = !shown(&editor, group, key);
+                let next = match key {
+                    "portraitRule" => json!(if on { "Avatar" } else { "Off" }),
+                    _ => json!(on),
+                };
+                editor.set(group, key, next)?;
+            }
             "apply" => editor.apply_style(
                 self.styles
                     .borrow()
@@ -457,6 +698,24 @@ impl Panel {
             "add" => {
                 self.core.media_add(Path::new(value.trim())).await?;
                 return Ok(None);
+            }
+            "pick" => {
+                // A picked file joins the library, then fills the field.
+                let (group, key) = field.ok_or_else(invalid)?;
+                let asset = self.core.media_add(Path::new(value)).await?;
+                let media = json!({ "id": asset.id });
+                let picked = if FIELDS[group.as_str()][key.as_str()][0] == "mediaSet" {
+                    let mut items = editor
+                        .value(&group, &key)
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    items.push(json!({ "media": media, "platform": "*" }));
+                    Value::Array(items)
+                } else {
+                    media
+                };
+                editor.set(&group, &key, picked)?;
             }
             "change" => {
                 let (group, key) = field.ok_or_else(invalid)?;
@@ -497,11 +756,15 @@ impl Panel {
         if action == "test" {
             #[cfg(windows)]
             if let Some(view) = self.preview.borrow().as_ref() {
+                // Each press sends the next sample, on the next platform in turn.
                 let adapters = self.adapters.borrow();
-                if view
-                    .test_message(adapters.first().map_or("", String::as_str), &self.t("test"))
-                    .is_err()
-                {
+                let n = self.test.get();
+                self.test.set(n + 1);
+                let (name, key) = TEST_MESSAGES[n % TEST_MESSAGES.len()];
+                let adapter = adapters
+                    .get(n % adapters.len().max(1))
+                    .map_or("", String::as_str);
+                if view.test_message(adapter, name, &self.t(key)).is_err() {
                     window.global::<EditorUi>().set_failed(true);
                 }
             }
@@ -520,6 +783,9 @@ impl Panel {
         let this = Rc::clone(self);
         let _ = slint::spawn_local(async move {
             let result = this.apply(&id, &action, &value, field).await;
+            if action == "save" && result.is_ok() {
+                this.load_templates();
+            }
             if matches!(result, Ok(Some(_))) {
                 refresh(&this.window, &this.core, &this.locale).await;
             }
@@ -561,7 +827,6 @@ impl Panel {
             self.dismiss();
             return;
         }
-        let live = view.get_live();
         let fit = view.get_fit();
         let this = Rc::clone(self);
         let _ = slint::spawn_local(async move {
@@ -590,7 +855,6 @@ impl Panel {
                     &this.core,
                     &id,
                     editor.dimensions(),
-                    live,
                     fit,
                     &samples,
                     &adapters,
@@ -693,7 +957,34 @@ impl Panel {
         }
         let child = window
             .window()
-            .with_winit_window(|parent| preview::Preview::open(parent, &self.profile, bounds, &url))
+            .with_winit_window(|parent| {
+                // A click on a part of the preview selects its element; a loaded page asks for
+                // the current selection again.
+                let weak = self.window.clone();
+                preview::Preview::open(parent, &self.profile, bounds, &url, move |body| {
+                    let (Some(window), Ok(message)) =
+                        (weak.upgrade(), serde_json::from_str::<Value>(body))
+                    else {
+                        return;
+                    };
+                    let ui = window.global::<EditorUi>();
+                    match message["select"].as_str() {
+                        Some(id) if ui.get_elements().iter().any(|e| e.id == id) => {
+                            ui.set_section(id.into())
+                        }
+                        Some(_) => {}
+                        None => {
+                            ui.invoke_controls();
+                            // A new page draws the saved settings: show the tried template again.
+                            let templates = window.global::<TemplatesUi>();
+                            if templates.get_tried() >= 0 {
+                                templates
+                                    .invoke_preview(templates.get_tried(), templates.get_part());
+                            }
+                        }
+                    }
+                })
+            })
             .and_then(Result::ok);
         window.global::<EditorUi>().set_failed(child.is_none());
         if self.bounds.get().is_some() && window.get_place() == Place::Overlays {
@@ -703,6 +994,150 @@ impl Panel {
 
     #[cfg(not(windows))]
     fn draw(&self, _: bool) {}
+}
+
+impl Panel {
+    fn load_templates(self: &Rc<Self>) {
+        let this = Rc::clone(self);
+        let _ = slint::spawn_local(async move {
+            let saved = this.core.settings_get(STYLES).await.unwrap_or_default();
+            let mut list = TEMPLATES.clone();
+            list.extend(saved.as_object().into_iter().flat_map(|m| {
+                m.values().filter(|v| v["name"].is_string()).map(|v| {
+                    let mut v = v.clone();
+                    v["group"] = json!("saved");
+                    v
+                })
+            }));
+            this.templates.replace(list);
+            this.publish_templates();
+        });
+    }
+
+    /// Show a template, or one part of it, on the open widget in the preview without saving it;
+    /// a negative index shows the saved settings again.
+    fn try_template(&self, index: i32, part: i32) {
+        #[cfg(windows)]
+        {
+            let settings = usize::try_from(index).ok().and_then(|index| {
+                let template = self.templates.borrow().get(index).cloned()?;
+                let part = PARTS.get(usize::try_from(part).ok()?)?;
+                self.editor
+                    .borrow()
+                    .as_ref()?
+                    .with_template(&template, part)
+                    .ok()
+            });
+            if let Some(view) = self.preview.borrow().as_ref() {
+                let _ = view.try_settings(settings.as_ref());
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (index, part);
+    }
+
+    /// Show the templates that match the search and the All or Saved choice.
+    fn publish_templates(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let ui = window.global::<TemplatesUi>();
+        let query = ui.get_query().to_lowercase();
+        let shown = ["", "chat", "game", "saved"][ui.get_group().clamp(0, 3) as usize];
+        let group = |id: &str| match id {
+            "game" => self.t("groupGame"),
+            "saved" => self.t("groupSaved"),
+            _ => self.t("groupChat"),
+        };
+        let rows = self
+            .templates
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| shown.is_empty() || t["group"] == shown)
+            .filter(|(_, t)| {
+                t["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_lowercase().contains(&query))
+            })
+            .map(|(index, t)| {
+                let kind = t["group"].as_str().unwrap_or_default();
+                TemplateView {
+                    index: index as i32,
+                    name: t["name"].as_str().unwrap_or_default().into(),
+                    group: group(kind),
+                    kind: kind.into(),
+                    about: features(&t["values"])
+                        .iter()
+                        .map(|key| self.t(&format!("feature.{key}")).to_string())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                        .into(),
+                }
+            })
+            .collect();
+        ui.set_items(model(rows));
+        ui.set_parts(model(vec![
+            self.t("partDesign"),
+            self.t("partColors"),
+            self.t("partTypography"),
+            self.t("partPanel"),
+        ]));
+        let widgets = window.global::<SetupUi>().get_widgets();
+        let selected = window.global::<OverlayUi>().get_selected();
+        ui.set_targets(model(widgets.iter().map(|w| w.title).collect()));
+        ui.set_target(widgets.iter().position(|w| w.id == selected).unwrap_or(0) as i32);
+    }
+}
+
+/// The view of a template and the functions its values show, as `feature.*` string keys.
+fn features(values: &Value) -> Vec<&'static str> {
+    let text = |g: &str, k: &str| values[g][k].as_str().unwrap_or_default().to_owned();
+    let boxes = [
+        "style",
+        "header",
+        "body",
+        "namePlate",
+        "timePlate",
+        "iconBadge",
+    ];
+    let any =
+        |k: &str, wanted: &[&str]| boxes.iter().any(|g| wanted.contains(&text(g, k).as_str()));
+    let mut list = vec![if text("chat", "view") == "Log" {
+        "log"
+    } else {
+        "cards"
+    }];
+    match text("images", "layout").as_str() {
+        "Stacked" => list.push("stacked"),
+        "Dialog" => list.push("dialog"),
+        _ => {}
+    }
+    if !matches!(text("images", "portraitRule").as_str(), "" | "Off") {
+        list.push("portraits");
+    }
+    if values["parts"]["showTime"] == true {
+        list.push("time");
+    }
+    if ["namePlate", "timePlate", "iconBadge"]
+        .iter()
+        .any(|g| values[g]["background"].is_string())
+    {
+        list.push("plates");
+    }
+    if any("shape", &["Speech bubble"]) {
+        list.push("bubble");
+    }
+    if any("shape", &["Slanted", "Notched"]) {
+        list.push("cuts");
+    }
+    if any("background", &["gradient"]) {
+        list.push("gradient");
+    }
+    if text("style", "shadow") == "Glow" {
+        list.push("glow");
+    }
+    list
 }
 
 fn swatch(value: &str) -> Color {
@@ -728,10 +1163,12 @@ pub(super) fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, pr
         locale,
         profile,
         request: Cell::default(),
+        test: Cell::default(),
         bounds: Cell::default(),
         url: RefCell::default(),
         adapters: RefCell::default(),
         styles: RefCell::default(),
+        templates: RefCell::default(),
         assets: RefCell::default(),
         editor: RefCell::default(),
         #[cfg(windows)]
@@ -740,6 +1177,7 @@ pub(super) fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, pr
     let ui = window.global::<EditorUi>();
     let p = Rc::clone(&panel);
     ui.on_t(move |key| p.t(&key));
+    ui.on_hex(|c| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue()).into());
     let p = Rc::clone(&panel);
     ui.on_controls(move || p.controls());
     let p = Rc::clone(&panel);
@@ -748,6 +1186,24 @@ pub(super) fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, pr
     ui.on_action(move |action, value| p.dispatch(action, value, None));
     let p = Rc::clone(&panel);
     ui.on_change(move |group, key, value| p.dispatch("change".into(), value, Some((group, key))));
+    let p = Rc::clone(&panel);
+    ui.on_pick(move |group, key| {
+        let Some(window) = p.window.upgrade() else {
+            return;
+        };
+        let Some(path) = crate::file_pick::image(
+            crate::file_pick::owner(&window),
+            &p.locale.t("stream.images"),
+            crate::file_pick::MEDIA_IMAGE,
+        ) else {
+            return;
+        };
+        p.dispatch(
+            "pick".into(),
+            path.to_string_lossy().as_ref().into(),
+            Some((group, key)),
+        );
+    });
     let p = Rc::clone(&panel);
     ui.on_viewport(move |x, y, w, h| {
         let bounds = (x, y, w, h);
@@ -761,6 +1217,16 @@ pub(super) fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, pr
             }
         });
     });
+    let templates = window.global::<TemplatesUi>();
+    let p_try = Rc::clone(&panel);
+    let p = Rc::clone(&panel);
+    templates.on_filter(move || p.publish_templates());
+    let p = Rc::clone(&panel);
+    templates.on_preview(move |index, part| p_try.try_template(index, part));
+    templates.on_apply(move |index, part| {
+        p.dispatch("template".into(), format!("{index}:{part}").into(), None)
+    });
+    panel.load_templates();
     ui.on_dismiss(move || panel.dismiss());
 }
 
@@ -797,12 +1263,14 @@ mod tests {
             locale: Arc::new(Locale::new("en")),
             profile: profile.clone(),
             request: Cell::default(),
+            test: Cell::default(),
             bounds: Cell::default(),
             url: RefCell::default(),
             #[cfg(windows)]
             preview: RefCell::default(),
             adapters: RefCell::new(vec!["twitch".into(), "youtube".into()]),
             styles: RefCell::default(),
+            templates: RefCell::default(),
             assets: RefCell::default(),
             editor: RefCell::default(),
         };
@@ -874,12 +1342,14 @@ mod tests {
             locale: Arc::new(Locale::new("en")),
             profile: profile.clone(),
             request: Cell::default(),
+            test: Cell::default(),
             bounds: Cell::default(),
             url: RefCell::default(),
             #[cfg(windows)]
             preview: RefCell::default(),
             adapters: RefCell::new(vec!["twitch".into(), "youtube".into()]),
             styles: RefCell::default(),
+            templates: RefCell::default(),
             assets: RefCell::default(),
             editor: RefCell::default(),
         };

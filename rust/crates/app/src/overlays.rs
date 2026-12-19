@@ -1,7 +1,9 @@
 //! Saved chat overlays and live receiver status.
 
 use crate::locale::Locale;
-use crate::{AppWindow, OverlayStrings, OverlayUi, Place, SetupUi, SetupWidgetView};
+use crate::{
+    AppWindow, CatalogItem, IconName, OverlayStrings, OverlayUi, Place, SetupUi, SetupWidgetView,
+};
 use gdv_core::overlay::is_widget_id;
 use gdv_core::{CoreError, CoreErrorCode, CoreEvent, CoreHandle, RelayStatus};
 use serde_json::{json, Value};
@@ -12,6 +14,238 @@ use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 
 const WIDGETS: &str = "overlay_widgets";
+
+/// The Add widget catalog of the mockup: name and description keys, category
+/// (an index into `CATEGORIES`) and icon.
+const CATALOG: [(&str, &str, usize, IconName); 36] = [
+    (
+        "id.widget.chat_overlay",
+        "id.desc.live_messages_from_connected_channels",
+        1,
+        IconName::MessageSquare,
+    ),
+    (
+        "id.widget.featured_message",
+        "id.desc.show_a_selected_viewer_message",
+        1,
+        IconName::Star,
+    ),
+    (
+        "id.widget.event_alerts",
+        "id.desc.animated_alerts_for_incoming_events",
+        2,
+        IconName::Radio,
+    ),
+    (
+        "id.widget.activity_feed",
+        "id.desc.recent_events_in_a_persistent_list",
+        2,
+        IconName::List,
+    ),
+    (
+        "id.widget.tip_jar",
+        "id.desc.donation_goal_and_progress",
+        2,
+        IconName::Star,
+    ),
+    (
+        "id.widget.viewer_queue",
+        "id.desc.viewer_queue_display",
+        3,
+        IconName::ListChecks,
+    ),
+    (
+        "id.widget.poll",
+        "id.desc.live_vote_results",
+        3,
+        IconName::Table2,
+    ),
+    (
+        "id.widget.emote_wall",
+        "id.desc.emotes_from_chat",
+        3,
+        IconName::Sparkles,
+    ),
+    (
+        "id.widget.hype_meter",
+        "id.desc.audience_activity",
+        3,
+        IconName::CircleGauge,
+    ),
+    (
+        "id.widget.word_cloud",
+        "id.desc.frequent_words_from_chat",
+        3,
+        IconName::MessageSquare,
+    ),
+    (
+        "id.widget.battle_royale",
+        "id.desc.chat_driven_game",
+        3,
+        IconName::Gamepad2,
+    ),
+    (
+        "id.widget.gif_sticker_rewards",
+        "id.desc.visual_rewards",
+        4,
+        IconName::Film,
+    ),
+    (
+        "id.widget.media_actions",
+        "id.desc.event_flow_audio_and_visual_actions",
+        4,
+        IconName::Play,
+    ),
+    (
+        "id.widget.ticker_credits",
+        "id.desc.scrolling_names_and_credits",
+        5,
+        IconName::List,
+    ),
+    (
+        "id.widget.banner",
+        "id.desc.stream_information_or_socials",
+        5,
+        IconName::Monitor,
+    ),
+    (
+        "id.widget.timer",
+        "id.desc.countdown_or_elapsed_time",
+        5,
+        IconName::History,
+    ),
+    (
+        "id.widget.starting_soon",
+        "id.desc.stream_intermission_screen",
+        5,
+        IconName::Monitor,
+    ),
+    (
+        "id.widget.custom_overlay",
+        "id.desc.use_a_custom_html_widget",
+        6,
+        IconName::FileText,
+    ),
+    (
+        "id.widget.streamelements_import",
+        "id.desc.import_compatible_widget_files",
+        6,
+        IconName::FileArchive,
+    ),
+    (
+        "id.activity.giveaway",
+        "id.desc.display_giveaway_entries_and_winner",
+        3,
+        IconName::Star,
+    ),
+    (
+        "id.activity.trivia",
+        "id.desc.show_a_trivia_question_and_winner",
+        3,
+        IconName::ListChecks,
+    ),
+    (
+        "id.widget.captions",
+        "id.desc.live_speech_captions",
+        5,
+        IconName::MessageSquare,
+    ),
+    (
+        "id.widget.reactions_overlay",
+        "id.desc.display_audience_reactions",
+        3,
+        IconName::Sparkles,
+    ),
+    (
+        "id.widget.viewer_map",
+        "id.desc.locations_shared_by_viewers",
+        3,
+        IconName::Globe,
+    ),
+    (
+        "id.widget.leaderboard",
+        "id.desc.rank_viewers_by_points_or_activity",
+        3,
+        IconName::Table2,
+    ),
+    (
+        "id.widget.scoreboard",
+        "id.desc.display_scores_for_teams_or_players",
+        5,
+        IconName::Table2,
+    ),
+    (
+        "id.widget.spotify_now_playing",
+        "id.desc.current_track_metadata",
+        4,
+        IconName::Play,
+    ),
+    (
+        "id.widget.ai_event_overlay",
+        "id.desc.display_ai_generated_event_responses",
+        2,
+        IconName::Bot,
+    ),
+    (
+        "id.widget.ai_cohost_overlay",
+        "id.desc.display_cohost_responses",
+        5,
+        IconName::Bot,
+    ),
+    (
+        "id.widget.points_scoreboard",
+        "id.desc.rank_viewers_by_loyalty_balance",
+        3,
+        IconName::Table2,
+    ),
+    (
+        "id.widget.viewer_counts",
+        "id.desc.viewer_and_chatter_counts_per_platform",
+        3,
+        IconName::Eye,
+    ),
+    (
+        "id.widget.supporter_showcase",
+        "id.desc.recent_and_top_supporter_events",
+        2,
+        IconName::Star,
+    ),
+    (
+        "id.widget.stream_stats_strip",
+        "id.desc.stream_activity_in_a_horizontal_strip",
+        5,
+        IconName::CircleGauge,
+    ),
+    (
+        "id.widget.stacked_goals",
+        "id.desc.several_event_goals_in_one_source",
+        2,
+        IconName::Table2,
+    ),
+    (
+        "id.widget.subathon_timer",
+        "id.desc.event_extended_countdown",
+        5,
+        IconName::History,
+    ),
+    (
+        "id.widget.counter_display",
+        "id.desc.a_named_counter_from_automation",
+        5,
+        IconName::Table2,
+    ),
+];
+const CATEGORIES: [&str; 7] = [
+    "id.option.all",
+    "id.group.chat",
+    "id.category.events",
+    "id.category.audience",
+    "id.group.media",
+    "id.category.stream",
+    "id.category.custom",
+];
+/// The catalog type the overlay server renders now: a widget with `layout: chat`.
+const CREATABLE: &str = "id.widget.chat_overlay";
 
 mod bindings;
 pub mod editor;
@@ -37,10 +271,39 @@ pub fn bind(
     strings.set_server_error(t("overlays.server_unavailable"));
     strings.set_retry(t("relay.retry"));
     strings.set_cancel(t("widgets.cancel"));
+    strings.set_add_widget(t("widgets.add_widget"));
+    strings.set_find_widget(t("widgets.find_a_widget"));
+    strings.set_no_matching(t("widgets.no_matching_widgets"));
+    strings.set_later(t("overlays.later"));
+    strings.set_close(t("overlays.close"));
+    strings.set_widget_settings(t("widgets.widget_settings"));
+    strings.set_rename_help(
+        locale
+            .t("widgets.renaming_does_not_change_the_browser")
+            .replace("{type}", &locale.t(CREATABLE))
+            .into(),
+    );
+    strings.set_duplicate(t("widgets.duplicate_widget"));
+    strings.set_delete_widget(t("widgets.delete_widget"));
+    strings.set_delete_title(t("activity.delete_widget"));
+    strings.set_delete_help(t("activity.its_browser_source_url_will_no"));
+    strings.set_resize_list(t("overlays.resize_list"));
+    strings.set_resize_settings(t("overlays.resize_settings"));
 
     let ui = window.global::<OverlayUi>();
     let weak = window.as_weak();
-    let chat = t("id.widget.chat_overlay");
+    let chat = t(CREATABLE);
+    let catalog_locale = Arc::clone(&locale);
+    ui.set_categories(ModelRc::from(Rc::new(VecModel::from(
+        CATEGORIES.iter().map(|key| t(key)).collect::<Vec<_>>(),
+    ))));
+    let filter_window = window.as_weak();
+    let filter_locale = Arc::clone(&locale);
+    ui.on_filter_catalog(move || {
+        if let Some(window) = filter_window.upgrade() {
+            publish_catalog(&window, &filter_locale);
+        }
+    });
     ui.on_open(move |id| {
         let Some(window) = weak.upgrade() else { return };
         let ui = window.global::<OverlayUi>();
@@ -48,10 +311,21 @@ pub fn bind(
             return;
         }
         if id.is_empty() {
+            // The new widget takes the type name, numbered when that name is taken.
+            let widgets = window.global::<SetupUi>().get_widgets();
+            let taken = |name: &str| widgets.iter().any(|w| w.title == name);
+            let name = (2..)
+                .map(|n| format!("{chat} {n}"))
+                .find(|name| !taken(name))
+                .filter(|_| taken(&chat))
+                .unwrap_or_else(|| chat.to_string());
             ui.set_notice(SharedString::default());
-            ui.set_selected(SharedString::default());
+            ui.set_new_name(name.into());
+            ui.set_catalog_query(SharedString::default());
+            ui.set_category(0);
+            publish_catalog(&window, &catalog_locale);
+            ui.set_choice(0);
             ui.set_adding(true);
-            ui.set_draft_name(chat.clone());
         } else {
             select_widget(&window, id);
         }
@@ -94,6 +368,35 @@ pub fn bind(
             }
         }
     });
+}
+
+/// The catalog rows that match the search text and the category.
+fn publish_catalog(window: &AppWindow, locale: &Locale) {
+    let ui = window.global::<OverlayUi>();
+    let query = ui.get_catalog_query().to_lowercase();
+    let category = usize::try_from(ui.get_category()).unwrap_or_default();
+    let rows: Vec<CatalogItem> = CATALOG
+        .iter()
+        .filter(|(_, _, group, _)| category == 0 || *group == category)
+        .map(|&(name, about, group, icon)| {
+            (
+                locale.t(CATEGORIES[group]),
+                CatalogItem {
+                    title: locale.t(name).into(),
+                    about: locale.t(about).into(),
+                    icon,
+                    available: name == CREATABLE,
+                },
+            )
+        })
+        .filter(|(group, item)| {
+            [item.title.as_str(), item.about.as_str(), group.as_str()]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query))
+        })
+        .map(|(_, item)| item)
+        .collect();
+    ui.set_catalog(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
 /// With nothing open, the editor opens the first widget.

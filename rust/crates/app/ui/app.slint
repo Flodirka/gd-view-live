@@ -4,16 +4,16 @@ import { StreamPage, StreamUi, StreamChatView, FilterView, StreamSourceView, Str
 export { StreamUi, StreamChatView, FilterView, StreamSourceView, StreamFieldView, FieldKind, StreamStrings, ChatPart, ChatClock }
 import { Tokens, Theme } from "tokens.slint";
 import { IconName } from "icons.slint";
-import { Button, ButtonKind, Tab, EmptyState, CaptionButton } from "parts.slint";
+import { Button, ButtonGroup, ButtonKind, Tab, EmptyState, CaptionButton, DragArea } from "parts.slint";
 import { SettingsPage, SettingsStrings, PlatformAppView, SetupPage } from "settings.slint";
 import { PortsUi, PortsStrings, PortView } from "ports.slint";
 import { DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
-import { EditorField, EditorUi, OverlayStrings, OverlayUi, OverlaysPage } from "overlays.slint";
+import { CatalogItem, EditorField, EditorUi, OverlayStrings, OverlayUi, OverlaysPage, TemplatesUi, TemplateView } from "overlays.slint";
 import { ObsUi, ObsStrings, SetupUi, SetupStrings, SetupWidgetView, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView, PlatformMark } from "sources.slint";
 
 export { Theme, IconName, SettingsStrings, PlatformAppView, SourceUi, SourceStrings,
     SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView, PlatformMark, ObsUi, ObsStrings,
-    SetupUi, SetupStrings, SetupWidgetView, EditorField, EditorUi, OverlayStrings, OverlayUi, PortsUi, PortsStrings, PortView }
+    SetupUi, SetupStrings, SetupWidgetView, CatalogItem, EditorField, EditorUi, OverlayStrings, OverlayUi, TemplatesUi, TemplateView, PortsUi, PortsStrings, PortView }
 
 export { DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi }
 
@@ -115,13 +115,9 @@ export component AppWindow inherits Window {
             height: Tokens.dock-height;
             background: Tokens.surface-raised;
 
-            TouchArea {
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                        root.drag-window();
-                    }
-                }
-                double-clicked => { root.maximized = !root.maximized; }
+            DragArea {
+                drag => { root.drag-window(); }
+                toggle-maximized => { root.maximized = !root.maximized; }
             }
 
             HorizontalLayout {
@@ -187,8 +183,7 @@ export component AppWindow inherits Window {
                         // One border round both parts of the split button, drawn over
                         // them, so the disabled part's opacity does not fade it
                         // (owner decision 2026-12-07; 0.2.7 framed only the options part).
-                        Rectangle {
-                            HorizontalLayout {
+                        ButtonGroup {
                                 Button {
                                     // As 0.2.7: Stop with a square icon in the normal style while a session runs.
                                     text: root.session-running ? Strings.stop-session : Strings.start-session;
@@ -219,12 +214,6 @@ export component AppWindow inherits Window {
                                         clicked => { root.open-obs(); }
                                     }
                                 }
-                            }
-                            Rectangle {
-                                border-width: Tokens.line-hairline;
-                                border-color: Tokens.line-control;
-                                border-radius: Tokens.radius-md;
-                            }
                         }
                     }
                     VerticalLayout {

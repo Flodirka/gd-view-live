@@ -5,12 +5,113 @@ use std::sync::LazyLock;
 
 pub const STYLES: &str = "overlay_styles";
 pub static FIELDS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(concat!(
+    let mut fields: Value = serde_json::from_str(include_str!(concat!(
         env!("OUT_DIR"),
         "/overlay-fields.json"
     )))
-    .expect("validated at build time")
+    .expect("validated at build time");
+    // A group written as the name of another group has the same fields (gdv-schema.js).
+    let groups = fields.as_object().expect("overlay fields object").clone();
+    for (name, alias) in &groups {
+        if let Some(source) = alias.as_str() {
+            fields[name] = groups[source].clone();
+        }
+    }
+    fields
 });
+
+/// Built-in templates as `{ id, name, group, values }`, read from the table in
+/// `app/overlays/templates.txt`.
+pub static TEMPLATES: LazyLock<Vec<Value>> =
+    LazyLock::new(|| parse_templates(include_str!("../../../../../app/overlays/templates.txt")));
+
+/// Groups searched for a key written without its group, in this order.
+const TEMPLATE_GROUPS: [&str; 6] = ["style", "typography", "chat", "log", "canvas", "root"];
+
+/// One line per template: `id | name | group | key=value; ...`. A value
+/// takes the type of its schema field; a line that does not parse is skipped.
+fn parse_templates(table: &str) -> Vec<Value> {
+    table
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut cells = line.splitn(4, '|').map(str::trim);
+            let (id, name, group) = (cells.next()?, cells.next()?, cells.next()?);
+            let mut values = json!({});
+            for pair in cells.next()?.split(';').filter(|p| !p.trim().is_empty()) {
+                let (key, raw) = pair.split_once('=')?;
+                let (group, key) = match key.trim().split_once('.') {
+                    Some((group, key)) => (group, key),
+                    None => {
+                        let key = key.trim();
+                        (
+                            TEMPLATE_GROUPS
+                                .into_iter()
+                                .find(|g| FIELDS[*g].get(key).is_some())?,
+                            key,
+                        )
+                    }
+                };
+                let field = FIELDS[group].get(key)?;
+                let raw = raw.trim();
+                let value = match field[0].as_str()? {
+                    "number" => raw
+                        .parse::<i64>()
+                        .map(|n| json!(n))
+                        .or_else(|_| raw.parse::<f64>().map(|n| json!(n)))
+                        .ok()?,
+                    "boolean" => json!(raw.parse::<bool>().ok()?),
+                    _ => json!(raw),
+                };
+                if !accepts(field, &value) {
+                    return None;
+                }
+                if group == "root" {
+                    values[key] = value;
+                } else {
+                    values[group][key] = value;
+                }
+            }
+            Some(json!({ "id": id, "name": name, "group": group, "values": values }))
+        })
+        .collect()
+}
+
+/// Parts of a template that can be applied alone; `design` applies all of it.
+pub const PARTS: [&str; 4] = ["design", "colors", "typography", "panel"];
+
+fn in_part(part: &str, group: &str, key: &str) -> bool {
+    match (part, group) {
+        ("colors", "style") => matches!(
+            key,
+            "foreground" | "accentColor" | "panelColor" | "borderColor" | "authorColor"
+        ),
+        ("colors", "typography") => {
+            matches!(key, "nameColorMode" | "customNameColor" | "strokeColor")
+        }
+        ("colors", "canvas") => matches!(key, "canvasColor" | "borderColor"),
+        ("typography", "style") => {
+            matches!(key, "font" | "fontFamily" | "textCase" | "italic")
+        }
+        ("typography", "typography" | "log" | "nameText" | "timeText") => true,
+        ("panel", "parts" | "header" | "body" | "namePlate" | "timePlate" | "iconBadge") => true,
+        ("panel", "style") => matches!(
+            key,
+            "panelColor"
+                | "panelAlpha"
+                | "background"
+                | "borderWidth"
+                | "borderColor"
+                | "shape"
+                | "radius"
+                | "padding"
+                | "paddingY"
+                | "spacing"
+                | "shadow"
+        ),
+        _ => false,
+    }
+}
 
 fn invalid() -> CoreError {
     CoreError::new(CoreErrorCode::InvalidSetting)
@@ -169,6 +270,35 @@ impl Editor {
         Ok(())
     }
 
+    /// Apply a template, or one part of it, over the current values.
+    pub fn apply_template(&mut self, template: &Value, part: &str) -> Result<(), CoreError> {
+        if part == "design" {
+            return self.apply_style(template);
+        }
+        if !PARTS.contains(&part) {
+            return Err(invalid());
+        }
+        let values = template["values"].as_object().ok_or_else(invalid)?;
+        for (group, map) in values {
+            for (key, value) in map.as_object().into_iter().flatten() {
+                if in_part(part, group, key) && FIELDS[group.as_str()].get(key).is_some() {
+                    self.set(group, key, value.clone())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The values with a template, or one part of it, applied; the editor keeps its own.
+    pub fn with_template(&self, template: &Value, part: &str) -> Result<Value, CoreError> {
+        let mut next = Self {
+            id: self.id.clone(),
+            values: self.values.clone(),
+        };
+        next.apply_template(template, part)?;
+        Ok(next.values)
+    }
+
     pub async fn save_style(&self, core: &CoreHandle, name: &str) -> Result<Value, CoreError> {
         let name = name.trim();
         if name.is_empty() {
@@ -191,7 +321,7 @@ impl Editor {
 fn visual_key(key: &str) -> bool {
     key == "messageStyles"
         || FIELDS["root"].get(key).is_some()
-        || (!matches!(key, "root" | "filters") && FIELDS.get(key).is_some())
+        || (key != "root" && FIELDS.get(key).is_some())
 }
 
 pub async fn remove(core: &CoreHandle, id: &str) -> Result<(), CoreError> {
@@ -201,4 +331,79 @@ pub async fn remove(core: &CoreHandle, id: &str) -> Result<(), CoreError> {
     }
     widgets.as_object_mut().unwrap().remove(id);
     core.settings_set(WIDGETS, widgets).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_template_line_parses_into_schema_values() {
+        let table = include_str!("../../../../../app/overlays/templates.txt");
+        let lines = table
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .count();
+        assert_eq!(TEMPLATES.len(), lines);
+        let mut ids: Vec<_> = TEMPLATES
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), lines);
+        assert!(TEMPLATES
+            .iter()
+            .all(|t| matches!(t["group"].as_str(), Some("chat" | "game"))));
+        assert!(TEMPLATES
+            .iter()
+            .any(|t| t["values"]["chat"]["view"] == "Log"));
+    }
+
+    #[test]
+    fn a_template_key_takes_its_group_and_type() {
+        let parsed = parse_templates(
+            "a | A | game | radius=3; canvas.radius=5; view=Log; nameColon=true\nbad | B | game | radius=99",
+        );
+        assert_eq!(parsed.len(), 1);
+        let values = &parsed[0]["values"];
+        assert_eq!(values["style"]["radius"], json!(3));
+        assert_eq!(values["canvas"]["radius"], json!(5));
+        assert_eq!(values["chat"]["view"], json!("Log"));
+        assert_eq!(values["log"]["nameColon"], json!(true));
+    }
+
+    #[test]
+    fn a_part_applies_only_its_keys_and_design_replaces_the_look() {
+        let template = json!({ "values": {
+            "style": { "foreground": "#111111", "font": "Georgia", "radius": 2, "italic": true },
+            "typography": { "fontWeight": 700, "nameColorMode": "Custom", "customNameColor": "#222222" },
+            "chat": { "view": "Log" },
+        }});
+        let mut editor = Editor {
+            id: "w1".into(),
+            values: json!({ "style": { "radius": 9, "font": "Serif" }, "chat": { "limit": 4 } }),
+        };
+        editor.apply_template(&template, "colors").unwrap();
+        assert_eq!(editor.value("style", "foreground"), &json!("#111111"));
+        assert_eq!(editor.value("style", "font"), &json!("Serif"));
+        assert_eq!(editor.value("style", "radius"), &json!(9));
+        assert_eq!(
+            editor.value("typography", "nameColorMode"),
+            &json!("Custom")
+        );
+        assert_eq!(
+            editor.value("typography", "customNameColor"),
+            &json!("#222222")
+        );
+        editor.apply_template(&template, "typography").unwrap();
+        assert_eq!(editor.value("style", "font"), &json!("Georgia"));
+        assert_eq!(editor.value("style", "italic"), &json!(true));
+        assert_eq!(editor.value("typography", "fontWeight"), &json!(700));
+        assert_eq!(editor.value("chat", "view"), &json!("Cards"));
+        editor.apply_template(&template, "design").unwrap();
+        assert_eq!(editor.value("chat", "view"), &json!("Log"));
+        assert_eq!(editor.value("style", "radius"), &json!(2));
+        assert!(editor.apply_template(&template, "other").is_err());
+    }
 }

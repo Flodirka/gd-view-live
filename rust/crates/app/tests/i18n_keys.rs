@@ -263,17 +263,27 @@ fn editor_keys(used: &mut BTreeMap<String, &'static str>) {
         let end = text.find(to).unwrap();
         text[start..end].to_string()
     };
-    let fields = between(&rust, "fn fields(", "fn image_rule(");
-    let keys: Vec<String> = Regex::new(r#"=>\s*\("[^"]*",\s*"([^"]*)"\)"#)
+    // Element field lists: `group.key` settings and `#heading` titles. The name
+    // color row (`name.nameColor`) has its own title.
+    let fields = between(&rust, "const BOX:", "fn applies(");
+    let mut keys: Vec<String> = Vec::new();
+    for m in Regex::new(r#""([^"]*)""#).unwrap().captures_iter(&fields) {
+        for token in m[1].split_whitespace() {
+            match (token.strip_prefix('#'), token.split_once('.')) {
+                (Some(heading), _) => {
+                    used.insert(format!("editor.h.{heading}"), BINDINGS);
+                }
+                (None, Some(("name", _))) | (None, None) => {}
+                (None, Some((_, key))) => keys.push(key.to_string()),
+            }
+        }
+    }
+    for m in Regex::new(r#"\("(\w+)", \d, IconName"#)
         .unwrap()
-        .captures_iter(&fields)
-        .flat_map(|m| {
-            m[1].split(' ')
-                .filter(|key| !key.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .collect();
+        .captures_iter(&rust)
+    {
+        used.insert(format!("editor.el.{}", &m[1]), BINDINGS);
+    }
     let options = between(
         &rust,
         "let choices = match key",
@@ -285,7 +295,7 @@ fn editor_keys(used: &mut BTreeMap<String, &'static str>) {
         .unwrap()
         .captures_iter(&options)
         .flat_map(|m| {
-            if m[1].starts_with("Inter / system|") {
+            if m[1].trim_start_matches('|').starts_with("Inter / system|") {
                 vec!["Serif".to_string(), "Monospace".to_string()]
             } else {
                 m[1].split('|').map(str::to_string).collect()
@@ -321,6 +331,7 @@ fn editor_keys(used: &mut BTreeMap<String, &'static str>) {
     }
     for key in [
         "verticalPadding",
+        "partSize",
         "sample1",
         "sample2",
         "sample3",
@@ -328,6 +339,30 @@ fn editor_keys(used: &mut BTreeMap<String, &'static str>) {
         "sample5",
     ] {
         add(key.to_string(), BINDINGS);
+    }
+    // The Test message round: sample viewer names and their string keys.
+    let round = between(&rust, "const TEST_MESSAGES", "];");
+    for m in Regex::new(r#"\("[^"]*",\s*"(\w+)"\)"#)
+        .unwrap()
+        .captures_iter(&round)
+    {
+        add(m[1].to_string(), BINDINGS);
+    }
+    // The about line of a template lists the functions its values show.
+    for key in [
+        "cards",
+        "log",
+        "stacked",
+        "dialog",
+        "portraits",
+        "time",
+        "plates",
+        "bubble",
+        "cuts",
+        "gradient",
+        "glow",
+    ] {
+        add(format!("feature.{key}"), BINDINGS);
     }
     for m in Regex::new(r#"\bEditorUi\.t\("(\w+)"\)"#)
         .unwrap()

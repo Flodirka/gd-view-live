@@ -1,8 +1,10 @@
 // Window parts with the look of the 0.2.7 classes: `.button`, `.tab`, `.empty`
 // and the caption buttons of the title bar overlay.
 
-import { Tokens, DashedOutline } from "tokens.slint";
+import { Tokens, Theme, DashedOutline } from "tokens.slint";
+import { PlatformMark } from "sources.slint";
 import { Icons, IconName } from "icons.slint";
+import { ListView } from "std-widgets.slint";
 
 // Every icon of the window: a Lucide path from `icons.slint`, stroked with the
 // Lucide stroke scaled to the icon size. Slint fits the viewbox into the size
@@ -29,6 +31,99 @@ export component Icon inherits Path {
 
 export enum ButtonKind { normal, primary, ghost }
 
+// The type scale of the design system: a role sets size and weight together.
+export enum TextRole { display, h1, h2, h3, body-l, body, ui, label-strong, small, caption, eyebrow }
+
+// Text in one role of the type scale (DESIGN.md Typography).
+export component Label inherits Text {
+    in property <TextRole> role: TextRole.body;
+    color: Tokens.text-body;
+    font-size: root.role == TextRole.display ? Tokens.font-size-display
+        : root.role == TextRole.h1 ? Tokens.font-size-h1
+        : root.role == TextRole.h2 ? Tokens.font-size-h2
+        : root.role == TextRole.h3 ? Tokens.font-size-h3
+        : root.role == TextRole.body-l ? Tokens.font-size-body-l
+        : root.role == TextRole.ui ? Tokens.font-size-ui
+        : root.role == TextRole.label-strong ? Tokens.font-size-label-strong
+        : root.role == TextRole.small ? Tokens.font-size-small
+        : root.role == TextRole.caption ? Tokens.font-size-caption
+        : root.role == TextRole.eyebrow ? Tokens.font-size-eyebrow
+        : Tokens.font-size-body;
+    font-weight: root.role == TextRole.display ? Tokens.font-weight-display
+        : root.role == TextRole.h1 ? Tokens.font-weight-h1
+        : root.role == TextRole.h2 ? Tokens.font-weight-h2
+        : root.role == TextRole.h3 ? Tokens.font-weight-h3
+        : root.role == TextRole.body-l ? Tokens.font-weight-body-l
+        : root.role == TextRole.ui ? Tokens.font-weight-ui
+        : root.role == TextRole.label-strong ? Tokens.font-weight-label-strong
+        : root.role == TextRole.small ? Tokens.font-weight-small
+        : root.role == TextRole.caption ? Tokens.font-weight-caption
+        : root.role == TextRole.eyebrow ? Tokens.font-weight-eyebrow
+        : Tokens.font-weight-body;
+}
+
+// A heading of a page or panel: h3 in `text-strong`.
+export component Heading inherits Label {
+    role: TextRole.h3;
+    color: Tokens.text-strong;
+    wrap: word-wrap;
+}
+
+// Help and secondary text: small in `text-muted`.
+export component Note inherits Label {
+    role: TextRole.small;
+    color: Tokens.text-muted;
+    wrap: word-wrap;
+}
+
+// `Badge` (DESIGN.md): a short state word on a pill.
+export enum BadgeTone { neutral, success }
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <BadgeTone> tone;
+    horizontal-stretch: 0;
+    border-radius: Tokens.radius-full;
+    background: root.tone == BadgeTone.success ? Tokens.badge-success-bg : Tokens.badge-neutral-bg;
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        padding-top: Tokens.space-1;
+        padding-bottom: Tokens.space-1;
+        Label {
+            role: TextRole.caption;
+            text: root.text;
+            color: root.tone == BadgeTone.success ? Tokens.badge-success-fg : Tokens.badge-neutral-fg;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// `Card` (DESIGN.md): `panel` groups a summary or a list, `surface` holds one item.
+export enum CardKind { panel, surface }
+export component Card inherits Rectangle {
+    in property <CardKind> kind: CardKind.panel;
+    background: Tokens.surface-raised;
+    border-color: Tokens.line-soft;
+    border-width: Tokens.line-hairline;
+    border-radius: root.kind == CardKind.panel ? Tokens.radius-lg : Tokens.radius-md;
+    @children
+}
+
+// A static sample of one color: style swatches and template chips.
+export component ColorChip inherits Rectangle {
+    in property <color> fill;
+    background: root.fill;
+    border-radius: Tokens.radius-sm;
+    border-width: Tokens.line-hairline;
+    border-color: Tokens.line-soft;
+}
+
+// `Divider` (DESIGN.md), `soft`.
+export component Divider inherits Rectangle {
+    height: Tokens.line-hairline;
+    background: Tokens.line-soft;
+}
+
 // `.button`, `.button.primary`, `.button.ghost`, `.button.icon-only` and `[aria-pressed=true]`.
 export component Button {
     in property <string> text;
@@ -42,15 +137,23 @@ export component Button {
     forward-focus: control-focus;
     in property <length> radius-left: Tokens.radius-md;
     in property <length> radius-right: Tokens.radius-md;
+    in property <length> control-height: Tokens.control-height;
+    in property <length> padding-x: Tokens.space-3;
+    in property <length> label-size: Tokens.font-size-ui;
+    in property <int> label-weight: Tokens.font-weight-ui;
     // False when the button stands in a group that draws the border for it.
     in property <bool> outlined: true;
     // As the 0.2.7 `title`: shown under the button while the pointer rests on
     // it, also on a disabled button. Empty shows none.
     in property <string> tooltip;
     in property <bool> tooltip-above;
+    // A chevron after the label: the button opens a list.
+    in property <bool> menu;
     callback clicked;
 
     property <bool> hover: touch.has-hover && root.enabled;
+    // As CSS :focus-visible: the ring shows for keyboard focus, not after a pointer click.
+    property <bool> ring: false;
     out property <bool> engaged: root.hover || control-focus.has-focus;
     property <color> clear: Tokens.surface-base.transparentize(100%);
     // The software renderer applies `opacity` to each item, not to a layer, so the
@@ -64,8 +167,12 @@ export component Button {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    height: Tokens.control-height;
-    min-width: root.icon-only ? Tokens.control-height : 0;
+    height: root.control-height;
+    // Never narrower than its label: a squeezed button would draw its text and
+    // focus ring over its neighbours.
+    min-width: root.icon-only ? root.control-height : label-row.min-width;
+    // An icon button is a square; a layout does not stretch it unless asked.
+    horizontal-stretch: root.icon-only ? 0 : 1;
     opacity: root.enabled ? 1 : 0.42;
 
     face := Rectangle {
@@ -73,8 +180,8 @@ export component Button {
         border-bottom-left-radius: root.radius-left;
         border-top-right-radius: root.radius-right;
         border-bottom-right-radius: root.radius-right;
-        border-width: control-focus.has-focus ? Tokens.line-indicator : Tokens.line-hairline;
-        border-color: control-focus.has-focus
+        border-width: root.ring ? Tokens.line-indicator : Tokens.line-hairline;
+        border-color: root.ring
             ? (root.kind == ButtonKind.primary ? Tokens.text-on-accent : Tokens.focus-ring)
             : root.kind == ButtonKind.normal && root.outlined ? Tokens.line-control : root.clear;
         background: root.kind == ButtonKind.primary
@@ -87,9 +194,9 @@ export component Button {
         animate background { duration: Tokens.duration-fast; easing: ease-out; }
     }
 
-    HorizontalLayout {
-        padding-left: root.icon-only ? 0 : Tokens.space-3;
-        padding-right: root.icon-only ? 0 : Tokens.space-3;
+    label-row := HorizontalLayout {
+        padding-left: root.icon-only ? 0 : root.padding-x;
+        padding-right: root.icon-only ? 0 : root.padding-x;
         spacing: Tokens.button-gap;
         alignment: center;
         if root.show-icon: Icon {
@@ -100,9 +207,14 @@ export component Button {
         if !root.icon-only: Text {
             text: root.text;
             color: root.ink;
-            font-size: Tokens.font-size-ui;
-            font-weight: Tokens.font-weight-ui;
+            font-size: root.label-size;
+            font-weight: root.label-weight;
             vertical-alignment: center;
+        }
+        if root.menu: Icon {
+            name: IconName.chevron-down;
+            color: Tokens.text-muted;
+            y: (parent.height - self.height) / 2;
         }
     }
 
@@ -110,6 +222,8 @@ export component Button {
 
     control-focus := FocusScope {
         enabled: root.enabled && root.focusable;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; }
+        focus-lost(reason) => { root.ring = false; }
         key-pressed(event) => {
             if event.text == Key.Return || event.text == Key.Space {
                 if !event.repeat { root.clicked(); }
@@ -120,12 +234,10 @@ export component Button {
     }
 
     // Enabled also on a disabled button, so the pointer still shows the tooltip.
-    touch := TouchArea {
+    touch :=     TouchArea {
         clicked => {
-            if root.enabled {
-                if root.focusable { control-focus.focus(); }
-                root.clicked();
-            }
+            root.ring = false;
+            if root.enabled { root.clicked(); }
         }
     }
 
@@ -286,7 +398,531 @@ export component Skeleton inherits Rectangle {
     border-radius: Tokens.radius-sm;
 }
 
+// On or off (DESIGN.md Switch).
+export component Switch inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    // A visible label right of the track; the whole row toggles.
+    in property <string> text;
+    callback toggle();
+    height: Tokens.control-height;
+    horizontal-stretch: root.text == "" ? 0 : 1;
+    accessible-role: checkbox;
+    accessible-label: root.label != "" ? root.label : root.text;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled {root.toggle();} }
+    opacity: root.enabled ? 1 : 0.5;
+    property <bool> ring: false;
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        Rectangle {
+            width: Tokens.switch-width;
+            height: Tokens.switch-height;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-full;
+            border-width: root.ring ? Tokens.line-indicator : 0;
+            border-color: Tokens.focus-ring;
+            background: root.checked ? Tokens.accent : Tokens.line-control;
+            Rectangle {
+                width: Tokens.switch-knob;
+                height: self.width;
+                border-radius: Tokens.radius-full;
+                background: Tokens.surface-base;
+                x: root.checked ? parent.width - self.width - Tokens.switch-inset : Tokens.switch-inset;
+                animate x { duration: Tokens.duration-fast; easing: ease-out; }
+            }
+        }
+        if root.text != "": Label {
+            role: TextRole.ui;
+            text: root.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+    }
+    key := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; }
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.toggle(); return accept; }
+            return reject;
+        }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.ring = false; root.toggle(); } }
+}
+
+// A number in a range (DESIGN.md Slider): a track, its filled part and a thumb.
+// The value follows the pointer; `released` gives the final whole value.
+export component Slider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in-out property <float> value;
+    in property <string> label;
+    callback released(float);
+    property <float> span: max(1, root.maximum - root.minimum);
+    property <float> part: clamp((root.value - root.minimum) / root.span, 0, 1);
+    property <bool> ring: false;
+    function set(x: length) {
+        root.value = round(root.minimum + clamp(x / root.width, 0, 1) * root.span);
+    }
+    function step(by: float) {
+        root.value = clamp(root.value + by, root.minimum, root.maximum);
+        root.released(root.value);
+    }
+    // One height with every other control, so fields of a row line up.
+    height: Tokens.control-height;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-action-set-value(text) => {
+        root.value = clamp(text.to-float(), root.minimum, root.maximum);
+        root.released(root.value);
+    }
+    accessible-action-increment => { root.step(1); }
+    accessible-action-decrement => { root.step(-1); }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: Tokens.slider-track;
+        border-radius: Tokens.radius-full;
+        background: Tokens.line-control;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.part * root.width;
+        height: Tokens.slider-track;
+        border-radius: Tokens.radius-full;
+        background: Tokens.accent;
+    }
+    Rectangle {
+        width: Tokens.slider-thumb;
+        height: self.width;
+        x: root.part * (root.width - self.width);
+        y: (parent.height - self.height) / 2;
+        border-radius: Tokens.radius-full;
+        background: Tokens.accent;
+        border-width: Tokens.line-indicator;
+        border-color: root.ring ? Tokens.focus-ring : Tokens.surface-base;
+    }
+    key := FocusScope {
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(event) => {
+            root.ring = true;
+            if event.text == Key.RightArrow || event.text == Key.UpArrow { root.step(1); return accept; }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.step(-1); return accept; }
+            return reject;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { key.focus(); root.ring = false; root.set(self.mouse-x); }
+            if event.kind == PointerEventKind.up { root.released(root.value); }
+        }
+        moved => { if self.pressed { root.set(self.mouse-x); } }
+    }
+}
+
+// A color value (DESIGN.md Color): a swatch that opens a picker with a
+// saturation and brightness area, a hue strip and the hex value. `picked`
+// gives the color when a drag ends; `typed` gives hex text.
+export component ColorSwatch inherits Rectangle {
+    in property <color> value;
+    in property <string> hex;
+    in property <string> label;
+    callback picked(color);
+    callback typed(string);
+    property <float> hue;
+    property <float> sat;
+    property <float> val;
+    // The six hue stops; the pure hue lies between two of them.
+    property <[color]> stops: [Tokens.picker-hue-0, Tokens.picker-hue-1, Tokens.picker-hue-2, Tokens.picker-hue-3, Tokens.picker-hue-4, Tokens.picker-hue-5, Tokens.picker-hue-0];
+    property <int> stop: min(5, floor(root.hue / 60));
+    property <color> pure: root.stops[root.stop + 1].mix(root.stops[root.stop], root.hue / 60 - root.stop);
+    property <color> draft: root.pure.mix(Tokens.picker-white, root.sat).mix(Tokens.picker-black, root.val);
+    function load() {
+        root.hue = root.value.to-hsv().hue;
+        root.sat = root.value.to-hsv().saturation;
+        root.val = root.value.to-hsv().value;
+    }
+    width: Tokens.swatch-width;
+    height: Tokens.swatch-height;
+    property <bool> ring: false;
+    border-radius: Tokens.radius-sm;
+    border-width: root.ring ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: root.ring ? Tokens.focus-ring : Tokens.line-control;
+    background: root.value;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.load(); picker.show(); }
+    key := FocusScope {
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; }
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.load(); picker.show(); return accept; }
+            return reject;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { key.focus(); root.ring = false; root.load(); picker.show(); }
+    }
+    picker := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + Tokens.space-1;
+        width: Tokens.picker-width;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            border-radius: Tokens.radius-md;
+            background: Tokens.surface-overlay;
+            border-width: Tokens.shadow-anchored.ring-width;
+            border-color: Tokens.shadow-anchored.ring-color;
+            drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
+            drop-shadow-blur: Tokens.shadow-anchored.blur;
+            drop-shadow-color: Tokens.shadow-anchored.color;
+            VerticalLayout {
+                padding: Tokens.space-3;
+                spacing: Tokens.space-3;
+                area := Rectangle {
+                    height: Tokens.picker-area-height;
+                    border-radius: Tokens.radius-sm;
+                    clip: true;
+                    background: root.pure;
+                    Rectangle { background: @linear-gradient(90deg, Tokens.picker-white 0%, Tokens.picker-white.with-alpha(0) 100%); }
+                    Rectangle { background: @linear-gradient(0deg, Tokens.picker-black 0%, Tokens.picker-black.with-alpha(0) 100%); }
+                    Rectangle {
+                        width: Tokens.space-3;
+                        height: self.width;
+                        x: root.sat * area.width - self.width / 2;
+                        y: (1 - root.val) * area.height - self.height / 2;
+                        border-radius: Tokens.radius-full;
+                        border-width: Tokens.line-indicator;
+                        border-color: Tokens.picker-white;
+                        background: root.draft;
+                    }
+                    TouchArea {
+                        mouse-cursor: crosshair;
+                        function at() {
+                            root.sat = clamp(self.mouse-x / area.width, 0, 1);
+                            root.val = 1 - clamp(self.mouse-y / area.height, 0, 1);
+                        }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down { self.at(); }
+                            if event.kind == PointerEventKind.up { root.picked(root.draft); }
+                        }
+                        moved => { if self.pressed { self.at(); } }
+                    }
+                }
+                strip := Rectangle {
+                    height: Tokens.space-3;
+                    border-radius: Tokens.radius-full;
+                    background: @linear-gradient(90deg, Tokens.picker-hue-0 0%, Tokens.picker-hue-1 16.67%, Tokens.picker-hue-2 33.33%, Tokens.picker-hue-3 50%, Tokens.picker-hue-4 66.67%, Tokens.picker-hue-5 83.33%, Tokens.picker-hue-0 100%);
+                    Rectangle {
+                        width: Tokens.space-3;
+                        height: self.width;
+                        x: root.hue / 360 * (strip.width - self.width);
+                        border-radius: Tokens.radius-full;
+                        border-width: Tokens.line-indicator;
+                        border-color: Tokens.picker-white;
+                        background: root.pure;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        function at() { root.hue = clamp(self.mouse-x / strip.width, 0, 1) * 359.9; }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down { self.at(); }
+                            if event.kind == PointerEventKind.up { root.picked(root.draft); }
+                        }
+                        moved => { if self.pressed { self.at(); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    Rectangle {
+                        width: Tokens.swatch-height;
+                        border-radius: Tokens.radius-sm;
+                        border-width: Tokens.line-hairline;
+                        border-color: Tokens.line-control;
+                        background: root.draft;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: Tokens.control-height;
+                        border-radius: Tokens.radius-md;
+                        background: Tokens.surface-raised;
+                        border-width: hex.has-focus ? Tokens.line-indicator : Tokens.line-hairline;
+                        border-color: hex.has-focus ? Tokens.focus-ring : Tokens.line-input;
+                        hex := TextInput {
+                            x: Tokens.space-2;
+                            width: parent.width - 2 * Tokens.space-2;
+                            single-line: true;
+                            text: root.hex;
+                            font-size: Tokens.font-size-ui;
+                            color: Tokens.text-body;
+                            vertical-alignment: center;
+                            accessible-role: text-input;
+                            accessible-label: root.label;
+                            accepted => { root.typed(self.text); picker.close(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+// A panel edge the user drags to resize the panel beside it. `size` is the
+// panel width; `direction` is 1 when the panel lies left of the edge, -1 when right.
+export component Splitter inherits Rectangle {
+    in-out property <length> size;
+    in property <length> minimum;
+    in property <length> maximum;
+    in property <float> direction: 1;
+    in property <string> label;
+    width: Tokens.line-hairline;
+    background: area.has-hover || area.pressed ? Tokens.line-control : Tokens.line-soft;
+    accessible-role: slider;
+    accessible-label: root.label;
+    // The value is in pixels; the hairline token is one pixel.
+    accessible-value: round(root.size / Tokens.line-hairline);
+    accessible-action-set-value(text) => { root.size = clamp(text.to-float() * Tokens.line-hairline, root.minimum, root.maximum); }
+    area := TouchArea {
+        x: (parent.width - self.width) / 2;
+        width: Tokens.splitter-hit;
+        mouse-cursor: ew-resize;
+        // The edge moves with the pointer, so each move adds the offset left since the last one.
+        moved => {
+            if self.pressed {
+                root.size = clamp(root.size + root.direction * (self.mouse-x - self.pressed-x), root.minimum, root.maximum);
+            }
+        }
+    }
+}
+
+export component PlatformIcon inherits Rectangle {
+    in property <PlatformMark> mark;
+    in property <bool> monochrome;
+    width: Tokens.icon-ui;
+    height: Tokens.icon-ui;
+    if root.mark.path != "": Path {
+        commands: root.mark.path;
+        viewbox-width: Icons.grid;
+        viewbox-height: Icons.grid;
+        fill: root.monochrome ? Tokens.text-muted : Theme.dark ? root.mark.dark : root.mark.light;
+        fill-rule: evenodd;
+    }
+    if root.mark.path == "": Icon {
+        name: IconName.globe;
+        color: Tokens.text-muted;
+    }
+}
+
+// A region that scrolls its content when the content is taller than the
+// region. The content keeps a gutter on the right for the thumb, so the thumb
+// never covers a field.
+export component ScrollArea inherits Rectangle {
+    in property <length> spacing;
+    in-out property <length> content-y <=> flick.content-y;
+    out property <length> content-height: content.preferred-height;
+    preferred-height: content.preferred-height;
+    vertical-stretch: 1;
+    flick := Flickable {
+        width: root.width;
+        height: root.height;
+        content-width: self.width;
+        content-height: content.preferred-height;
+        mouse-drag-pan-enabled: false;
+        content := VerticalLayout {
+            width: parent.width - Tokens.space-3;
+            spacing: root.spacing;
+            @children
+        }
+    }
+    if flick.content-height > flick.height: Rectangle {
+        x: root.width - (Tokens.space-3 + self.width) / 2;
+        y: (-flick.content-y) * flick.height / flick.content-height;
+        width: Tokens.space-1;
+        height: flick.height * flick.height / flick.content-height;
+        border-radius: Tokens.radius-full;
+        background: Tokens.line-control;
+    }
+}
+
+// A modal dialog over the page (DESIGN.md Dialog): the platform mark when
+// `show-mark`, the title, the close button, then the body. Esc calls `escape`,
+// which closes by default. While `busy`, neither Esc nor the close button acts.
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <string> close-label;
+    in property <length> panel-width: Tokens.dialog-width;
+    in property <bool> busy;
+    in property <PlatformMark> mark;
+    in property <bool> show-mark;
+    // False when a field of the body takes the focus itself.
+    in property <bool> autofocus: true;
+    callback close();
+    callback escape();
+    escape => { root.close(); }
+    // Keeps Esc working when the focused field leaves the dialog.
+    public function hold-focus() { panel.focus(); }
+    background: Tokens.color-surface-0.darker(60%).transparentize(50%);
+    TouchArea {}
+    panel := FocusScope {
+        width: min(root.width - 2 * Tokens.space-3, root.panel-width);
+        height: min(root.height - 2 * Tokens.space-3, layout.preferred-height);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        init => { if root.autofocus { self.focus(); } }
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !root.busy { root.escape(); }
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            border-radius: Tokens.radius-lg;
+            background: Tokens.surface-overlay;
+            border-width: Tokens.shadow-modal.ring-width;
+            border-color: Tokens.shadow-modal.ring-color;
+            drop-shadow-offset-y: Tokens.shadow-modal.offset-y;
+            drop-shadow-blur: Tokens.shadow-modal.blur;
+            drop-shadow-color: Tokens.shadow-modal.color;
+        }
+        layout := VerticalLayout {
+            padding: Tokens.space-5;
+            spacing: Tokens.space-3;
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                if root.show-mark: VerticalLayout { alignment: center; PlatformIcon { mark: root.mark; } }
+                Heading {
+                    role: TextRole.h3;
+                    text: root.title;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Button {
+                    kind: ButtonKind.ghost;
+                    icon: IconName.x;
+                    icon-only: true;
+                    focusable: true;
+                    enabled: !root.busy;
+                    text: root.close-label;
+                    tooltip: self.text;
+                    clicked => { root.close(); }
+                }
+            }
+            Divider {}
+            @children
+        }
+    }
+}
+
 // One button of the title bar overlay: minimize, maximize or restore, close.
+// `List row` (DESIGN.md): icon, title, meta, trailing content and one action
+// at the end. Hover and selection fill the whole row, the action included; the
+// action shows on hover, focus or selection.
+export component ListRow inherits Rectangle {
+    in property <IconName> icon;
+    // The icon sits in a `surface-base` box (catalog rows).
+    in property <bool> icon-box;
+    in property <string> title;
+    in property <string> meta;
+    in property <bool> selected;
+    // Selection also draws the control outline.
+    in property <bool> outlined;
+    in property <bool> enabled: true;
+    in property <length> radius: Tokens.radius-md;
+    in property <IconName> action-icon: IconName.ellipsis;
+    // The action's name; empty shows no action.
+    in property <string> action-label;
+    // The action stays visible without hover, for a state it shows (a hidden element).
+    in property <bool> action-shown;
+    callback clicked();
+    callback action();
+
+    property <color> clear: Tokens.surface-base.transparentize(100%);
+    property <bool> ring: false;
+    property <bool> lit: root.selected || (root.enabled && (touch.has-hover || root.ring || action.engaged));
+    min-height: root.meta == "" ? Tokens.control-height : Tokens.catalog-row-height;
+    border-radius: root.radius;
+    border-width: root.ring ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: root.ring ? Tokens.focus-ring : root.outlined && root.selected ? Tokens.line-control : root.clear;
+    background: root.lit ? Tokens.surface-hover : root.clear;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.meta;
+    accessible-enabled: root.enabled;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    key := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; }
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.ring = false; root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: root.action-label == "" ? Tokens.space-2 : Tokens.space-1;
+        padding-top: root.meta == "" ? 0 : Tokens.space-2;
+        padding-bottom: self.padding-top;
+        spacing: root.icon-box ? Tokens.space-3 : Tokens.space-2;
+        if root.icon-box: Rectangle {
+            width: Tokens.catalog-icon;
+            height: Tokens.catalog-icon;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.row-radius;
+            background: Tokens.surface-base;
+            Icon { name: root.icon; color: Tokens.text-accent; }
+        }
+        if !root.icon-box: Icon { name: root.icon; color: Tokens.text-muted; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Tokens.text-body; font-weight: root.meta == "" ? Tokens.font-weight-ui : Tokens.font-weight-label-strong; overflow: elide; }
+            if root.meta != "": Text { text: root.meta; color: Tokens.text-muted; font-size: Tokens.font-size-caption; overflow: elide; }
+        }
+        @children
+        action := Button {
+            visible: root.action-label != "";
+            width: root.action-label == "" ? 0 : Tokens.row-action;
+            control-height: Tokens.row-action;
+            y: (parent.height - self.height) / 2;
+            opacity: root.lit || root.action-shown ? 1 : 0;
+            kind: ButtonKind.ghost;
+            icon: root.action-icon;
+            icon-only: true;
+            focusable: true;
+            enabled: root.enabled;
+            text: root.action-label;
+            tooltip: self.text;
+            accessible-description: root.title;
+            clicked => { root.action(); }
+        }
+    }
+}
+
 export component CaptionButton {
     in property <IconName> icon;
     in property <bool> close;
@@ -334,10 +970,11 @@ export component Select inherits Rectangle {
     preferred-width: longest.preferred-width + Tokens.space-2 + Tokens.space-1 + Tokens.icon-ui + Tokens.space-2;
     height: Tokens.control-height;
     opacity: root.enabled ? 1 : 0.5;
+    property <bool> ring: false;
     background: touch.has-hover && root.enabled ? Tokens.surface-hover : Tokens.surface-raised;
     border-radius: Tokens.radius-md;
-    border-width: key.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
-    border-color: key.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent : Tokens.line-input;
+    border-width: root.ring || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: root.ring ? Tokens.focus-ring : root.changed ? Tokens.accent : Tokens.line-input;
     accessible-role: combobox;
     accessible-label: root.label;
     accessible-value: root.current >= 0 ? root.choices[root.current] : "";
@@ -366,6 +1003,8 @@ export component Select inherits Rectangle {
     }
     key := FocusScope {
         enabled: root.enabled;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; }
+        focus-lost(reason) => { root.ring = false; }
         key-pressed(event) => {
             if event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow {
                 choices-menu.show();
@@ -377,7 +1016,7 @@ export component Select inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { key.focus(); choices-menu.show(); }
+        clicked => { key.focus(); root.ring = false; choices-menu.show(); }
     }
     choices-menu := PopupWindow {
         x: 0;
@@ -387,8 +1026,8 @@ export component Select inherits Rectangle {
         Rectangle {
             border-radius: Tokens.radius-md;
             background: Tokens.surface-overlay;
-            border-width: Tokens.line-hairline;
-            border-color: Tokens.line-control;
+            border-width: Tokens.shadow-anchored.ring-width;
+            border-color: Tokens.shadow-anchored.ring-color;
             drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
             drop-shadow-blur: Tokens.shadow-anchored.blur;
             drop-shadow-color: Tokens.shadow-anchored.color;
@@ -418,3 +1057,326 @@ export component Select inherits Rectangle {
         }
     }
 }
+
+export component SettingsButton inherits Button {
+    show-icon: false;
+    focusable: true;
+    @children
+}
+
+// A segmented control: one Segment per option inside a Group.
+export component Segment inherits SettingsButton {
+    kind: ButtonKind.ghost;
+    outlined: false;
+    radius-left: Tokens.segment-radius;
+    radius-right: Tokens.segment-radius;
+    control-height: Tokens.segment-height;
+    padding-x: Tokens.segment-padding-x;
+    label-size: Tokens.font-size-segment-label;
+    label-weight: Tokens.font-weight-segment-label;
+    @children
+}
+
+export component Group inherits Rectangle {
+    border-width: Tokens.line-hairline;
+    border-color: Tokens.line-soft;
+    border-radius: Tokens.segment-group-radius;
+    HorizontalLayout {
+        padding: Tokens.segment-group-padding;
+        spacing: Tokens.segment-group-padding;
+        @children
+    }
+}
+
+
+export component SettingsInput inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> search-icon;
+    property <length> inset: Tokens.space-2 + (root.search-icon ? Tokens.icon-ui + Tokens.space-1 : 0);
+    if root.search-icon: Icon {
+        name: IconName.search;
+        x: Tokens.space-2;
+        y: (root.height - self.height) / 2;
+        color: Tokens.text-muted;
+    }
+    in property <bool> masked;
+    in property <bool> enabled: true;
+    in property <bool> read-only;
+    // No frame: the field sits in a bar (the composer).
+    in property <bool> plain;
+    // The value differs from the saved one.
+    in property <bool> changed;
+    in-out property <string> text <=> field.text;
+    // Enter, or focus leaving the field, gives the text.
+    callback accepted(string);
+    // Enter only.
+    callback submitted();
+    callback edited(string);
+    forward-focus: field;
+
+    min-width: Tokens.space-9;
+    height: Tokens.control-height;
+    border-radius: Tokens.radius-md;
+    background: root.plain ? Tokens.surface-base : Tokens.surface-overlay;
+    border-width: field.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: field.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent
+        : root.plain ? Tokens.surface-base.transparentize(100%) : root.read-only ? Tokens.line-soft : Tokens.line-input;
+
+    Text {
+        x: root.inset;
+        width: parent.width - root.inset - Tokens.space-2;
+        text: root.text == "" ? root.placeholder : "";
+        color: Tokens.text-faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    field := TextInput {
+        x: root.inset;
+        width: parent.width - root.inset - Tokens.space-2;
+        height: parent.height;
+        single-line: true;
+        enabled: root.enabled;
+        read-only: root.read-only;
+        input-type: {
+            if root.masked { return InputType.password; }
+            return InputType.text;
+        }
+        font-size: Tokens.font-size-ui;
+        color: Tokens.text-body;
+        selection-background-color: Tokens.accent;
+        selection-foreground-color: Tokens.text-on-accent;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: root.label;
+        accessible-placeholder-text: root.placeholder;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); root.submitted(); }
+        changed has-focus => { if !self.has-focus { root.accepted(self.text); } }
+    }
+}
+
+export component StatusMark inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> connected;
+    in property <bool> small: true;
+    in property <color> dot-color: root.connected ? Tokens.color-success : Tokens.text-faint;
+
+    alignment: start;
+    spacing: Tokens.space-1;
+    horizontal-stretch: 0;
+    accessible-role: text;
+    accessible-label: root.label;
+    Rectangle {
+        width: 2 * Tokens.space-1 - Tokens.line-hairline;
+        height: self.width;
+        y: (parent.height - self.height) / 2;
+        border-radius: Tokens.radius-full;
+        background: root.dot-color;
+    }
+    Text {
+        text: root.label;
+        color: root.connected ? Tokens.badge-success-fg : Tokens.text-muted;
+        font-size: root.small ? Tokens.font-size-caption : Tokens.font-size-small;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A multi-line Input (DESIGN.md Input): three to six lines, then it scrolls.
+export component TextArea inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> changed;
+    in property <bool> read-only;
+    in-out property <string> text <=> field.text;
+    callback edited(string);
+    forward-focus: field;
+    height: max(3 * Tokens.control-height, min(6 * Tokens.control-height, field.preferred-height + 2 * Tokens.space-2));
+    border-radius: Tokens.radius-md;
+    background: Tokens.surface-raised;
+    border-width: field.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: field.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent : root.read-only ? Tokens.line-soft : Tokens.line-input;
+    Flickable {
+        x: Tokens.space-2;
+        y: Tokens.space-2;
+        width: parent.width - 2 * Tokens.space-2;
+        height: parent.height - 2 * Tokens.space-2;
+        content-height: max(self.height, field.preferred-height);
+        field := TextInput {
+            width: parent.width;
+            single-line: false;
+            wrap: word-wrap;
+            read-only: root.read-only;
+            enabled: root.enabled;
+            font-size: Tokens.font-size-ui;
+            color: Tokens.text-body;
+            selection-background-color: Tokens.accent;
+            selection-foreground-color: Tokens.text-on-accent;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => { root.edited(self.text); }
+        }
+    }
+}
+
+// A link inside text.
+export component TextLink inherits Label {
+    callback clicked();
+    role: TextRole.ui;
+    color: Tokens.text-accent;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// `Avatar` (DESIGN.md): a round frame for a picture.
+export component Avatar inherits Rectangle {
+    in property <length> size: Tokens.icon-ui;
+    width: root.size;
+    height: root.size;
+    border-radius: Tokens.radius-full;
+    clip: true;
+    background: Tokens.surface-overlay;
+    @children
+}
+
+// `Tag` (DESIGN.md): a short value. `toggles` makes it a choice that is `on`
+// or off; `removable` adds a remove button; `compact` fits a chat line.
+export component Tag inherits Rectangle {
+    in property <string> text;
+    in property <IconName> icon;
+    in property <bool> show-icon;
+    in property <bool> on: true;
+    in property <bool> removable;
+    in property <bool> toggles;
+    in property <bool> compact;
+    in property <bool> enabled: true;
+    in property <string> remove-label;
+    callback remove();
+    callback toggle();
+    height: root.compact ? self.preferred-height : Tokens.control-height - Tokens.space-1;
+    border-radius: Tokens.radius-sm;
+    background: root.on ? Tokens.badge-active-bg : touch.has-hover && root.toggles ? Tokens.control-hover-bg : Tokens.badge-neutral-bg;
+    accessible-role: checkbox;
+    accessible-enabled: root.toggles;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { if root.toggles { root.toggle(); } }
+    touch := TouchArea {
+        enabled: root.toggles;
+        mouse-cursor: root.toggles ? pointer : default;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: root.compact ? Tokens.space-1 : Tokens.space-2;
+        padding-right: root.removable ? 0 : root.compact ? Tokens.space-1 : Tokens.space-2;
+        spacing: Tokens.space-1;
+        if root.show-icon: VerticalLayout { alignment: center; Icon { name: root.icon; color: root.on ? Tokens.text-accent : Tokens.text-muted; } }
+        Label {
+            role: root.compact ? TextRole.caption : TextRole.small;
+            text: root.text;
+            color: root.on ? Tokens.badge-active-fg : Tokens.badge-neutral-fg;
+            vertical-alignment: center;
+        }
+        if root.removable: Button {
+            text: root.remove-label + " " + root.text;
+            icon: IconName.x;
+            icon-only: true;
+            width: parent.height;
+            kind: ButtonKind.ghost;
+            focusable: true;
+            enabled: root.enabled;
+            clicked => { root.remove(); }
+        }
+    }
+}
+
+// A picture in a frame; the placeholder icon shows while there is none.
+export component ImageFrame inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <bool> changed;
+    in property <IconName> placeholder;
+    in property <string> label;
+    border-radius: Tokens.radius-md;
+    clip: true;
+    background: Tokens.surface-raised;
+    border-width: root.changed ? Tokens.line-indicator : Tokens.line-hairline;
+    border-color: root.changed ? Tokens.accent : Tokens.line-soft;
+    if root.has-image: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: cover;
+        accessible-role: image;
+        accessible-label: root.label;
+    }
+    if !root.has-image: Icon { name: root.placeholder; color: Tokens.text-faint; }
+}
+
+// One chat message: a pinned or question fill, an accent bar at the left edge
+// of a question, and the hover fill.
+export component MessageFrame inherits Rectangle {
+    in property <bool> pinned;
+    in property <bool> question;
+    // The row's actions are open.
+    in property <bool> active;
+    out property <bool> hovered: hover.has-hover;
+    background: root.pinned ? Tokens.surface-overlay : root.question ? Tokens.badge-active-bg : root.active || hover.has-hover ? Tokens.surface-hover : Tokens.surface-base;
+    hover := TouchArea { }
+    if root.question: Rectangle { x: 0; width: Tokens.line-indicator; background: Tokens.accent; }
+    @children
+}
+
+// A panel over the right edge of the page, with a hairline at its left edge.
+// Clicks do not reach the page under it.
+export component SidePanel inherits Rectangle {
+    background: Tokens.surface-raised;
+    TouchArea {}
+    @children
+    Rectangle { x: 0; width: Tokens.line-hairline; background: Tokens.line-soft; }
+}
+
+// Esc inside calls `escape` while `active`.
+export component EscapeScope inherits FocusScope {
+    in property <bool> active;
+    callback escape();
+    capture-key-pressed(event) => {
+        if event.text == Key.Escape && root.active {
+            root.escape();
+            return accept;
+        }
+        return reject;
+    }
+}
+
+// The window's drag area: a drag moves the window, a double click maximizes
+// or restores it.
+export component DragArea inherits TouchArea {
+    callback drag();
+    callback toggle-maximized();
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            root.drag();
+        }
+    }
+    double-clicked => { root.toggle-maximized(); }
+}
+
+// Buttons that share one border (a split button). The border lies over the
+// buttons, so the opacity of a disabled part does not fade it.
+export component ButtonGroup inherits Rectangle {
+    HorizontalLayout { @children }
+    Rectangle {
+        border-width: Tokens.line-hairline;
+        border-color: Tokens.line-control;
+        border-radius: Tokens.radius-md;
+    }
+}
+
+// A long list that builds only the rows in view.
+export component List inherits ListView {}

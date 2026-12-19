@@ -83,6 +83,7 @@
 		var radius = number(style.radius, 8);
 		var borderWidth = number(style.borderWidth, 1);
 		var padding = number(style.padding, 12);
+		var paddingY = number(style.paddingY, padding);
 		var spacing = number(style.spacing, 8);
 		// Preview: panelColor + alpha(panelAlpha * 2.55) - identical encoding.
 		var panelBg = transparent ? 'transparent' : hexWithAlpha(panel, panelAlpha * 2.55);
@@ -131,10 +132,10 @@
 		if (isChat) {
 			lines.push(panelNode + '{display:inline-block;max-width:100%;box-sizing:border-box;' +
 				'background:' + panelBg + '!important;background-color:' + panelBg + '!important;border:' + borderCss + '!important;border-radius:' + radius + 'px!important;' +
-				'padding:' + padding + 'px!important;margin-bottom:' + spacing + 'px!important;box-shadow:' + shadow + '!important}');
+				'padding:' + paddingY + 'px ' + padding + 'px!important;margin-bottom:' + spacing + 'px!important;box-shadow:' + shadow + '!important}');
 		} else {
 			lines.push(panelNode + '{background:' + panelBg + '!important;background-color:' + panelBg + '!important;border:' + borderCss + '!important;border-radius:' + radius + 'px!important;' +
-				'padding:' + padding + 'px!important;margin-bottom:' + spacing + 'px!important;box-shadow:' + shadow + '!important}');
+				'padding:' + paddingY + 'px ' + padding + 'px!important;margin-bottom:' + spacing + 'px!important;box-shadow:' + shadow + '!important}');
 			lines.push('#output > .highlighted-comment .hl-message, #output > .highlighted-comment .hl-content{background:transparent!important;background-color:transparent!important;border:0!important;padding:0!important}');
 		}
 

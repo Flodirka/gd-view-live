@@ -779,9 +779,11 @@ impl Presentation {
         if ui.get_saving() || !ui.get_thumbnail_editable() {
             return;
         }
-        let Some(path) =
-            crate::file_pick::image(owner_handle(&window), &self.locale.t("stream.images"))
-        else {
+        let Some(path) = crate::file_pick::image(
+            crate::file_pick::owner(&window),
+            &self.locale.t("stream.images"),
+            crate::file_pick::THUMBNAIL,
+        ) else {
             return;
         };
         // The source's declared limits decide which file it takes.
@@ -1266,19 +1268,6 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_remove_tag(text("stream.remove_tag"));
     strings.set_uptime(text("stream.uptime"));
     strings.set_likes(text("stream.likes"));
-}
-
-/// The native handle of the window, for dialogs it owns; 0 when unknown.
-fn owner_handle(window: &AppWindow) -> isize {
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .window()
-        .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
-            _ => 0,
-        })
-        .unwrap_or(0)
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {

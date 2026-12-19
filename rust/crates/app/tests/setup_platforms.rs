@@ -2,9 +2,6 @@
 #![cfg(debug_assertions)]
 
 use gdv_app::locale::Locale;
-use gdv_app::platform_apps::SettingsScreen;
-use gdv_app::shell::Shell;
-use gdv_app::sources::SetupScreen;
 use gdv_app::{AppWindow, ObsUi, OverlayUi, Place, PortsUi, SetupUi, SourceStrings, SourceUi};
 use gdv_core::runtime::start_with_adapters;
 use gdv_core::settings::SettingsStore;
@@ -12,53 +9,15 @@ use gdv_core::testkit::TestAdapter;
 use gdv_core::{temp_profile, CoreConfig, CoreHandle, ObsState, SourceMode};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use serde_json::json;
-use slint::{ComponentHandle, Model, Timer};
+use slint::{ComponentHandle, Model};
 use std::cell::RefCell;
 use std::net::TcpListener;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-fn window(core: &CoreHandle, language: &str) -> AppWindow {
-    let window = AppWindow::new().unwrap();
-    let locale = Arc::new(Locale::new(language));
-    gdv_app::set_strings(&window, &locale);
-    gdv_app::stream_ui::bind(&window, core.clone(), Arc::clone(&locale));
-    gdv_app::obs::bind(&window, core.clone(), Arc::clone(&locale));
-    gdv_app::overlays::bind(
-        &window,
-        core.clone(),
-        Arc::clone(&locale),
-        Default::default(),
-    );
-    gdv_app::ports::bind(&window, core.clone(), Arc::clone(&locale));
-    let mut shell = Shell::new(core.clone(), locale, |_, _| {});
-    shell
-        .register(Place::Setup, Box::new(SetupScreen(window.as_weak())))
-        .unwrap();
-    shell
-        .register(Place::Settings, Box::new(SettingsScreen(window.as_weak())))
-        .unwrap();
-    window.set_workspace_place(Place::Setup);
-    window.set_place(Place::Setup);
-    let weak = window.as_weak();
-    window.on_place_selected(move |place| {
-        let window = weak.unwrap();
-        if place != Place::Settings {
-            window.set_workspace_place(place);
-        }
-        window.set_place(place);
-        if place == Place::Settings {
-            window.invoke_platform_apps_reload();
-        }
-    });
-    window
-        .window()
-        .set_size(slint::LogicalSize::new(1280.0, 800.0));
-    window.show().unwrap();
-    window
-}
+mod common;
+use common::{eventually, window};
 
 fn button(window: &AppWindow, label: &str) -> ElementHandle {
     let buttons = ElementQuery::from_root(window)
@@ -76,6 +35,19 @@ fn button(window: &AppWindow, label: &str) -> ElementHandle {
 
 fn click(window: &AppWindow, label: &str) {
     button(window, label).invoke_accessible_default_action();
+}
+
+/// The action `label` on the list row titled `row`.
+fn row_action(window: &AppWindow, label: &str, row: &str) {
+    ElementQuery::from_root(window)
+        .match_descendants()
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label(label)
+        .find_all()
+        .into_iter()
+        .find(|button| button.accessible_description().as_deref() == Some(row))
+        .unwrap_or_else(|| panic!("row {row:?} has no {label:?}"))
+        .invoke_accessible_default_action();
 }
 
 fn field(window: &AppWindow, label: &str) -> Option<ElementHandle> {
@@ -122,21 +94,6 @@ fn search_the_platform_picker(window: &AppWindow) {
     assert!(candidate("YouTube").is_none());
     zoom.invoke_accessible_default_action();
     assert_eq!(source.get_editor(), 1);
-}
-
-async fn eventually(description: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {description}"
-        );
-        let (resume, next) = tokio::sync::oneshot::channel();
-        Timer::single_shot(Duration::from_millis(10), move || {
-            let _ = resume.send(());
-        });
-        next.await.unwrap();
-    }
 }
 
 async fn partial_reply_keeps_unsent_text(sources: Vec<gdv_core::SourceInfo>) {
@@ -407,20 +364,46 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
 
     click(window, "Add widget");
     assert_eq!(window.get_place(), Place::Overlays);
-    assert!(overlay.get_adding() && overlay.get_selected().is_empty());
-    field(window, "Name")
-        .unwrap()
-        .set_accessible_value("Break chat");
+    // The catalog opens with the chat overlay picked; other types are listed but not creatable.
+    assert!(overlay.get_adding());
+    let catalog = overlay.get_catalog();
+    assert_eq!(catalog.row_count(), 36);
+    assert_eq!(overlay.get_choice(), 0);
+    assert!(catalog.row_data(0).unwrap().available);
+    assert_eq!(catalog.iter().filter(|item| item.available).count(), 1);
+    overlay.set_catalog_query("vote".into());
+    overlay.invoke_filter_catalog();
+    assert_eq!(overlay.get_catalog().row_count(), 1);
+    overlay.set_catalog_query("".into());
+    overlay.invoke_filter_catalog();
+    overlay.set_choice(0);
+    assert_eq!(overlay.get_new_name(), "Chat overlay");
     click(window, "Add widget");
     eventually("the newly saved widget row", || {
-        setup.get_widgets().row_count() == 2 && !overlay.get_busy()
+        setup.get_widgets().row_count() == 2 && !overlay.get_busy() && !overlay.get_adding()
     })
     .await;
     let created = setup
         .get_widgets()
         .iter()
-        .find(|row| row.title == "Break chat")
+        .find(|row| row.title == "Chat overlay")
         .unwrap();
+    assert_eq!(overlay.get_selected(), created.id);
+    // Widget settings on its row renames it.
+    row_action(window, "Widget settings", "Chat overlay");
+    assert!(overlay.get_menu_open());
+    field(window, "Name")
+        .unwrap()
+        .set_accessible_value("Break chat");
+    click(window, "Save name");
+    eventually("the renamed new widget", || {
+        !overlay.get_busy()
+            && setup
+                .get_widgets()
+                .iter()
+                .any(|row| row.id == created.id && row.title == "Break chat")
+    })
+    .await;
     assert_ne!(created.id, configured.id);
     assert_eq!(overlay.get_selected(), created.id);
     let key = format!("overlay_widgets.{}", created.id);
@@ -441,15 +424,11 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
             > 0
     })
     .await;
-    ElementQuery::from_root(window)
-        .match_descendants()
-        .match_id("Inspector::view-mode")
-        .match_descendants()
-        .match_accessible_role(AccessibleRole::Button)
-        .match_accessible_label("Log")
-        .find_first()
-        .expect("Log view segment")
-        .invoke_accessible_default_action();
+    // View is a setting of the Overlay element: Cards 0, Log 1.
+    click(window, "Overlay");
+    window
+        .global::<gdv_app::EditorUi>()
+        .invoke_change("chat".into(), "view".into(), "1".into());
     eventually("the Log view", || {
         window.global::<gdv_app::EditorUi>().get_view() == 1
     })
@@ -465,11 +444,12 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
     preset["style"]["padding"] = json!(3);
     core.settings_set(&key, preset).await.unwrap();
     editor.invoke_load();
-    click(window, "Layout");
-    click(window, "Canvas");
+    click(window, "Overlay");
     let axes = |horizontal: &str, vertical: &str| {
         let fields = editor.get_fields();
-        let (Some(x), Some(y)) = (fields.row_data(0), fields.row_data(1)) else {
+        let row = |group: &str, key: &str| fields.iter().find(|f| f.group == group && f.key == key);
+        let (Some(x), Some(y)) = (row("typography", "sidePadding"), row("canvas", "padding"))
+        else {
             return false;
         };
         x.group == "typography"
@@ -489,56 +469,50 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
         axes("8", "6")
     })
     .await;
-    let slider = |label: &str| {
-        ElementQuery::from_root(window)
-            .match_descendants()
-            .match_accessible_role(AccessibleRole::Slider)
-            .match_accessible_label(label)
-            .find_first()
-            .unwrap_or_else(|| panic!("slider {label:?} is missing"))
+    // A released slider sends `EditorUi.change` with its group and key. The testing
+    // element query stops at the first Select popup, so the test sends the same call.
+    let slide = |group: &str, key: &str, value: &str| {
+        editor.invoke_change(group.into(), key.into(), value.into());
     };
-    slider("Horizontal padding").set_accessible_value("31");
+    slide("typography", "sidePadding", "31");
     eventually("only the horizontal padding changed", || axes("31", "6")).await;
     let saved = core.settings_get(&key).await.unwrap();
     assert_eq!(saved["typography"]["sidePadding"], 31);
     assert_eq!(saved["canvas"]["padding"], 6);
-    slider("Vertical padding").set_accessible_value("17");
+    slide("canvas", "padding", "17");
     eventually("only the vertical padding changed", || axes("31", "17")).await;
     let saved = core.settings_get(&key).await.unwrap();
     assert_eq!(saved["typography"]["sidePadding"], 31);
     assert_eq!(saved["canvas"]["padding"], 17);
     assert_eq!(saved["style"]["padding"], 3);
 
-    click(window, "Style");
-    click(window, "Message panel");
-    let badges = |value: &str| {
-        editor.get_fields().iter().any(|field| {
-            field.group == "chat"
-                && field.key == "showBadges"
-                && field.title == "Show badges"
-                && field.kind == "boolean"
-                && field.value == value
-        })
+    // The eye of the Badges row hides and shows the badges.
+    let badges = |hidden: bool| {
+        editor
+            .get_elements()
+            .iter()
+            .any(|element| element.id == "badges" && element.can_hide && element.hidden == hidden)
     };
-    eventually("badges enabled by default", || badges("true")).await;
-    editor.invoke_change("chat".into(), "showBadges".into(), "false".into());
-    eventually("badges hidden", || badges("false") && !overlay.get_busy()).await;
+    eventually("badges enabled by default", || badges(false)).await;
+    editor.invoke_action("toggle".into(), "badges".into());
+    eventually("badges hidden", || badges(true) && !overlay.get_busy()).await;
     assert_eq!(
         core.settings_get(&key).await.unwrap()["chat"]["showBadges"],
         false
     );
-    editor.invoke_change("chat".into(), "showBadges".into(), "true".into());
-    eventually("badges restored", || badges("true") && !overlay.get_busy()).await;
+    editor.invoke_action("toggle".into(), "badges".into());
+    eventually("badges restored", || badges(false) && !overlay.get_busy()).await;
     assert_eq!(
         core.settings_get(&key).await.unwrap()["chat"]["showBadges"],
         true
     );
 
-    click(window, "Platform colors");
+    click(window, "Text");
     let rows = || {
         editor
             .get_fields()
             .iter()
+            .filter(|f| f.group == "platforms")
             .map(|f| {
                 let swatch = f.swatch.as_argb_encoded();
                 format!(
@@ -560,11 +534,10 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
         rows() == inherited
     })
     .await;
-    button(window, "test · Author color").invoke_accessible_default_action();
-    field(window, "test · Author color")
-        .unwrap()
-        .set_accessible_value("#123456");
-    click(window, "Apply");
+    // A picked color reaches the editor as hex text. The swatch sits after the font
+    // Select, where the testing element query does not reach.
+    let picked = editor.invoke_hex(slint::Color::from_rgb_u8(0x12, 0x34, 0x56));
+    editor.invoke_change("platforms".into(), "test.nameColor".into(), picked);
     eventually("the saved name color", || !overlay.get_busy()).await;
     editor.invoke_change("platforms".into(), "*.textColor".into(), "#abc".into());
     eventually("the inherited text color of All platforms", || {
@@ -583,7 +556,19 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
         core.settings_get(&key).await.unwrap()["platforms"],
         json!({"*": {"textColor": "#abc"}})
     );
-    click(window, "Widget name");
+    // The name color picker sets a custom color; a reset returns to the theme rule.
+    let typography = || async { core.settings_get(&key).await.unwrap()["typography"].clone() };
+    editor.invoke_change("name".into(), "nameColor".into(), "#654321".into());
+    eventually("the custom name color", || !overlay.get_busy()).await;
+    let saved = typography().await;
+    assert_eq!(
+        (&saved["nameColorMode"], &saved["customNameColor"]),
+        (&json!("Custom"), &json!("#654321"))
+    );
+    editor.invoke_change("name".into(), "nameColor".into(), "".into());
+    eventually("the theme name color", || !overlay.get_busy()).await;
+    assert_eq!(typography().await["nameColorMode"], "Theme");
+    row_action(window, "Widget settings", "Break chat");
     let name = field(window, "Name").unwrap();
     assert_eq!(name.accessible_value().as_deref(), Some("Break chat"));
     name.set_accessible_value("Intermission chat");

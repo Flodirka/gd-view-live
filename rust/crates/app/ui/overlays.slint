@@ -1,8 +1,6 @@
-import { ComboBox, Slider } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
-import { Button, ButtonKind, Icon, Skeleton } from "parts.slint";
-import { Group, Heading, Note, PlatformIcon, Segment, SettingsButton, SettingsInput } from "settings.slint";
+import { Button, ButtonKind, Card, CardKind, ColorChip, ColorSwatch, Dialog, Divider, ScrollArea, Group, Heading, Label, TextRole, Icon, ListRow, Note, PlatformIcon, Segment, Select, SettingsButton, SettingsInput, Skeleton, Slider, Splitter, Switch } from "parts.slint";
 import { PlatformMark, SetupStrings, SetupUi } from "sources.slint";
 
 export struct EditorField {
@@ -10,8 +8,35 @@ export struct EditorField {
     choices: [string], current: int, low: float, high: float, swatch: color,
     mark: PlatformMark, placeholder: string,
 }
+// One element of the open widget in the inspector's element list.
+// `can-hide`: the eye shows or hides the element on the overlay.
+export struct EditorElement { id: string, title: string, depth: int, icon: IconName, can-hide: bool, hidden: bool }
+// One widget type of the Add widget catalog.
+export struct CatalogItem { title: string, about: string, icon: IconName, available: bool }
+// `kind`: chat, game or saved. `about`: the view and the functions the template shows.
+export struct TemplateView { index: int, name: string, group: string, kind: string, about: string }
+
+export global TemplatesUi {
+    in property <[TemplateView]> items;
+    in property <[string]> parts;
+    // Widget titles for "For" and the open widget's place in them.
+    in property <[string]> targets;
+    in property <int> target;
+    in-out property <string> query;
+    // The list filter: 0 all, 1 chat, 2 game chats, 3 saved.
+    in-out property <int> group;
+    in-out property <TemplateView> focus;
+    in-out property <int> part;
+    // The template the preview shows instead of the saved settings; -1 shows the saved ones.
+    in-out property <int> tried: -1;
+    callback filter();
+    callback apply(int, int);
+    callback preview(int, int);
+}
+
 export global EditorUi {
     in property <[EditorField]> fields;
+    in property <[EditorElement]> elements;
     in property <[string]> styles;
     in property <[string]> assets;
     in property <int> view;
@@ -19,16 +44,18 @@ export global EditorUi {
     callback load();
     callback controls();
     changed section => { self.controls(); }
-    changed live => { self.load(); }
     changed fit => { self.load(); }
     in property <bool> failed;
     in property <string> dimensions;
-    in-out property <bool> live;
     in-out property <bool> fit: true;
-    in-out property <int> tab;
-    in-out property <string> section: "text";
+    // The selected element of the widget.
+    in-out property <string> section: "message";
     pure callback t(string) -> string;
+    // `#rrggbb` text of a picked color.
+    pure callback hex(color) -> string;
     callback change(string, string, string);
+    // Choose an image file for an image setting (group, key).
+    callback pick(string, string);
     callback action(string, string);
     callback viewport(length, length, length, length);
     callback dismiss();
@@ -43,6 +70,15 @@ export global OverlayUi {
     in property <bool> relay-ready;
     in property <bool> overlay-ready;
     in-out property <string> draft-name;
+    // Add widget: the catalog after the search and the category, and the picked row.
+    in property <string> new-name;
+    in property <[CatalogItem]> catalog;
+    in property <[string]> categories;
+    in-out property <int> category;
+    in-out property <string> catalog-query;
+    in-out property <int> choice;
+    in-out property <bool> menu-open;
+    callback filter-catalog();
     callback open(string);
     callback close();
     callback save(string, string);
@@ -61,96 +97,182 @@ export global OverlayStrings {
     in property <string> server-error;
     in property <string> retry;
     in property <string> cancel;
+    in property <string> add-widget;
+    in property <string> find-widget;
+    in property <string> no-matching;
+    in property <string> later;
+    in property <string> close;
+    in property <string> widget-settings;
+    in property <string> rename-help;
+    in property <string> duplicate;
+    in property <string> delete-widget;
+    in property <string> delete-title;
+    in property <string> delete-help;
+    in property <string> resize-list;
+    in property <string> resize-settings;
 }
 
+// The label of one editor setting (DESIGN.md Field).
+component FieldLabel inherits Label { role: TextRole.label-strong;
+    color: Tokens.text-strong;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A ghost icon button that clears a setting back to its inherited value.
+component ResetButton inherits SettingsButton {
+    kind: ButtonKind.ghost;
+    icon: IconName.rotate-ccw;
+    show-icon: true;
+    icon-only: true;
+    text: EditorUi.t("resetColors");
+}
+
+// One row of the platform colors table: the platform, its name and text
+// colors, and a reset of both.
+component PlatformRow inherits HorizontalLayout {
+    in property <EditorField> item;
+    in property <EditorField> name;
+    in property <EditorField> text;
+    spacing: Tokens.space-2;
+    height: Tokens.control-height;
+    if root.item.mark.path != "": PlatformIcon { mark: root.item.mark; y: (parent.height - self.height) / 2; }
+    FieldLabel { role: TextRole.ui; text: root.item.title;horizontal-stretch: 1; }
+    for cell in [root.name, root.text]: ColorSwatch {
+        y: (parent.height - self.height) / 2;
+        value: cell.swatch;
+        hex: cell.value == "" ? cell.placeholder : cell.value;
+        label: cell.title;
+        picked(color) => { if !OverlayUi.busy { EditorUi.change(cell.group, cell.key, EditorUi.hex(color)); } }
+        typed(value) => { if !OverlayUi.busy { EditorUi.change(cell.group, cell.key, value); } }
+    }
+    ResetButton {
+        enabled: root.item.value != "";
+        clicked => { if !OverlayUi.busy { EditorUi.change(root.item.group, root.item.key, ""); } }
+    }
+}
+
+// One editor setting (DESIGN.md Field). A color or an on/off setting is one
+// row: the label left, the control right. Any other setting puts its label
+// over a full-width control; a range shows its value at the right of the label.
 component Field inherits VerticalLayout {
     in property <EditorField> item;
-    property <bool> edit-color;
-    spacing: Tokens.space-1;
+    // The row's place in `EditorUi.fields`: a platform row reads its two colors after it.
+    in property <int> index;
+    // A heading and the platform colors table are rows of their own; every other row is a setting.
+    property <bool> setting: item.kind != "heading" && item.group != "platforms";
+    property <bool> inline: setting && (item.kind == "color" || item.kind == "boolean");
+    property <bool> media: item.kind == "media" || item.kind == "mediaSet";
+    spacing: Tokens.space-2;
+    alignment: start;
     function save(value: string) {
         if !OverlayUi.busy { EditorUi.change(item.group, item.key, value); }
     }
-    HorizontalLayout {
+    if root.item.kind == "heading": VerticalLayout {
         spacing: Tokens.space-2;
-        if item.kind == "platform": PlatformIcon { mark: root.item.mark; y: (parent.height - self.height) / 2; }
-        Text { text: root.item.title; color: Tokens.text-body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-        if item.kind == "color" && item.value == "": Note { text: root.item.placeholder; vertical-alignment: center; }
-        if item.kind == "platform": Segment {
-            text: EditorUi.t("resetColors");
-            enabled: root.item.value != "";
+        padding-top: Tokens.space-2;
+        Divider {}
+        Label { role: TextRole.label-strong; text: root.item.title; color: Tokens.text-strong; overflow: elide; }
+    }
+    if root.item.kind == "heading" && root.item.key == "platforms": HorizontalLayout {
+        spacing: Tokens.space-2;
+        Label { role: TextRole.caption; text: EditorUi.t("option.platform"); horizontal-stretch: 1; color: Tokens.text-muted;overflow: elide; }
+        for label in [EditorUi.t("colName"), EditorUi.t("text")]: Label { role: TextRole.caption;
+            text: label;
+            width: Tokens.swatch-width;
+            color: Tokens.text-muted;
+            overflow: elide;
+        }
+        Rectangle { width: Tokens.control-height; }
+    }
+    if root.item.kind == "platform" && root.index + 2 < EditorUi.fields.length: PlatformRow {
+        item: root.item;
+        name: EditorUi.fields[root.index + 1];
+        text: EditorUi.fields[root.index + 2];
+    }
+    if root.inline: HorizontalLayout {
+        spacing: Tokens.space-2;
+        height: Tokens.control-height;
+        FieldLabel { role: TextRole.ui; text: root.item.title;horizontal-stretch: 1; }
+        if root.item.kind == "color" && root.item.value == "": Note { text: root.item.placeholder; vertical-alignment: center; }
+        if root.item.kind == "color" && root.item.value != "" && root.item.placeholder != "": ResetButton {
             clicked => { root.save(""); }
         }
-        if item.kind == "color": Rectangle {
-            background: root.item.swatch;
-            accessible-role: button;
-            accessible-label: root.item.title;
-            accessible-action-default => { root.edit-color = !root.edit-color; }
-            TouchArea { clicked => { root.edit-color = !root.edit-color; } }
-            width: Tokens.space-6;
-            height: Tokens.space-4;
-            border-width: Tokens.line-hairline;
-            border-color: Tokens.line-control;
-            border-radius: Tokens.radius-sm;
+        if root.item.kind == "color": ColorSwatch {
+            y: (parent.height - self.height) / 2;
+            value: root.item.swatch;
+            hex: root.item.value;
+            label: root.item.title;
+            picked(color) => { root.save(EditorUi.hex(color)); }
+            typed(text) => { root.save(text); }
         }
-        if item.kind == "boolean": Segment {
-            text: EditorUi.t(root.item.value == "true" ? "on" : "off");
-            pressed-state: root.item.value == "true";
-            clicked => { root.save(root.item.value == "true" ? "false" : "true"); }
+        if root.item.kind == "boolean": Switch {
+            checked: root.item.value == "true";
+            label: root.item.title;
+            toggle => { root.save(root.item.value == "true" ? "false" : "true"); }
         }
-        if item.kind == "range": Note { text: root.item.value; }
     }
-    if item.kind == "range": Slider {
-        accessible-label: root.item.title;
+    if root.setting && !root.inline: HorizontalLayout {
+        spacing: Tokens.space-2;
+        FieldLabel { text: root.item.title; horizontal-stretch: 1; }
+        if root.item.kind == "range": Label { role: TextRole.caption;
+            text: root.item.value;
+            color: Tokens.text-muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    if root.item.kind == "range": Slider {
+        label: root.item.title;
         minimum: root.item.low;
         maximum: root.item.high;
         value: root.item.value.to-float();
-        step: 1;
-        released(value) => { root.save(round(value)); }
+        released(value) => { root.save(value); }
     }
-    if item.choices.length > 0 && item.key != "view": ComboBox {
-        model: root.item.choices;
-        current-index: root.item.current;
-        selected(value) => { root.save(self.current-index); }
+    if root.setting && root.item.choices.length > 0 && !root.media: Select {
+        label: root.item.title;
+        choices: root.item.choices;
+        current: root.item.current;
+        picked(index) => { root.save(index); }
     }
-    if item.choices.length == 0 && item.kind != "boolean" && item.kind != "range" && item.kind != "platform" && (item.kind != "color" || root.edit-color): HorizontalLayout {
-        spacing: Tokens.space-1;
-        input := SettingsInput {
-            label: root.item.title;
-            placeholder: root.item.placeholder;
-            text: root.item.value;
-            horizontal-stretch: 1;
-            min-width: 0;
+    if root.setting && root.item.choices.length == 0 && !root.inline && !root.media && root.item.kind != "range": SettingsInput {
+        label: root.item.title;
+        placeholder: root.item.placeholder;
+        text: root.item.value;
+        accepted(text) => { if text != root.item.value { root.save(text); } }
+    }
+    // An image setting (mockup Background image): the picked files, each with a
+    // remove button, and the system file dialog for a new one.
+    for name[i] in root.media ? root.item.choices : []: HorizontalLayout {
+        spacing: Tokens.space-2;
+        height: Tokens.control-height;
+        Icon { name: IconName.image-up; color: Tokens.text-muted; y: (parent.height - self.height) / 2; }
+        Text { text: name; color: Tokens.text-body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        SettingsButton {
+            kind: ButtonKind.ghost;
+            show-icon: true;
+            icon: IconName.x;
+            icon-only: true;
+            text: EditorUi.t("removeImage");
+            tooltip: self.text;
+            clicked => { root.save(root.item.kind == "media" ? "0" : "-" + i); }
         }
-        Segment {
-            text: EditorUi.t("apply");
-            enabled: input.text != root.item.value;
-            clicked => { root.save(input.text); }
-        }
     }
-    if item.kind == "mediaSet": HorizontalLayout {
-        spacing: Tokens.space-1;
-        Note { text: root.item.value; horizontal-stretch: 1; }
-        Segment { text: EditorUi.t("clear"); clicked => { root.save("0"); } }
+    if root.item.kind == "mediaSet" || (root.item.kind == "media" && root.item.choices.length == 0): SettingsButton {
+        show-icon: true;
+        icon: IconName.image-up;
+        text: EditorUi.t("chooseImage");
+        enabled: !OverlayUi.busy;
+        clicked => { EditorUi.pick(root.item.group, root.item.key); }
     }
 }
 
+// The inspector (DESIGN.md Inspector): the elements of the widget, then the
+// settings of the selected one. A click on a part of the preview selects it too.
 component Inspector inherits VerticalLayout {
     padding: Tokens.space-4;
-    padding-left: Tokens.space-5;
-    padding-right: Tokens.space-5;
-    spacing: Tokens.space-3;
-    Group {
-        for title[i] in ["style", "content", "layoutTab", "advanced"]: Segment {
-            text: EditorUi.t(title);
-            pressed-state: i == EditorUi.tab;
-            horizontal-stretch: 1;
-            clicked => {
-                EditorUi.tab = i;
-                EditorUi.section = ["text", "filters", "dimensions", "styles"][i];
-                scroll.content-y = 0;
-            }
-        }
-    }
+    padding-left: Tokens.space-3;
+    padding-right: Tokens.space-3;
     scroll := Flickable {
         content-width: self.width;
         content-height: max(self.height, panel.preferred-height);
@@ -160,87 +282,67 @@ component Inspector inherits VerticalLayout {
             width: parent.width;
             spacing: Tokens.space-3;
             alignment: start;
-            if EditorUi.tab == 0: HorizontalLayout {
-                alignment: space-between;
-                Text { text: EditorUi.t("view"); color: Tokens.text-strong; font-weight: Tokens.font-weight-h3; vertical-alignment: center; }
-                view-mode := Group {
-                    for label[i] in ["Cards", "Log"]: Segment {
-                        text: EditorUi.t(label);
-                        pressed-state: EditorUi.view == i;
-                        clicked => { EditorUi.change("chat","view", i); }
+            VerticalLayout {
+                for element in EditorUi.elements: HorizontalLayout {
+                    padding-left: element.depth * Tokens.space-4;
+                    ListRow {
+                        icon: element.icon;
+                        title: element.title;
+                        selected: EditorUi.section == element.id;
+                        action-icon: element.hidden ? IconName.eye-off : IconName.eye;
+                        action-label: !element.can-hide ? "" : (element.hidden ? EditorUi.t("showElement") : EditorUi.t("hideElement"));
+                        action-shown: element.hidden;
+                        action => { if !OverlayUi.busy { EditorUi.action("toggle", element.id); } }
+                        clicked => {
+                            EditorUi.section = element.id;
+                            scroll.content-y = 0;
+                        }
                     }
                 }
             }
-            for section in EditorUi.tab == 0 ? ["text","platforms","typography","panel","boxes","frames","portraits","log"] :
-                EditorUi.tab == 1 ? ["filters","chat"] : EditorUi.tab == 2 ? ["dimensions","canvas","layout"] : ["styles","media","customCss"]: VerticalLayout {
+            Note { text: EditorUi.t("pickHint"); }
+            for data[i] in EditorUi.fields: Field { item: data; index: i; }
+            if EditorUi.section == "overlay": VerticalLayout {
                 spacing: Tokens.space-2;
-                Rectangle { height: Tokens.line-hairline; background: Tokens.line-soft; }
-                Segment {
-                    icon-only: true;
-                    text: EditorUi.t(section);
-                    clicked => { EditorUi.section = EditorUi.section == section ? "" : section; }
-                    HorizontalLayout {
-                        Text { text: EditorUi.t(section); color: Tokens.text-strong; vertical-alignment: center; font-weight: Tokens.font-weight-h3; horizontal-stretch: 1; overflow: elide; }
-                        Icon { name: EditorUi.section == section ? IconName.minus : IconName.plus; color: Tokens.text-muted; y: (parent.height - self.height)/2; }
-                    }
+                padding-top: Tokens.space-2;
+                Divider {}
+                Label { role: TextRole.label-strong; text: EditorUi.t("styles"); color: Tokens.text-strong; overflow: elide; }
+                for style[i] in EditorUi.styles: SettingsButton {
+                    text: style;
+                    clicked => { EditorUi.action("apply", i); }
                 }
-                if EditorUi.section == section: VerticalLayout {
-                    spacing: Tokens.space-3;
-                    if section == "filters": Note { text: EditorUi.t("filterScope"); }
-                    if section == "text" && EditorUi.fields.length == 5: VerticalLayout {
-                        spacing: Tokens.space-4;
-                        HorizontalLayout {
-                            spacing: Tokens.space-4;
-                            Field { item: EditorUi.fields[0]; horizontal-stretch: 1; }
-                            Field { item: EditorUi.fields[1]; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: Tokens.space-4;
-                            Field { item: EditorUi.fields[2]; horizontal-stretch: 1; }
-                            Field { item: EditorUi.fields[3]; horizontal-stretch: 1; }
-                        }
-                        Field { item: EditorUi.fields[4]; }
-                    }
-                    if section != "text": VerticalLayout {
-                        spacing: Tokens.space-3;
-                        for data in EditorUi.fields: Field { item: data; }
-                    }
-                    if section == "styles": VerticalLayout {
-                        spacing: Tokens.space-2;
-                        for style[i] in EditorUi.styles: SettingsButton {
-                            text: style;
-                            clicked => { EditorUi.action("apply", i); }
-                        }
-                        style-name := SettingsInput { label: EditorUi.t("saveStyle"); placeholder: EditorUi.t("name"); }
-                        SettingsButton {
-                            enabled: style-name.text != "";
-                            text: EditorUi.t("saveStyle");
-                            clicked => { EditorUi.action("save", style-name.text); }
-                        }
-                        SettingsButton { text: EditorUi.t("reset"); clicked => { EditorUi.action("reset", ""); } }
-                    }
-                    if section == "media": VerticalLayout {
-                        spacing: Tokens.space-2;
-                        path := SettingsInput { label: EditorUi.t("path"); placeholder: EditorUi.t("path"); }
-                        SettingsButton {
-                            enabled: path.text != "";
-                            text: EditorUi.t("add");
-                            clicked => { EditorUi.action("add", path.text); }
-                        }
-                        for asset[i] in EditorUi.assets: HorizontalLayout {
-                            Note { text: asset; horizontal-stretch: 1; }
-                            Segment {
-                                text: EditorUi.t("relink");
-                                enabled: path.text != "";
-                                clicked => { EditorUi.action("relink-" + i, path.text); }
-                            }
-                        }
+                style-name := SettingsInput { label: EditorUi.t("saveStyle"); placeholder: EditorUi.t("name"); }
+                SettingsButton {
+                    enabled: style-name.text != "";
+                    text: EditorUi.t("saveStyle");
+                    clicked => { EditorUi.action("save", style-name.text); }
+                }
+                SettingsButton { text: EditorUi.t("reset"); clicked => { EditorUi.action("reset", ""); } }
+            }
+            if EditorUi.section == "overlay": VerticalLayout {
+                spacing: Tokens.space-2;
+                padding-top: Tokens.space-2;
+                Divider {}
+                Label { role: TextRole.label-strong; text: EditorUi.t("media"); color: Tokens.text-strong; overflow: elide; }
+                path := SettingsInput { label: EditorUi.t("path"); placeholder: EditorUi.t("path"); }
+                SettingsButton {
+                    enabled: path.text != "";
+                    text: EditorUi.t("add");
+                    clicked => { EditorUi.action("add", path.text); }
+                }
+                for asset[i] in EditorUi.assets: HorizontalLayout {
+                    Note { text: asset; horizontal-stretch: 1; }
+                    SettingsButton { kind: ButtonKind.ghost;
+                        text: EditorUi.t("relink");
+                        enabled: path.text != "";
+                        clicked => { EditorUi.action("relink-" + i, path.text); }
                     }
                 }
             }
         }
     }
 }
+
 component Stage inherits VerticalLayout {
     in property <bool> narrow;
     callback obs();
@@ -248,7 +350,7 @@ component Stage inherits VerticalLayout {
     spacing: Tokens.space-2;
     HorizontalLayout {
         spacing: Tokens.space-2;
-        Text { text: OverlayUi.draft-name; color: Tokens.text-strong; font-size: Tokens.font-size-body-l; font-weight: Tokens.font-weight-h3; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Label { role: TextRole.body-l; text: EditorUi.t("preview"); color: Tokens.text-strong;vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         Button {
             horizontal-stretch: 0;
             text: EditorUi.t("copy");
@@ -261,14 +363,6 @@ component Stage inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: Tokens.space-1;
-        Group {
-            horizontal-stretch: 0;
-            for mode[i] in ["sample","live"]: Segment {
-                text: EditorUi.t(mode);
-                pressed-state: EditorUi.live == (i == 1);
-                clicked => { EditorUi.live = i == 1; }
-            }
-        }
         Button {
             kind: ButtonKind.ghost;
             icon: IconName.play;
@@ -289,11 +383,8 @@ component Stage inherits VerticalLayout {
             }
         }
     }
-    frame := Rectangle {
-        background: Tokens.surface-raised;
-        border-width: Tokens.line-hairline;
-        border-radius: Tokens.radius-md;
-        border-color: Tokens.line-soft;
+    frame := Card {
+        kind: CardKind.surface;
         vertical-stretch: 1;
         if EditorUi.failed || !OverlayUi.overlay-ready || !OverlayUi.relay-ready: VerticalLayout {
             alignment: center;
@@ -303,7 +394,8 @@ component Stage inherits VerticalLayout {
         }
         property <length> left: self.absolute-position.x + Tokens.space-3;
         property <length> top: self.absolute-position.y + Tokens.space-3;
-        property <bool> active: EditorUi.ready && OverlayUi.overlay-ready && OverlayUi.relay-ready;
+        // The preview is a native window over the app: it hides while a dialog is open.
+        property <bool> active: EditorUi.ready && OverlayUi.overlay-ready && OverlayUi.relay-ready && !OverlayUi.adding && !OverlayUi.menu-open;
         function sync() {
             if self.active { EditorUi.viewport(self.left,self.top,self.width - 2*Tokens.space-3,self.height - 2*Tokens.space-3); }
             else { EditorUi.dismiss(); }
@@ -343,11 +435,8 @@ component StageSkeleton inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
         Skeleton { width: Tokens.space-9; height: Tokens.control-height; }
     }
-    Rectangle {
-        background: Tokens.surface-raised;
-        border-width: Tokens.line-hairline;
-        border-radius: Tokens.radius-md;
-        border-color: Tokens.line-soft;
+    Card {
+        kind: CardKind.surface;
         vertical-stretch: 1;
     }
     HorizontalLayout {
@@ -365,132 +454,373 @@ component InspectorSkeleton inherits VerticalLayout {
     Skeleton { height: Tokens.control-height; }
     for i in 6: VerticalLayout {
         spacing: Tokens.space-2;
-        Rectangle { height: Tokens.line-hairline; background: Tokens.line-soft; }
+        Divider {}
         HorizontalLayout { alignment: start; Skeleton { width: (i == 0 ? 2 : 1.5) * Tokens.space-9; height: Tokens.control-height; } }
     }
 }
 
-export component OverlaysPage inherits VerticalLayout {
-    callback open-obs();
-    property <bool> compact: self.width < 10 * Tokens.space-9;
-    property <bool> single: self.width < 8 * Tokens.space-9;
-    property <int> pane: OverlayUi.adding || OverlayUi.selected == "" ? 0 : 1;
-    property <bool> show-list: !root.compact || root.pane == 0;
-    // Every region stays in place; with no widget open the stage and settings show skeletons.
-    property <bool> open: OverlayUi.selected != "" && !OverlayUi.adding;
-    property <bool> show-stage: !root.compact || root.pane == 1;
-    property <bool> show-fields: (!root.single && !root.show-list) || !root.compact || root.pane == 2;
-    property <string> current: OverlayUi.selected;
-    property <bool> editing;
-    property <bool> removing;
-    property <bool> live-stage: root.show-stage && root.open;
-    changed live-stage => { if !root.live-stage { EditorUi.dismiss(); } }
-    changed current => { root.editing = false; root.removing = false; root.pane = root.current == "" ? 0 : 1; }
-    Rectangle {
-        height: Tokens.space-7;
-        background: Tokens.surface-raised;
-        HorizontalLayout {
-            x: 0;
+// Templates list (DESIGN.md List row): search, a group filter and one row per template.
+component TemplateList inherits Rectangle {
+    background: Tokens.surface-base;
+    Flickable {
+        content-width: self.width;
+        content-height: max(self.height, rows.preferred-height);
+        mouse-drag-pan-enabled: false;
+        rows := VerticalLayout {
             width: parent.width;
-            alignment: start;
+            padding: Tokens.space-3;
             spacing: Tokens.space-2;
-            padding-left: Tokens.space-4;
-            padding-top: Tokens.space-1;
-            Segment { text: OverlayStrings.my-widgets; pressed-state: root.show-list; clicked => { root.pane = 0; } }
-            if root.compact: Segment { text: EditorUi.t("preview"); pressed-state: root.show-stage; clicked => { root.pane = 1; } }
-            if root.single: Segment { text: EditorUi.t("settings"); pressed-state: root.show-fields; clicked => { root.pane = 2; } }
-            if OverlayUi.notice != "": Note { text: OverlayUi.notice; vertical-alignment: center; }
+            alignment: start;
+            Label { role: TextRole.label-strong; text: EditorUi.t("templates"); color: Tokens.text-strong; overflow: elide; }
+            SettingsInput {
+                label: EditorUi.t("findTemplate");
+                placeholder: EditorUi.t("findTemplate");
+                search-icon: true;
+                text <=> TemplatesUi.query;
+            }
+            Select {
+                label: EditorUi.t("showGroup");
+                choices: [EditorUi.t("all"), EditorUi.t("groupChat"), EditorUi.t("groupGame"), EditorUi.t("groupSaved")];
+                current: TemplatesUi.group;
+                picked(at) => { TemplatesUi.group = at; TemplatesUi.filter(); }
+            }
+            if TemplatesUi.items.length == 0: Note { text: EditorUi.t("noTemplates"); }
+            for item[i] in TemplatesUi.items: VerticalLayout {
+                spacing: Tokens.space-1;
+                if TemplatesUi.group == 0 && (i == 0 || TemplatesUi.items[i - 1].kind != item.kind): Label { role: TextRole.label-strong;
+                    text: item.group;
+                    color: Tokens.text-muted;
+                    overflow: elide;
+                }
+                ListRow {
+                    icon: item.kind == "game" ? IconName.gamepad-2 : item.kind == "saved" ? IconName.star : IconName.message-square;
+                    title: item.name;
+                    meta: item.about;
+                    selected: TemplatesUi.focus.name != "" && TemplatesUi.focus.index == item.index;
+                    clicked => { TemplatesUi.focus = item; }
+                }
+            }
+        }
+    }
+}
+
+// The chosen template in the settings column: what it shows, the widget and the part to apply.
+component TemplateApply inherits VerticalLayout {
+    padding: Tokens.space-4;
+    spacing: Tokens.space-2;
+    alignment: start;
+    if TemplatesUi.focus.name == "": Note { text: EditorUi.t("pickTemplate"); }
+    if TemplatesUi.focus.name != "": VerticalLayout {
+        spacing: Tokens.space-2;
+        Label { role: TextRole.h3; text: TemplatesUi.focus.name; color: Tokens.text-strong; overflow: elide; }
+        Note { text: TemplatesUi.focus.about; }
+        Divider {}
+        if SetupUi.widgets.length == 0: Note { text: SetupStrings.no-widgets; }
+        if SetupUi.widgets.length > 0: VerticalLayout {
+            spacing: Tokens.space-2;
+            FieldLabel { text: EditorUi.t("templateFor"); }
+            Select {
+                label: EditorUi.t("templateFor");
+                choices: TemplatesUi.targets;
+                current: TemplatesUi.target;
+                picked(at) => { OverlayUi.open(SetupUi.widgets[at].id); }
+            }
+            FieldLabel { text: EditorUi.t("templatePart"); }
+            Select {
+                label: EditorUi.t("templatePart");
+                choices: TemplatesUi.parts;
+                current: TemplatesUi.part;
+                picked(at) => { TemplatesUi.part = at; }
+            }
+            Button {
+                text: EditorUi.t("apply");
+                kind: ButtonKind.primary;
+                focusable: true;
+                enabled: !OverlayUi.busy && OverlayUi.selected != "" && !OverlayUi.adding;
+                clicked => { TemplatesUi.apply(TemplatesUi.focus.index, TemplatesUi.part); }
+            }
+        }
+    }
+}
+
+// One widget type in the Add widget catalog (mockup .catalog-row).
+component CatalogRow inherits ListRow {
+    in property <CatalogItem> item;
+    in property <bool> chosen;
+    callback choose();
+    icon: root.item.icon;
+    icon-box: true;
+    title: root.item.title;
+    meta: root.item.about;
+    selected: root.chosen;
+    outlined: true;
+    radius: Tokens.row-radius;
+    enabled: root.item.available;
+    clicked => { root.choose(); }
+    if root.chosen: Icon { name: IconName.check; color: Tokens.text-accent; y: (parent.height - self.height) / 2; }
+    if !root.item.available: Label { role: TextRole.caption;
+        text: OverlayStrings.later;
+        color: Tokens.text-muted;
+        vertical-alignment: center;
+    }
+}
+
+// Add widget (mockup widgetLibrary): search, categories, the catalog and the actions.
+component WidgetLibrary inherits Dialog {
+    title: OverlayStrings.add-widget;
+    close-label: OverlayStrings.close;
+    close => { OverlayUi.close(); }
+    property <string> query: OverlayUi.catalog-query;
+    changed query => { OverlayUi.choice = -1; OverlayUi.filter-catalog(); }
+    SettingsInput {
+        label: OverlayStrings.find-widget;
+        placeholder: OverlayStrings.find-widget;
+        search-icon: true;
+        text <=> OverlayUi.catalog-query;
+    }
+    HorizontalLayout {
+        spacing: Tokens.space-1;
+        alignment: start;
+        for name[i] in OverlayUi.categories: SettingsButton {
+            kind: ButtonKind.ghost;
+            text: name;
+            pressed-state: OverlayUi.category == i;
+            clicked => { OverlayUi.category = i; OverlayUi.choice = -1; OverlayUi.filter-catalog(); }
+        }
+    }
+    Divider {}
+    if OverlayUi.catalog.length == 0: Note { text: OverlayStrings.no-matching; }
+    ScrollArea {
+        // Up to the catalog height; in a short window the list shrinks and scrolls.
+        preferred-height: min(Tokens.catalog-list-height, self.content-height);
+        min-height: Tokens.catalog-row-height;
+        spacing: Tokens.line-indicator;
+        for item[i] in OverlayUi.catalog: CatalogRow {
+            item: item;
+            chosen: OverlayUi.choice == i;
+            choose => { OverlayUi.choice = i; }
         }
     }
     HorizontalLayout {
-        vertical-stretch: 1;
-        if root.show-list: Rectangle {
-            preferred-width: root.compact ? root.width : 2 * Tokens.space-9;
-            horizontal-stretch: 0;
+        alignment: end;
+        spacing: Tokens.space-2;
+        SettingsButton { kind: ButtonKind.ghost; text: OverlayStrings.cancel; clicked => { OverlayUi.close(); } }
+        SettingsButton {
+            kind: ButtonKind.primary;
+            show-icon: true;
+            icon: IconName.plus;
+            text: OverlayStrings.add-widget;
+            enabled: !OverlayUi.busy && OverlayUi.choice >= 0 && OverlayUi.choice < OverlayUi.catalog.length && OverlayUi.catalog[OverlayUi.choice].available;
+            clicked => { OverlayUi.save("", OverlayUi.new-name); }
+        }
+    }
+}
+
+// Widget settings (mockup widgetMenu): name, duplicate and delete.
+component WidgetMenu inherits Dialog {
+    title: OverlayStrings.widget-settings;
+    close-label: OverlayStrings.close;
+    property <bool> removing;
+    function done() { OverlayUi.menu-open = false; }
+    close => { OverlayUi.open(OverlayUi.selected); root.done(); }
+    VerticalLayout {
+        spacing: Tokens.space-2;
+        FieldLabel { text: OverlayStrings.name; }
+        SettingsInput { label: OverlayStrings.name; text <=> OverlayUi.draft-name; }
+        Note { text: OverlayStrings.rename-help; wrap: word-wrap; }
+    }
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        alignment: start;
+        SettingsButton {
+            show-icon: true;
+            icon: IconName.copy;
+            text: OverlayStrings.duplicate;
+            enabled: !OverlayUi.busy;
+            clicked => { EditorUi.action("duplicate", OverlayUi.draft-name); root.done(); }
+        }
+        SettingsButton {
+            kind: ButtonKind.ghost;
+            show-icon: true;
+            icon: IconName.trash-2;
+            text: root.removing ? OverlayStrings.delete-title : OverlayStrings.delete-widget;
+            enabled: !OverlayUi.busy;
+            clicked => {
+                if root.removing { EditorUi.action("delete", ""); root.done(); } else { root.removing = true; }
+            }
+        }
+    }
+    if root.removing: Note { text: OverlayStrings.delete-help; wrap: word-wrap; }
+    HorizontalLayout {
+        alignment: end;
+        SettingsButton {
+            kind: ButtonKind.primary;
+            show-icon: true;
+            icon: IconName.check;
+            text: OverlayStrings.save-name;
+            enabled: !OverlayUi.busy && OverlayUi.draft-name != "";
+            clicked => { OverlayUi.save(OverlayUi.selected, OverlayUi.draft-name); root.done(); }
+        }
+    }
+}
+
+export component OverlaysPage inherits Rectangle {
+    callback open-obs();
+    property <bool> compact: self.width < 10 * Tokens.space-9;
+    property <bool> single: self.width < 8 * Tokens.space-9;
+    property <int> pane: OverlayUi.selected == "" ? 0 : 1;
+    property <bool> show-list: !root.compact || root.pane == 0;
+    // Every region stays in place; with no widget open the stage and settings show skeletons.
+    // 0 widgets, 1 compositions (the tab only in 0.3.0), 2 templates.
+    property <int> mode;
+    property <bool> open: root.mode == 0 && OverlayUi.selected != "";
+    // Widgets and Templates show the open widget in the preview.
+    property <bool> staged: root.mode != 1 && OverlayUi.selected != "";
+    // Panel widths the user drags (mockup .widget-editor defaults).
+    in-out property <length> list-width: Tokens.panel-list-width;
+    in-out property <length> inspector-width: Tokens.panel-inspector-width;
+    property <bool> show-stage: !root.compact || root.pane == 1;
+    property <bool> show-fields: (!root.single && !root.show-list) || !root.compact || root.pane == 2;
+    property <string> current: OverlayUi.selected;
+    property <bool> removing;
+    property <bool> live-stage: root.show-stage && root.staged;
+    // On Templates the preview tries the chosen template; any other page shows the saved settings.
+    property <int> tried: root.mode == 2 && TemplatesUi.focus.name != "" ? TemplatesUi.focus.index : -1;
+    function try() { TemplatesUi.tried = root.tried; TemplatesUi.preview(root.tried, TemplatesUi.part); }
+    changed tried => { root.try(); }
+    property <int> part: TemplatesUi.part;
+    changed part => { if root.tried >= 0 { root.try(); } }
+    // The template list and its widget targets follow the search and the widgets.
+    property <string> query: TemplatesUi.query;
+    changed query => { TemplatesUi.filter(); }
+    property <int> widgets: SetupUi.widgets.length;
+    changed widgets => { TemplatesUi.filter(); }
+    changed live-stage => { if !root.live-stage { EditorUi.dismiss(); } }
+    changed current => { root.removing = false; root.pane = root.current == "" ? 0 : 1; TemplatesUi.filter(); }
+    VerticalLayout {
+        Rectangle {
             background: Tokens.surface-raised;
-            Flickable {
-                content-width: self.width;
-                content-height: max(self.height, panel.preferred-height);
-                mouse-drag-pan-enabled: false;
-                panel := VerticalLayout {
-                    width: min(parent.width, 5*Tokens.space-9);
+            HorizontalLayout {
+                alignment: start;
+                spacing: Tokens.space-3;
+                padding: Tokens.space-2;
+                padding-left: Tokens.space-4;
+                padding-right: Tokens.space-4;
+                Group {
+                    for label[i] in [EditorUi.t("widgetsTab"), EditorUi.t("compositions"), EditorUi.t("templates")]: Segment {
+                        text: label;
+                        pressed-state: root.mode == i;
+                        clicked => { root.mode = i; }
+                    }
+                }
+                if root.compact: Group {
+                    Segment { text: root.mode == 0 ? OverlayStrings.my-widgets : root.mode == 1 ? EditorUi.t("compositions") : EditorUi.t("templates"); pressed-state: root.show-list; clicked => { root.pane = 0; } }
+                    Segment { text: EditorUi.t("preview"); pressed-state: root.show-stage; clicked => { root.pane = 1; } }
+                    if root.single: Segment { text: EditorUi.t("settings"); pressed-state: root.show-fields; clicked => { root.pane = 2; } }
+                }
+                if OverlayUi.notice != "": Note { text: OverlayUi.notice; vertical-alignment: center; }
+            }
+        }
+        Divider {}
+        HorizontalLayout {
+            vertical-stretch: 1;
+            if root.show-list && root.mode == 2: TemplateList {
+                // The user's width, never narrower than the content.
+                preferred-width: root.compact ? root.width : root.list-width;
+                horizontal-stretch: root.compact ? 1 : 0;
+            }
+            if root.show-list && root.mode == 1: Rectangle {
+                // The user's width, never narrower than the content.
+                preferred-width: root.compact ? root.width : root.list-width;
+                horizontal-stretch: root.compact ? 1 : 0;
+                background: Tokens.surface-base;
+                VerticalLayout {
                     padding: Tokens.space-3;
                     spacing: Tokens.space-2;
                     alignment: start;
-                    HorizontalLayout {
-                        Text { text: OverlayStrings.my-widgets; font-weight: Tokens.font-weight-h3; color: Tokens.text-strong; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                        Button {
-                            text: SetupStrings.add-widget; icon: IconName.plus; icon-only: true; tooltip: self.text;
-                            kind: ButtonKind.ghost;
-                            enabled: !OverlayUi.busy && SetupUi.widgets-loaded;
-                            clicked => { OverlayUi.open(""); }
-                        }
-                    }
-                    if SetupUi.widgets-error != "": Note { text: SetupUi.widgets-error; }
-                    if !SetupUi.widgets-loaded && SetupUi.widgets-error == "": Note { text: SetupStrings.widgets-loading; }
-                    if SetupUi.widgets-loaded && !OverlayUi.adding && SetupUi.widgets.length == 0: Note { text: SetupStrings.no-widgets; }
-                    for widget in SetupUi.widgets: HorizontalLayout {
-                        Segment {
-                            text: widget.title;
-                            pressed-state: root.current == widget.id;
-                            enabled: !OverlayUi.busy;
-                            horizontal-stretch: 1;
-                            icon-only: true;
-                            HorizontalLayout {
-                                spacing: Tokens.space-1;
-                                padding-left: Tokens.space-1;
-                                Icon { name: IconName.message-square; color: Tokens.text-muted; y: (parent.height - self.height)/2; }
-                                Text { text: widget.title; color: Tokens.text-body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                            }
-                            clicked => { OverlayUi.open(widget.id); root.pane = 1; }
-                        }
-                        if root.current == widget.id: Button {
-                            icon: IconName.ellipsis; kind: ButtonKind.ghost; icon-only: true;
-                            text: EditorUi.t("name"); tooltip: self.text;
-                            clicked => { root.editing = !root.editing; root.removing = false; }
-                        }
-                    }
-                    if OverlayUi.adding || root.editing: VerticalLayout {
+                    Label { role: TextRole.label-strong; text: EditorUi.t("compositions");color: Tokens.text-strong; overflow: elide; }
+                    Note { text: EditorUi.t("noCompositions"); }
+                }
+            }
+            if root.show-list && root.mode == 0: Rectangle {
+                // The user's width, never narrower than the content.
+                preferred-width: root.compact ? root.width : root.list-width;
+                horizontal-stretch: root.compact ? 1 : 0;
+                background: Tokens.surface-base;
+                Flickable {
+                    content-width: self.width;
+                    content-height: max(self.height, panel.preferred-height);
+                    mouse-drag-pan-enabled: false;
+                    panel := VerticalLayout {
+                        width: parent.width;
+                        padding: Tokens.space-3;
                         spacing: Tokens.space-2;
-                        Note { text: OverlayStrings.name; }
-                        SettingsInput { label: OverlayStrings.name; text <=> OverlayUi.draft-name; }
-                        SettingsButton {
-                            text: OverlayUi.adding ? SetupStrings.add-widget : OverlayStrings.save-name;
-                            kind: ButtonKind.primary;
+                        alignment: start;
+                        HorizontalLayout {
+                            Label { role: TextRole.label-strong; text: OverlayStrings.my-widgets;color: Tokens.text-strong; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button {
+                                text: SetupStrings.add-widget; icon: IconName.plus; icon-only: true; tooltip: self.text;
+                                kind: ButtonKind.ghost;
+                                enabled: !OverlayUi.busy && SetupUi.widgets-loaded;
+                                clicked => { OverlayUi.open(""); }
+                            }
+                        }
+                        if SetupUi.widgets-error != "": Note { text: SetupUi.widgets-error; }
+                        if !SetupUi.widgets-loaded && SetupUi.widgets-error == "": Note { text: SetupStrings.widgets-loading; }
+                        if SetupUi.widgets-loaded && SetupUi.widgets.length == 0: Note { text: SetupStrings.no-widgets; }
+                        for widget in SetupUi.widgets: ListRow {
+                            icon: IconName.message-square;
+                            title: widget.title;
+                            selected: root.current == widget.id;
                             enabled: !OverlayUi.busy;
-                            clicked => { OverlayUi.save(OverlayUi.selected, OverlayUi.draft-name); }
-                        }
-                        if !OverlayUi.adding: SettingsButton { text: EditorUi.t("duplicate"); clicked => { EditorUi.action("duplicate", OverlayUi.draft-name); } }
-                        if root.removing: Note { text: EditorUi.t("confirm"); }
-                        if !OverlayUi.adding: SettingsButton {
-                            text: EditorUi.t("delete");
-                            clicked => { if root.removing { EditorUi.action("delete",""); } else { root.removing = true; } }
-                        }
-                        SettingsButton {
-                            text: OverlayStrings.cancel;
-                            clicked => {
-                                if OverlayUi.adding { OverlayUi.close(); } else { OverlayUi.open(root.current); }
-                                root.editing = false; root.removing = false;
+                            action-label: OverlayStrings.widget-settings;
+                            clicked => { OverlayUi.open(widget.id); root.pane = 1; }
+                            action => {
+                                root.removing = false;
+                                if root.current != widget.id { OverlayUi.open(widget.id); }
+                                OverlayUi.menu-open = true;
                             }
                         }
                     }
                 }
             }
-        }
-        if root.show-stage && !root.open: StageSkeleton { horizontal-stretch: 1; }
-        if root.live-stage: Stage {
-            horizontal-stretch: 1;
-            narrow: root.width < 12*Tokens.space-9;
-            obs => { root.open-obs(); }
-        }
-        if root.show-fields: Rectangle { width: Tokens.line-hairline; background: Tokens.line-soft; }
-        if root.show-fields && !root.open: InspectorSkeleton {
-            preferred-width: root.single ? root.width : min(5 * Tokens.space-9, root.width * 0.39);
-            horizontal-stretch: 0;
-        }
-        if root.show-fields && root.open: Inspector {
-            preferred-width: root.single ? root.width : min(5 * Tokens.space-9, root.width * 0.39);
-            horizontal-stretch: 0;
+            if root.show-list && !root.compact: Splitter {
+                label: OverlayStrings.resize-list;
+                size <=> root.list-width;
+                minimum: Tokens.panel-list-min;
+                maximum: max(Tokens.panel-list-min, root.width * 0.3);
+            }
+            if root.show-stage && !root.staged: StageSkeleton { horizontal-stretch: 1; }
+            if root.live-stage: Stage {
+                horizontal-stretch: 1;
+                narrow: root.width < 12*Tokens.space-9;
+                obs => { root.open-obs(); }
+            }
+            if root.show-fields && root.single: Rectangle { width: Tokens.line-hairline; background: Tokens.line-soft; }
+            if root.show-fields && !root.single: Splitter {
+                label: OverlayStrings.resize-settings;
+                direction: -1;
+                size <=> root.inspector-width;
+                minimum: Tokens.panel-inspector-min;
+                maximum: max(Tokens.panel-inspector-min, root.width * 0.45);
+            }
+            if root.show-fields && root.mode == 2: TemplateApply {
+                // The user's width, never narrower than the content.
+                preferred-width: root.single ? root.width : root.inspector-width;
+                horizontal-stretch: root.single ? 1 : 0;
+            }
+            if root.show-fields && root.mode != 2 && !root.open: InspectorSkeleton {
+                // The user's width, never narrower than the content.
+                preferred-width: root.single ? root.width : root.inspector-width;
+                horizontal-stretch: root.single ? 1 : 0;
+            }
+            if root.show-fields && root.open: Inspector {
+                // The user's width, never narrower than the content.
+                preferred-width: root.single ? root.width : root.inspector-width;
+                horizontal-stretch: root.single ? 1 : 0;
+            }
         }
     }
+    if OverlayUi.adding: WidgetLibrary {}
+    if OverlayUi.menu-open: WidgetMenu {}
 }
