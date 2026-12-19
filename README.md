@@ -33,7 +33,7 @@ GD View Live 0.3.0 is a native Windows app. It is under active development and h
 ## What it does
 
 - Read Twitch and YouTube chat in one list on the **Stream** screen.
-- Reply once, and the reply goes to every connected chat that can send.
+- Write once to every connected chat that can send, or to one chat. A reply to a message goes to the chat of that message.
 - Connect each channel in Website mode or in API mode. Website mode signs in through Microsoft Edge and needs no developer app. API mode uses the official platform API.
 - Show the stream title, category and viewer count of each channel, and edit them where the platform allows it.
 - Send the chat overlay to OBS as a browser source. Choose Cards or Log, set the look per platform and filter the messages the overlay shows.
@@ -52,7 +52,7 @@ The app runs on Windows 10 and 11 x64.
 
 ## Data and limits
 
-Settings, chat history and platform sign-ins stay on your computer, in `%APPDATA%\GD View Live`. Tokens and website sessions are encrypted with Windows DPAPI for your Windows user. Uninstall keeps this folder. The app sends account data only to the platform it belongs to.
+Settings, logs and platform sign-ins stay on your computer, in `%APPDATA%\GD View Live`. Tokens and website sessions are encrypted with Windows DPAPI for your Windows user. Uninstall keeps this folder. The app sends account data only to the platform it belongs to.
 
 API mode uses the GD View Live Twitch app and Google project. You can enter your own client ID in **Settings > Platform apps**.
 
