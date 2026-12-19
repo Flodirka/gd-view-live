@@ -1150,6 +1150,44 @@ mod tests {
         .unwrap_or_else(|_| panic!("no {state:?} for source {}", id.0))
     }
 
+    /// Test message from the editor reaches the overlay channel through the hub.
+    #[tokio::test]
+    async fn a_test_message_goes_to_the_overlay_channel() {
+        let dir = settings::temp_profile("runtime-test-message");
+        let _ = std::fs::remove_dir_all(&dir);
+        let handle = start_with_adapters(
+            CoreConfig {
+                profile: Some(dir.clone()),
+                relay_port: Some(0),
+                overlay_port: Some(0),
+                overlay_root: Some(dir.clone()),
+                test_control_port: None,
+            },
+            vec![],
+        )
+        .unwrap();
+        let mut events = handle.subscribe();
+        handle
+            .test_message(
+                json!({ "chatname": "Viewer", "chatmessage": "sample", "textonly": true }),
+            )
+            .await
+            .unwrap();
+        let payload = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(CoreEvent::Message { payload, .. }) = events.recv().await {
+                    return payload;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(payload["chatmessage"], json!("sample"));
+        assert_eq!(payload["out"], json!(4));
+        handle.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A sign-out restarts the running sources of that adapter and mode, so
     /// none keeps the removed credential; other modes keep running.
     #[tokio::test]

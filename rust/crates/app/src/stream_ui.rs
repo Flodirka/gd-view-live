@@ -282,11 +282,20 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     bind!(ui, this, on_pick_thumbnail, move || this.pick_thumbnail());
     bind!(ui, this, on_save_details, move || this.save_details());
     bind!(ui, this, on_test_message, move || {
-        this.stream.borrow_mut().apply(crate::stream::StreamUpdate::Message {
-            source: None,
-            payload: serde_json::json!({"chatname":this.locale.t("shell.test_message"),"chatmessage":this.locale.t("shell.incoming_messages_will_appear_here"),"textonly":true}),
+        let payload = serde_json::json!({"chatname":this.locale.t("shell.test_message"),"chatmessage":this.locale.t("shell.incoming_messages_will_appear_here"),"textonly":true});
+        let this = Rc::clone(&this);
+        // The hub sends it to Stream and to the overlays; without the hub only Stream shows it.
+        let _ = slint::spawn_local(async move {
+            if this.core.test_message(payload.clone()).await.is_err() {
+                this.stream
+                    .borrow_mut()
+                    .apply(crate::stream::StreamUpdate::Message {
+                        source: None,
+                        payload,
+                    });
+                this.publish_rows();
+            }
         });
-        this.publish_rows();
     });
     bind!(ui, this, on_clear_chat, move || {
         this.stream.borrow_mut().clear_chat();
@@ -779,9 +788,11 @@ impl Presentation {
         if ui.get_saving() || !ui.get_thumbnail_editable() {
             return;
         }
-        let Some(path) =
-            crate::file_pick::image(owner_handle(&window), &self.locale.t("stream.images"))
-        else {
+        let Some(path) = crate::file_pick::image(
+            crate::file_pick::owner(&window),
+            &self.locale.t("stream.images"),
+            crate::file_pick::THUMBNAIL,
+        ) else {
             return;
         };
         // The source's declared limits decide which file it takes.
@@ -1266,19 +1277,6 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_remove_tag(text("stream.remove_tag"));
     strings.set_uptime(text("stream.uptime"));
     strings.set_likes(text("stream.likes"));
-}
-
-/// The native handle of the window, for dialogs it owns; 0 when unknown.
-fn owner_handle(window: &AppWindow) -> isize {
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .window()
-        .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
-            _ => 0,
-        })
-        .unwrap_or(0)
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {

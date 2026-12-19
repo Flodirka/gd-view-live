@@ -23,22 +23,15 @@
 		return value !== null && typeof value === 'object' && !Array.isArray(value);
 	}
 
-	// Shared by every layout: group shapes and filters. A layout adds its own checks in validate().
+	// Shared by every layout: group shapes. A layout adds its own checks in validate().
+	// An overlay has no message filters of its own (docs/OVERLAYS.md).
 	function validSettings(settings, layout) {
 		if (!isObject(settings)) return false;
 		var fields = root.GDVOverlaySchema.fields;
 		if (Object.keys(fields).some(function (group) {
 			return group !== 'root' && group in settings && !isObject(settings[group]);
 		})) return false;
-		if (layout.validate && !layout.validate(settings)) return false;
-		var filters = settings.filters || {};
-		return Object.keys(fields.filters).every(function (key) {
-			if (!(key in filters)) return true;
-			var value = filters[key], type = fields.filters[key][0];
-			if (type === 'list') return Array.isArray(value) && value.every(function (entry) { return typeof entry === 'string'; });
-			if (type === 'number') return Number.isFinite(value) && value >= fields.filters[key][2];
-			return typeof value === type;
-		});
+		return !layout.validate || layout.validate(settings);
 	}
 
 	function start(container, legacy) {
@@ -108,7 +101,7 @@
 			}
 			if (data.overlayNinja && typeof data.overlayNinja === 'object') data = data.overlayNinja;
 			if (ready) overlay.add(data);
-			// During refresh, keep only messages that pass the last known filters.
+			// During refresh, keep only messages the last known settings accept.
 			else if (pendingMessages && (hasSettings ? overlay.accepts(data) : !layout.buffers || layout.buffers(data))) {
 				pendingMessages.push(data);
 				if (pendingMessages.length > pendingLimit) pendingMessages.shift();
@@ -119,6 +112,9 @@
 			root.addEventListener('message', function (event) {
 				if (event.source !== root.parent || !event.data) return;
 				if (event.data.gdvPreview !== undefined) receive(event.data.gdvPreview);
+				// The editor's Templates page tries a template; null draws the saved settings again.
+				if (event.data.gdvTry === null) refresh();
+				else if (event.data.gdvTry && validSettings(event.data.gdvTry, layout)) overlay.setVisual(event.data.gdvTry);
 				if (legacy && event.data.gdvVisual) overlay.setVisual(legacyVisual(event.data.gdvVisual));
 			});
 		}

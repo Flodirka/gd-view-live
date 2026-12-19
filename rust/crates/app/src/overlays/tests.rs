@@ -84,12 +84,10 @@ async fn widget_url_resolves_to_the_running_overlay_and_its_settings() {
         .await
         .unwrap();
     assert!(editor.set("chat", "view", json!("unknown")).is_err());
-    assert!(editor.set("filters", "muted", json!("not a list")).is_err());
     assert!(editor.set("root", "size", json!(0)).is_err());
     assert!(editor.set("root", "name", json!("overwritten")).is_err());
     editor.set("chat", "view", json!("Log")).unwrap();
     editor.set("root", "size", json!(24)).unwrap();
-    editor.set("filters", "hideCommands", json!(true)).unwrap();
     editor.save(&core).await.unwrap();
     let style = editor.save_style(&core, "Stream").await.unwrap();
     editor.reset();
@@ -104,10 +102,8 @@ async fn widget_url_resolves_to_the_running_overlay_and_its_settings() {
     assert_eq!(saved["layout"], "chat");
     assert_eq!(saved["chat"]["view"], "Log");
     assert_eq!(saved["size"], 32);
-    assert_eq!(saved["filters"]["hideCommands"], true);
     assert_eq!(style["values"]["size"], 24);
     assert!(style["values"].get("name").is_none());
-    assert!(style["values"].get("filters").is_none());
     let copy = editor.duplicate(&core, "Copy").await.unwrap();
     assert_ne!(copy, editor.id());
     assert_eq!(

@@ -1,9 +1,8 @@
 import { Tokens, Theme } from "tokens.slint";
-import { ComboBox } from "std-widgets.slint";
 import { PortsUi, PortsStrings, PortView } from "ports.slint";
 import { PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
 import { IconName, Icons } from "icons.slint";
-import { Button, ButtonKind, Icon, EmptyState } from "parts.slint";
+import { Badge, BadgeTone, Button, ButtonKind, ColorSwatch, ResetButton, Card, CardKind, Dialog, Divider, Icon, EmptyState, Group, Label, Switch, TextRole, Heading, Note, PlatformIcon, ScrollArea, ScrollThumb, Segment, Select, SettingsButton, SettingsInput, StatusMark } from "parts.slint";
 import { ObsStrings, ObsUi, PlatformMark, SetupStrings, SetupUi, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView } from "sources.slint";
 
 export struct PlatformAppView {
@@ -48,32 +47,6 @@ export global SettingsStrings {
     in property <string> retry;
 }
 
-export component SettingsButton inherits Button {
-    show-icon: false;
-    focusable: true;
-    @children
-}
-
-// A segmented control: one Segment per option inside a Group.
-export component Segment inherits SettingsButton {
-    kind: ButtonKind.ghost;
-    radius-left: Tokens.radius-sm;
-    radius-right: Tokens.radius-sm;
-    min-width: 0;
-    @children
-}
-
-export component Group inherits Rectangle {
-    border-width: Tokens.line-hairline;
-    border-color: Tokens.line-soft;
-    border-radius: Tokens.radius-md;
-    HorizontalLayout {
-        padding: Tokens.space-1;
-        spacing: Tokens.line-indicator;
-        @children
-    }
-}
-
 component SettingsTopic inherits SettingsButton {
     in property <bool> wrap-label;
     kind: ButtonKind.ghost;
@@ -113,73 +86,6 @@ component SettingsContent inherits VerticalLayout {
     @children
 }
 
-export component Heading inherits Text {
-    color: Tokens.text-strong;
-    font-size: Tokens.font-size-h3;
-    font-weight: Tokens.font-weight-h3;
-    wrap: word-wrap;
-}
-
-export component Note inherits Text {
-    color: Tokens.text-muted;
-    font-size: Tokens.font-size-small;
-    wrap: word-wrap;
-}
-
-export component SettingsInput inherits Rectangle {
-    in property <string> label;
-    in property <string> placeholder;
-    in property <bool> search-icon;
-    property <length> inset: Tokens.space-2 + (root.search-icon ? Tokens.icon-ui + Tokens.space-1 : 0);
-    if root.search-icon: Icon {
-        name: IconName.search;
-        x: Tokens.space-2;
-        y: (root.height - self.height) / 2;
-        color: Tokens.text-muted;
-    }
-    in property <bool> masked;
-    in property <bool> enabled: true;
-    in property <bool> read-only;
-    in-out property <string> text <=> field.text;
-    forward-focus: field;
-
-    height: Tokens.control-height;
-    border-radius: Tokens.radius-md;
-    background: Tokens.surface-overlay;
-    border-width: field.has-focus ? Tokens.line-indicator : Tokens.line-hairline;
-    border-color: field.has-focus ? Tokens.focus-ring : Tokens.line-input;
-
-    Text {
-        x: root.inset;
-        width: parent.width - root.inset - Tokens.space-2;
-        text: root.text == "" ? root.placeholder : "";
-        color: Tokens.text-faint;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    field := TextInput {
-        x: root.inset;
-        width: parent.width - root.inset - Tokens.space-2;
-        height: parent.height;
-        single-line: true;
-        enabled: root.enabled;
-        read-only: root.read-only;
-        input-type: {
-            if root.masked { return InputType.password; }
-            return InputType.text;
-        }
-        font-size: Tokens.font-size-ui;
-        color: Tokens.text-body;
-        selection-background-color: Tokens.accent;
-        selection-foreground-color: Tokens.text-on-accent;
-        vertical-alignment: center;
-        accessible-role: text-input;
-        accessible-label: root.label;
-        accessible-placeholder-text: root.placeholder;
-    }
-}
-
 component CredentialField inherits VerticalLayout {
     in property <string> label;
     in property <string> help;
@@ -187,11 +93,9 @@ component CredentialField inherits VerticalLayout {
     in-out property <string> text <=> input.text;
 
     spacing: Tokens.space-1;
-    Text {
+    Label { role: TextRole.ui;
         text: root.label;
         color: Tokens.text-body;
-        font-size: Tokens.font-size-ui;
-        font-weight: Tokens.font-weight-ui;
     }
     HorizontalLayout {
         spacing: Tokens.space-2;
@@ -210,36 +114,13 @@ component CredentialField inherits VerticalLayout {
     if root.help != "": Note { text: root.help; }
 }
 
-component Badge inherits Rectangle {
-    in property <bool> saved;
-    horizontal-stretch: 0;
-    border-radius: Tokens.radius-full;
-    background: root.saved ? Tokens.badge-success-bg : Tokens.badge-neutral-bg;
-
-    HorizontalLayout {
-        padding-left: Tokens.space-2;
-        padding-right: Tokens.space-2;
-        padding-top: Tokens.space-1;
-        padding-bottom: Tokens.space-1;
-        Text {
-            text: root.saved ? SettingsStrings.saved : SettingsStrings.not-set;
-            color: root.saved ? Tokens.badge-success-fg : Tokens.badge-neutral-fg;
-            font-size: Tokens.font-size-caption;
-        }
-    }
-}
-
-component PlatformAppCard inherits Rectangle {
+component PlatformAppCard inherits Card {
     in property <PlatformAppView> app;
     in property <bool> enabled;
     callback edit();
     callback remove();
     callback retry();
-
-    background: Tokens.surface-raised;
-    border-color: Tokens.line-soft;
-    border-width: Tokens.line-hairline;
-    border-radius: Tokens.radius-md;
+    kind: CardKind.surface;
 
     VerticalLayout {
         padding: Tokens.space-4;
@@ -259,12 +140,12 @@ component PlatformAppCard inherits Rectangle {
                 text: SettingsStrings.client-id;
                 vertical-alignment: center;
             }
-            if root.app.needs-id: Badge { saved: root.app.id-set; }
+            if root.app.needs-id: Badge { text: root.app.id-set ? SettingsStrings.saved : SettingsStrings.not-set; tone: root.app.id-set ? BadgeTone.success : BadgeTone.neutral; }
             if root.app.needs-secret: Note {
                 text: SettingsStrings.client-secret;
                 vertical-alignment: center;
             }
-            if root.app.needs-secret: Badge { saved: root.app.secret-set; }
+            if root.app.needs-secret: Badge { text: root.app.secret-set ? SettingsStrings.saved : SettingsStrings.not-set; tone: root.app.secret-set ? BadgeTone.success : BadgeTone.neutral; }
         }
         if root.app.status-error != "": Note { text: root.app.status-error; }
         HorizontalLayout {
@@ -289,120 +170,12 @@ component PlatformAppCard inherits Rectangle {
     }
 }
 
-export component PlatformIcon inherits Rectangle {
-    in property <PlatformMark> mark;
-    in property <bool> monochrome;
-    width: Tokens.icon-ui;
-    height: Tokens.icon-ui;
-    if root.mark.path != "": Path {
-        commands: root.mark.path;
-        viewbox-width: Icons.grid;
-        viewbox-height: Icons.grid;
-        fill: root.monochrome ? Tokens.text-muted : Theme.dark ? root.mark.dark : root.mark.light;
-        fill-rule: evenodd;
-    }
-    if root.mark.path == "": Icon {
-        name: IconName.globe;
-        color: Tokens.text-muted;
-    }
-}
-
-component SourceSwitch inherits SettingsButton {
-    in property <bool> checked;
-    kind: ButtonKind.ghost;
-    icon-only: true;
-    accessible-role: checkbox;
-    accessible-checkable: true;
-    accessible-checked: root.checked;
-    height: max(Tokens.control-height, label.preferred-height + Tokens.space-2);
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        Rectangle {
-            width: Tokens.control-height + Tokens.space-1;
-            height: Tokens.line-height-ui;
-            y: (parent.height - self.height) / 2;
-            background: root.checked ? Tokens.accent : Tokens.surface-hover;
-            border-color: Tokens.line-input;
-            border-width: Tokens.line-hairline;
-            border-radius: Tokens.radius-full;
-            Rectangle {
-                width: Tokens.font-size-ui;
-                height: self.width;
-                y: (parent.height - self.height) / 2;
-                x: root.checked ? parent.width - self.width - self.y : self.y;
-                background: root.checked ? Tokens.text-on-accent : Tokens.text-body;
-                border-radius: Tokens.radius-full;
-                animate x { duration: Tokens.duration-fast; easing: ease-out; }
-            }
-        }
-        label := Note {
-            text: root.text;
-            color: Tokens.text-body;
-            font-size: Tokens.font-size-ui;
-            font-weight: Tokens.font-weight-label-strong;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-    }
-}
-
-component SourceTag inherits Rectangle {
-    in property <string> label;
-    background: Tokens.badge-neutral-bg;
-    border-radius: Tokens.radius-full;
-    horizontal-stretch: 0;
-    HorizontalLayout {
-        padding-left: Tokens.space-2;
-        padding-right: Tokens.space-2;
-        padding-top: Tokens.space-1;
-        padding-bottom: Tokens.space-1;
-        Text {
-            text: root.label;
-            color: Tokens.badge-neutral-fg;
-            font-size: Tokens.font-size-caption;
-        }
-    }
-}
-
-export component StatusMark inherits HorizontalLayout {
-    in property <string> label;
-    in property <bool> connected;
-    in property <bool> small: true;
-    in property <color> dot-color: root.connected ? Tokens.color-success : Tokens.text-faint;
-
-    alignment: start;
-    spacing: Tokens.space-1;
-    horizontal-stretch: 0;
-    accessible-role: text;
-    accessible-label: root.label;
-    Rectangle {
-        width: 2 * Tokens.space-1 - Tokens.line-hairline;
-        height: self.width;
-        y: (parent.height - self.height) / 2;
-        border-radius: Tokens.radius-full;
-        background: root.dot-color;
-    }
-    Text {
-        text: root.label;
-        color: root.connected ? Tokens.badge-success-fg : Tokens.text-muted;
-        font-size: root.small ? Tokens.font-size-caption : Tokens.font-size-small;
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-}
-
-component SummaryPanel inherits Rectangle {
-    background: Tokens.surface-raised;
-    border-color: Tokens.line-soft;
-    border-width: Tokens.line-hairline;
-    border-radius: Tokens.radius-lg;
-    @children
-}
-
-component SummaryRule inherits Rectangle {
-    height: Tokens.line-hairline;
-    background: Tokens.line-soft;
+// One row of a Setup summary panel; empty, platform and widget rows share it.
+component SummaryRow inherits HorizontalLayout {
+    height: Tokens.control-height + Tokens.tab-gap;
+    padding-left: Tokens.space-4;
+    padding-right: Tokens.dock-gap;
+    spacing: Tokens.dock-gap;
 }
 
 component SummaryIconButton inherits Button {
@@ -417,45 +190,24 @@ component SummaryIconButton inherits Button {
 
 component SummaryAddButton inherits SummaryIconButton {
     kind: ButtonKind.normal;
-    outlined: false;
     ink: Tokens.text-accent;
     icon: IconName.plus;
-    Rectangle {
-        border-radius: Tokens.radius-md;
-        border-width: Tokens.line-hairline;
-        border-color: Tokens.line-soft;
-    }
 }
 
-component SummaryHeading inherits Heading {
-    font-size: Tokens.font-size-ui;
-    font-weight: Tokens.font-weight-display;
-    vertical-alignment: center;
-}
-
-component SummaryTitle inherits SummaryHeading {
-    horizontal-stretch: 1;
-    min-width: 0;
-    wrap: no-wrap;
-    overflow: elide;
-}
-
-component SummaryEmpty inherits SummaryPanel {
+component SummaryEmpty inherits Card {
     in property <IconName> icon;
     in property <string> title;
 
-    HorizontalLayout {
-        min-height: Tokens.control-height + Tokens.space-5;
-        padding: Tokens.space-3;
-        spacing: Tokens.space-2;
+    // A Card takes its height from a child layout, not from a fixed height.
+    VerticalLayout { SummaryRow {
         alignment: center;
         Icon {
             name: root.icon;
             color: Tokens.text-muted;
             y: (parent.height - self.height) / 2;
         }
-        SummaryHeading { text: root.title; color: Tokens.text-muted; }
-    }
+        Label { role: TextRole.label-strong; vertical-alignment: center; text: root.title; color: Tokens.text-muted; }
+    } }
 }
 
 component SourceSummary inherits VerticalLayout {
@@ -465,11 +217,7 @@ component SourceSummary inherits VerticalLayout {
     callback edit();
     callback remove();
 
-    HorizontalLayout {
-        min-height: Tokens.control-height + Tokens.tab-gap;
-        padding-left: Tokens.space-4;
-        padding-right: Tokens.dock-gap;
-        spacing: Tokens.dock-gap;
+    SummaryRow {
         PlatformIcon {
             mark: root.source.mark;
             monochrome: true;
@@ -479,17 +227,15 @@ component SourceSummary inherits VerticalLayout {
             min-width: 0;
             horizontal-stretch: 1;
             alignment: center;
-            SummaryTitle { text: root.source.title; }
-            if root.source.channel != "" && root.source.channel != root.source.title: Text {
+            Label { role: TextRole.ui; color: Tokens.text-strong; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; text: root.source.title; }
+            if root.source.channel != "" && root.source.channel != root.source.title: Label { role: TextRole.caption;
                 text: root.source.channel;
                 color: Tokens.text-muted;
-                font-size: Tokens.font-size-caption;
                 overflow: elide;
             }
         }
-        Text {
+        Label { role: TextRole.caption;
             text: root.source.mode;
-            font-size: Tokens.font-size-caption;
             color: Tokens.text-muted;
             vertical-alignment: center;
         }
@@ -548,10 +294,10 @@ component PlatformsList inherits VerticalLayout {
         icon: IconName.plug;
         title: SourceStrings.none-connected;
     }
-    if SourceUi.rows.length > 0: SummaryPanel {
+    if SourceUi.rows.length > 0: Card {
         VerticalLayout {
             for source[index] in SourceUi.rows: VerticalLayout {
-                if index > 0: SummaryRule {}
+                if index > 0: Divider {}
                 SourceSummary {
                     source: source;
                     management: root.management;
@@ -586,15 +332,12 @@ export component SetupPage inherits Flickable {
             spacing: Tokens.space-1;
             Heading {
                 text: SourceStrings.setup;
-                font-size: Tokens.font-size-h3 - 2 * Tokens.line-hairline;
-                font-weight: Tokens.font-weight-display;
             }
-            Note {
+            Note { role: TextRole.ui;
                 text: SourceStrings.setup-help;
-                font-size: Tokens.font-size-ui;
             }
         }
-        SummaryPanel {
+        Card {
             height: Tokens.control-height + Tokens.tab-gap + 2 * Tokens.line-hairline;
             HorizontalLayout {
                 padding-left: Tokens.space-4;
@@ -605,7 +348,7 @@ export component SetupPage inherits Flickable {
                     color: Tokens.text-muted;
                     y: (parent.height - self.height) / 2;
                 }
-                SummaryTitle { text: SourceStrings.obs; }
+                Label { role: TextRole.ui; color: Tokens.text-strong; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; text: SourceStrings.obs; }
                 StatusMark { label: SetupUi.obs-status; connected: SetupUi.obs-connected; }
                 SettingsButton {
                     text: SetupUi.obs-configured ? SetupStrings.configure : SetupStrings.connect-obs;
@@ -627,7 +370,7 @@ export component SetupPage inherits Flickable {
                 HorizontalLayout {
                     spacing: Tokens.space-2;
                     alignment: start;
-                    SummaryHeading { text: SourceStrings.platforms; }
+                    Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.platforms; }
                     SummaryAddButton {
                         text: SourceStrings.add;
                         enabled: SourceUi.loaded && !SourceUi.busy;
@@ -645,7 +388,7 @@ export component SetupPage inherits Flickable {
                 HorizontalLayout {
                     spacing: Tokens.space-2;
                     alignment: start;
-                    SummaryHeading { text: SourceStrings.widgets; }
+                    Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.widgets; }
                     SummaryAddButton {
                         text: SetupStrings.add-widget;
                         enabled: SetupUi.widgets-loaded;
@@ -658,21 +401,17 @@ export component SetupPage inherits Flickable {
                     icon: IconName.monitor;
                     title: SetupStrings.no-widgets;
                 }
-                if SetupUi.widgets.length > 0: SummaryPanel {
+                if SetupUi.widgets.length > 0: Card {
                     VerticalLayout {
                         for widget[index] in SetupUi.widgets: VerticalLayout {
-                            if index > 0: SummaryRule {}
-                            HorizontalLayout {
-                                min-height: Tokens.control-height + Tokens.tab-gap;
-                                padding-left: Tokens.space-4;
-                                padding-right: Tokens.dock-gap;
-                                spacing: Tokens.dock-gap;
+                            if index > 0: Divider {}
+                            SummaryRow {
                                 Icon {
                                     name: IconName.message-square;
                                     color: Tokens.text-muted;
                                     y: (parent.height - self.height) / 2;
                                 }
-                                SummaryTitle { text: widget.title; }
+                                Label { role: TextRole.ui; color: Tokens.text-strong; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; text: widget.title; }
                                 StatusMark { label: widget.status; connected: widget.connected; }
                                 SummaryIconButton {
                                     y: (parent.height - self.height) / 2;
@@ -686,6 +425,12 @@ export component SetupPage inherits Flickable {
                 }
             }
         }
+    }
+    ScrollThumb {
+        content-y: root.content-y;
+        content-height: root.content-height;
+        view-width: root.width;
+        view-height: root.height;
     }
 }
 
@@ -753,7 +498,7 @@ component SourcesPage inherits Rectangle {
         SourceUi.open-editor("", 0);
     }
 
-    Flickable {
+    sources-scroll := Flickable {
         x: 0;
         y: 0;
         width: root.width;
@@ -772,10 +517,8 @@ component SourcesPage inherits Rectangle {
                 spacing: Tokens.space-1;
                 Heading {
                     text: SourceStrings.platforms;
-                    font-size: Tokens.font-size-h3 - 2 * Tokens.line-hairline;
-                    font-weight: Tokens.font-weight-display;
                 }
-                Note { text: SourceStrings.platforms-help; font-size: Tokens.font-size-ui; }
+                Note { role: TextRole.ui; text: SourceStrings.platforms-help;}
             }
             HorizontalLayout {
                 alignment: start;
@@ -799,315 +542,270 @@ component SourcesPage inherits Rectangle {
                 }
             }
         }
+        ScrollThumb {
+            content-y: sources-scroll.content-y;
+            content-height: sources-scroll.content-height;
+            view-width: sources-scroll.width;
+            view-height: sources-scroll.height;
+        }
     }
 
-    if SourceUi.editor != 0: Rectangle {
+    if SourceUi.editor != 0: Dialog {
+        property <int> step: SourceUi.editor;
         // Cover the dock and the Settings sidebar as well as the source list.
         x: -root.x;
         y: -Tokens.dock-height;
         width: root.width + root.x;
         height: root.height + Tokens.dock-height;
-        background: Tokens.color-surface-0.darker(60%).transparentize(50%);
-        TouchArea {}
-        dialog := FocusScope {
-            property <int> step: SourceUi.editor;
-
-            width: min(parent.width - 2 * Tokens.space-4, 5 * Tokens.space-9 - Tokens.line-height-ui);
-            height: min(parent.height - 2 * Tokens.space-4, form.preferred-height);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            init => { if self.step != 1 { self.focus(); } }
-            // The picker and form replace the focused button when the step changes.
-            changed step => { if self.step != 1 { self.focus(); } }
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape && !SourceUi.busy && !SourceUi.signing-in {
-                    root.close();
-                    return accept;
+        title: SourceUi.editor == 1 ? SourceStrings.add
+            : SourceUi.editor == 3 ? SourceStrings.confirm-remove
+            : root.source-id == "" ? root.adapter.connect-title : root.adapter.edit-title;
+        close-label: SettingsStrings.cancel;
+        panel-width: 5 * Tokens.space-9 - Tokens.line-height-ui;
+        busy: SourceUi.busy || SourceUi.signing-in;
+        // The picker focuses its search field.
+        autofocus: self.step != 1;
+        // The picker and form replace the focused button when the step changes.
+        changed step => { if self.step != 1 { self.hold-focus(); } }
+        close => { root.close(); }
+        ScrollArea {
+            spacing: Tokens.space-3;
+            if SourceUi.editor == 1: picker := VerticalLayout {
+                property <[SourcePickerView]> results: SourceUi.filter-platforms(SourceUi.picker, search.text, picker.category);
+                property <int> category;
+                changed results => { platform-list.content-y = 0; }
+                spacing: Tokens.space-3;
+                search := SettingsInput {
+                    label: SourceStrings.find;
+                    placeholder: SourceStrings.find;
+                    search-icon: true;
+                    background: Tokens.surface-raised;
+                    height: Tokens.control-height + Tokens.space-1;
+                    init => { self.focus(); }
                 }
-                return reject;
-            }
-
-            Rectangle {
-                background: Tokens.surface-overlay;
-                border-radius: Tokens.radius-lg;
-                border-color: Tokens.line-control;
-                border-width: Tokens.line-hairline;
-
-                Flickable {
-                    mouse-drag-pan-enabled: false;
-                    content-height: form.preferred-height;
-                    content-width: self.width;
-                    form := VerticalLayout {
-                        width: parent.width;
-                        padding: Tokens.space-4 + Tokens.line-hairline;
-                        spacing: Tokens.space-3;
-                        alignment: start;
+                VerticalLayout {
+                    spacing: Tokens.space-1;
+                    Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.category; }
+                    Select {
+                        choices: SourceStrings.categories;
+                        current: picker.category;
+                        label: SourceStrings.category;
+                        picked(at) => { picker.category = at; }
+                    }
+                }
+                if picker.results.length == 0: Note { text: SourceStrings.no-platforms; }
+                platform-list := ScrollArea {
+                    height: min(self.content-height, 7 * Tokens.space-7 - Tokens.space-3);
+                    spacing: 2 * Tokens.line-hairline;
+                    for platform in picker.results: SettingsButton {
+                        text: platform.title;
+                        accessible-description: platform.adapter-index < 0 ? SourceStrings.coming-later : "";
+                        icon-only: true;
+                        enabled: platform.adapter-index >= 0;
+                        kind: ButtonKind.ghost;
+                        height: Tokens.control-height + Tokens.space-3;
+                        clicked => { root.choose(platform.adapter-index); }
                         HorizontalLayout {
-                            spacing: Tokens.space-2;
-                            Heading {
+                            padding-left: Tokens.space-3;
+                            padding-right: Tokens.space-3;
+                            spacing: Tokens.space-4;
+                            PlatformIcon {
+                                mark: platform.mark;
+                                monochrome: true;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Note { role: TextRole.label-strong;
+                                text: platform.title;
+                                color: Tokens.text-body;
                                 horizontal-stretch: 1;
-                                font-size: Tokens.font-size-body-l;
-                                font-weight: Tokens.font-weight-display;
                                 vertical-alignment: center;
-                                text: SourceUi.editor == 1 ? SourceStrings.add
-                                    : SourceUi.editor == 3 ? SourceStrings.confirm-remove
-                                    : root.source-id == "" ? root.adapter.connect-title : root.adapter.edit-title;
                             }
-                            Button {
-                                width: Tokens.control-height;
-                                icon-only: true;
-                                icon: IconName.x;
-                                focusable: true;
-                                kind: ButtonKind.ghost;
-                                text: SettingsStrings.cancel;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                clicked => { root.close(); }
+                            if platform.limited: Badge { text: SourceStrings.limited; }
+                            if platform.adapter-index < 0: Note {
+                                text: SourceStrings.coming-later;
+                                vertical-alignment: center;
+                            }
+                            Icon {
+                                name: IconName.chevron-right;
+                                color: Tokens.text-muted;
+                                size: Tokens.font-size-ui;
+                                y: (parent.height - self.height) / 2;
                             }
                         }
-                        Rectangle { height: Tokens.line-hairline; background: Tokens.line-soft; }
-                        if SourceUi.editor == 1: picker := VerticalLayout {
-                            property <[SourcePickerView]> results: SourceUi.filter-platforms(SourceUi.picker, search.text, category.current-index);
-                            changed results => { platform-list.content-y = 0; }
-                            spacing: Tokens.space-3;
-                            search := SettingsInput {
-                                label: SourceStrings.find;
-                                placeholder: SourceStrings.find;
-                                search-icon: true;
-                                background: Tokens.surface-raised;
-                                height: Tokens.control-height + Tokens.space-1;
-                                init => { self.focus(); }
-                            }
-                            VerticalLayout {
-                                spacing: Tokens.space-1;
-                                SummaryHeading { text: SourceStrings.category; }
-                                category := ComboBox {
-                                    model: SourceStrings.categories;
-                                    accessible-label: SourceStrings.category;
-                                    height: Tokens.control-height;
-                                }
-                            }
-                            if picker.results.length == 0: Note { text: SourceStrings.no-platforms; }
-                            platform-list := Flickable {
-                                height: min(rows.preferred-height, 7 * Tokens.space-7 - Tokens.space-3);
-                                content-height: rows.preferred-height;
-                                content-width: self.width;
-                                mouse-drag-pan-enabled: false;
-                                rows := VerticalLayout {
-                                    width: parent.width;
-                                    spacing: 2 * Tokens.line-hairline;
-                                    for platform in picker.results: SettingsButton {
-                                        text: platform.title;
-                                        accessible-description: platform.adapter-index < 0 ? SourceStrings.coming-later : "";
-                                        icon-only: true;
-                                        enabled: platform.adapter-index >= 0;
-                                        kind: ButtonKind.ghost;
-                                        height: Tokens.control-height + Tokens.space-3;
-                                        clicked => { root.choose(platform.adapter-index); }
-                                        HorizontalLayout {
-                                            padding-left: Tokens.space-3;
-                                            padding-right: Tokens.space-3;
-                                            spacing: Tokens.space-4;
-                                            PlatformIcon {
-                                                mark: platform.mark;
-                                                monochrome: true;
-                                                y: (parent.height - self.height) / 2;
-                                            }
-                                            Note {
-                                                text: platform.title;
-                                                font-size: Tokens.font-size-ui;
-                                                font-weight: Tokens.font-weight-label-strong;
-                                                color: Tokens.text-body;
-                                                horizontal-stretch: 1;
-                                                vertical-alignment: center;
-                                            }
-                                            if platform.limited: SourceTag { label: SourceStrings.limited; }
-                                            if platform.adapter-index < 0: Note {
-                                                text: SourceStrings.coming-later;
-                                                vertical-alignment: center;
-                                            }
-                                            Icon {
-                                                name: IconName.chevron-right;
-                                                color: Tokens.text-muted;
-                                                size: Tokens.font-size-ui;
-                                                y: (parent.height - self.height) / 2;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Note { text: SourceStrings.picker-help; height: max(self.preferred-height, Tokens.space-6); vertical-alignment: center; }
+                    }
+                }
+                Note { text: SourceStrings.picker-help; height: max(self.preferred-height, Tokens.space-6); vertical-alignment: center; }
+            }
+            if SourceUi.editor == 2: VerticalLayout {
+                spacing: Tokens.space-2;
+                HorizontalLayout {
+                    min-height: Tokens.control-height;
+                    spacing: Tokens.space-2;
+                    PlatformIcon {
+                        mark: root.adapter.mark;
+                        monochrome: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if root.mode.signed-in && root.mode.account != "": Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center;
+                        overflow: elide;
+                        text: root.mode.channel-from-signin && root.mode-index == root.original-mode-index && root.channel != ""
+                            ? root.channel : root.mode.account;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.mode.sign-in: StatusMark {
+                        label: root.mode.signed-in ? SourceStrings.signed-in : SourceStrings.sign-in-required;
+                        connected: root.mode.signed-in;
+                    }
+                }
+                Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.row-name; }
+                SettingsInput {
+                    text <=> root.row-name;
+                    height: Tokens.control-height + Tokens.space-1;
+                    border-color: Tokens.line-control;
+                    label: SourceStrings.row-name;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                }
+                if !root.mode.channel-from-signin: Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: root.adapter.input-label; }
+                if !root.mode.channel-from-signin: SettingsInput {
+                    text <=> root.channel;
+                    label: root.adapter.input-label;
+                    placeholder: root.adapter.input-label;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                }
+                Switch {
+                    text: SourceStrings.enabled;
+                    checked: root.collect;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                    toggle => { root.collect = !root.collect; }
+                }
+                if root.mode.send: Switch {
+                    text: SourceStrings.sending;
+                    checked: root.send;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                    toggle => { root.send = !root.send; }
+                }
+                Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.mode; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+                    for mode[index] in root.adapter.modes: SettingsButton {
+                        text: mode.title + (root.original-mode-index == index ? " " + SourceStrings.in-use : "");
+                        kind: ButtonKind.ghost;
+                        icon-only: true;
+                        enabled: !SourceUi.busy && !SourceUi.signing-in;
+                        clicked => {
+                            root.mode-index = index;
+                            SourceUi.notice = "";
+                            SourceUi.show-app-link = false;
                         }
-                        if SourceUi.editor == 2: VerticalLayout {
-                            spacing: Tokens.space-2;
-                            HorizontalLayout {
-                                min-height: Tokens.control-height;
-                                spacing: Tokens.space-2;
-                                PlatformIcon {
-                                    mark: root.adapter.mark;
-                                    monochrome: true;
-                                    y: (parent.height - self.height) / 2;
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                                if root.mode.signed-in: StatusMark {
-                                    label: SourceStrings.signed-in;
-                                    connected: true;
-                                }
+                        HorizontalLayout {
+                            padding-left: Tokens.space-1;
+                            padding-right: Tokens.space-1;
+                            spacing: Tokens.space-1;
+                            Label { role: TextRole.label-strong;
+                                text: mode.title;
+                                color: index == root.mode-index ? Tokens.text-strong : Tokens.text-muted;
+                                vertical-alignment: center;
                             }
-                            if root.mode.signed-in && root.mode.account != "": SummaryHeading {
-                                text: root.mode.channel-from-signin && root.mode-index == root.original-mode-index && root.channel != ""
-                                    ? root.channel : root.mode.account;
-                            }
-                            SummaryHeading { text: SourceStrings.row-name; }
-                            SettingsInput {
-                                text <=> root.row-name;
-                                height: Tokens.control-height + Tokens.space-1;
-                                border-color: Tokens.line-control;
-                                label: SourceStrings.row-name;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                            }
-                            if !root.mode.channel-from-signin: SummaryHeading { text: root.adapter.input-label; }
-                            if !root.mode.channel-from-signin: SettingsInput {
-                                text <=> root.channel;
-                                label: root.adapter.input-label;
-                                placeholder: root.adapter.input-label;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                            }
-                            SourceSwitch {
-                                text: SourceStrings.enabled;
-                                checked: root.collect;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                clicked => { root.collect = !root.collect; }
-                            }
-                            if root.mode.send: SourceSwitch {
-                                text: SourceStrings.sending;
-                                checked: root.send;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                clicked => { root.send = !root.send; }
-                            }
-                            SummaryHeading { text: SourceStrings.mode; }
-                            HorizontalLayout {
-                                alignment: start;
-                                spacing: Tokens.space-2;
-                                for mode[index] in root.adapter.modes: SettingsButton {
-                                    text: mode.title + (root.original-mode-index == index ? " " + SourceStrings.in-use : "");
-                                    kind: ButtonKind.ghost;
-                                    icon-only: true;
-                                    enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                    clicked => {
-                                        root.mode-index = index;
-                                        SourceUi.notice = "";
-                                        SourceUi.show-app-link = false;
-                                    }
-                                    HorizontalLayout {
-                                        padding-left: Tokens.space-1;
-                                        padding-right: Tokens.space-1;
-                                        spacing: Tokens.space-1;
-                                        Text {
-                                            text: mode.title;
-                                            color: index == root.mode-index ? Tokens.text-strong : Tokens.text-muted;
-                                            font-size: Tokens.font-size-ui;
-                                            font-weight: Tokens.font-weight-label-strong;
-                                            vertical-alignment: center;
-                                        }
-                                        if root.original-mode-index == index: StatusMark {
-                                            label: SourceStrings.in-use;
-                                            connected: true;
-                                        }
-                                    }
-                                    if index == root.mode-index: Rectangle {
-                                        y: parent.height - self.height;
-                                        height: Tokens.line-indicator;
-                                        background: Tokens.accent;
-                                    }
-                                }
-                            }
-                            if root.mode.channel-from-signin && !root.mode.signed-in: Note {
-                                text: SourceStrings.account-channel;
-                            }
-                            if root.mode.sign-in: HorizontalLayout {
-                                spacing: Tokens.space-2;
-                                alignment: start;
-                                SettingsButton {
-                                    kind: root.mode.signed-in ? ButtonKind.ghost : ButtonKind.primary;
-                                    text: SourceUi.signing-in ? SettingsStrings.cancel
-                                        : root.mode.signed-in ? SourceStrings.sign-out : SourceStrings.sign-in;
-                                    enabled: !SourceUi.busy;
-                                    clicked => {
-                                        if SourceUi.signing-in {
-                                            SourceUi.cancel-sign-in(root.adapter.id, root.mode.id);
-                                        } else if root.mode.signed-in {
-                                            SourceUi.sign-out(root.adapter.id, root.mode.id);
-                                        } else {
-                                            SourceUi.sign-in(root.adapter.id, root.mode.id);
-                                        }
-                                    }
-                                }
-                                if SourceUi.accounts-error != "": SettingsButton {
-                                    text: SourceStrings.sign-out;
-                                    enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                    clicked => { SourceUi.sign-out(root.adapter.id, root.mode.id); }
-                                }
-                            }
-                            if SourceUi.accounts-error != "": Note { text: SourceUi.accounts-error; }
-                            if SourceUi.signing-in: Note { text: SourceStrings.waiting-sign-in; }
-                            if root.source-id == "" && root.mode.capabilities != "": Note { text: root.mode.capabilities; }
-                            if root.source-id == "" && root.mode.id == "api" && root.adapter.choice-key != "": SourceSwitch {
-                                text: root.adapter.choice-label;
-                                checked: root.choice;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                clicked => { root.choice = !root.choice; }
+                            if root.original-mode-index == index: StatusMark {
+                                label: SourceStrings.in-use;
+                                connected: true;
                             }
                         }
-                        if SourceUi.editor == 3: Note {
-                            text: SourceStrings.remove-description(root.source-title);
-                            color: Tokens.text-body;
-                            vertical-alignment: center;
-                            height: max(self.preferred-height, Tokens.space-5);
+                        if index == root.mode-index: Rectangle {
+                            y: parent.height - self.height;
+                            height: Tokens.line-indicator;
+                            background: Tokens.accent;
                         }
-                        if SourceUi.notice != "": Note { text: SourceUi.notice; }
-                        if SourceUi.editor == 2 && (root.mode.id == "api" || SourceUi.show-app-link): SettingsButton {
-                            text: SourceStrings.open-apps;
-                            clicked => { root.close(); root.open-apps(); }
-                        }
-                        if SourceUi.editor != 1: Rectangle {
-                            height: Tokens.line-hairline;
-                            background: Tokens.line-soft;
-                        }
-                        if SourceUi.editor != 1: HorizontalLayout {
-                            alignment: SourceUi.editor == 3 ? LayoutAlignment.end : LayoutAlignment.space-between;
-                            spacing: Tokens.space-2;
-                            if SourceUi.editor == 2 && root.source-id == "": SettingsButton {
-                                text: SourceStrings.back;
-                                kind: ButtonKind.ghost;
-                                horizontal-stretch: 0;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                clicked => { SourceUi.notice = ""; SourceUi.editor = 1; }
-                            }
-                            if SourceUi.editor == 3 || root.source-id != "": SettingsButton {
-                                text: SettingsStrings.cancel;
-                                kind: ButtonKind.ghost;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in;
-                                clicked => { root.close(); }
-                            }
-                            if SourceUi.editor >= 2: SettingsButton {
-                                horizontal-stretch: 0;
-                                text: SourceUi.editor == 3 ? SettingsStrings.remove
-                                    : root.source-id == "" ? SourceStrings.connect : SettingsStrings.save;
-                                kind: SourceUi.editor == 3 ? ButtonKind.normal : ButtonKind.primary;
-                                ink: SourceUi.editor == 3 ? Tokens.tint-pink : Tokens.text-on-accent;
-                                enabled: !SourceUi.busy && !SourceUi.signing-in
-                                    && (SourceUi.editor == 3 || !root.mode.channel-from-signin || root.mode.signed-in);
-                                clicked => {
-                                    if SourceUi.editor == 3 {
-                                        SourceUi.remove(root.source-id);
-                                    } else {
-                                        SourceUi.save(root.source-id, root.adapter.id, root.mode.id,
-                                            root.channel, root.row-name, root.collect, root.mode.send && root.send,
-                                            root.mode.id == "api" ? root.adapter.choice-key : "", root.choice, root.mode.channel-from-signin);
-                                    }
-                                }
+                    }
+                }
+                if root.mode.hint != "": Note { text: root.mode.hint; }
+                if root.mode.sign-in: HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    SettingsButton {
+                        horizontal-stretch: 0;
+                        kind: ButtonKind.normal;
+                        text: SourceUi.signing-in ? SettingsStrings.cancel
+                            : root.mode.signed-in ? SourceStrings.sign-out : root.mode.sign-in-label;
+                        enabled: !SourceUi.busy;
+                        clicked => {
+                            if SourceUi.signing-in {
+                                SourceUi.cancel-sign-in(root.adapter.id, root.mode.id);
+                            } else if root.mode.signed-in {
+                                SourceUi.sign-out(root.adapter.id, root.mode.id);
+                            } else {
+                                SourceUi.sign-in(root.adapter.id, root.mode.id);
                             }
                         }
+                    }
+                    if SourceUi.accounts-error != "": SettingsButton {
+                        horizontal-stretch: 0;
+                        text: SourceStrings.sign-out;
+                        enabled: !SourceUi.busy && !SourceUi.signing-in;
+                        clicked => { SourceUi.sign-out(root.adapter.id, root.mode.id); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.mode.id == "api" || SourceUi.show-app-link: SettingsButton {
+                        horizontal-stretch: 0;
+                        text: SourceStrings.open-apps;
+                        kind: ButtonKind.ghost;
+                        clicked => { root.close(); root.open-apps(); }
+                    }
+                }
+                if SourceUi.accounts-error != "": Note { text: SourceUi.accounts-error; }
+                if SourceUi.signing-in: Note { text: SourceStrings.waiting-sign-in; }
+                if root.source-id == "" && root.mode.id == "api" && root.adapter.choice-key != "": Switch {
+                    text: root.adapter.choice-label;
+                    checked: root.choice;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                    toggle => { root.choice = !root.choice; }
+                }
+            }
+            if SourceUi.editor == 3: Note {
+                text: SourceStrings.remove-description(root.source-title);
+                color: Tokens.text-body;
+                vertical-alignment: center;
+                height: max(self.preferred-height, Tokens.space-5);
+            }
+            if SourceUi.notice != "": Note { text: SourceUi.notice; }
+            if SourceUi.editor == 2 && !root.mode.sign-in && SourceUi.show-app-link: SettingsButton {
+                text: SourceStrings.open-apps;
+                kind: ButtonKind.ghost;
+                clicked => { root.close(); root.open-apps(); }
+            }
+        }
+        if SourceUi.editor != 1: Divider {}
+        if SourceUi.editor != 1: HorizontalLayout {
+            alignment: SourceUi.editor == 3 ? LayoutAlignment.end : LayoutAlignment.space-between;
+            spacing: Tokens.space-2;
+            if SourceUi.editor == 2 && root.source-id == "": SettingsButton {
+                text: SourceStrings.back;
+                kind: ButtonKind.ghost;
+                horizontal-stretch: 0;
+                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                clicked => { SourceUi.notice = ""; SourceUi.editor = 1; }
+            }
+            if SourceUi.editor == 3 || root.source-id != "": SettingsButton {
+                text: SettingsStrings.cancel;
+                kind: ButtonKind.ghost;
+                enabled: !SourceUi.busy && !SourceUi.signing-in;
+                clicked => { root.close(); }
+            }
+            if SourceUi.editor >= 2: SettingsButton {
+                horizontal-stretch: 0;
+                text: SourceUi.editor == 3 ? SettingsStrings.remove
+                    : root.source-id == "" ? SourceStrings.connect : SettingsStrings.save;
+                kind: SourceUi.editor == 3 ? ButtonKind.normal : ButtonKind.primary;
+                ink: SourceUi.editor == 3 ? Tokens.tint-pink : Tokens.text-on-accent;
+                enabled: !SourceUi.busy && !SourceUi.signing-in
+                    && (SourceUi.editor == 3 || !root.mode.channel-from-signin || root.mode.signed-in);
+                clicked => {
+                    if SourceUi.editor == 3 {
+                        SourceUi.remove(root.source-id);
+                    } else {
+                        SourceUi.save(root.source-id, root.adapter.id, root.mode.id,
+                            root.channel, root.row-name, root.collect, root.mode.send && root.send,
+                            root.mode.id == "api" ? root.adapter.choice-key : "", root.choice, root.mode.channel-from-signin);
                     }
                 }
             }
@@ -1139,7 +837,7 @@ component ObsSettingsPage inherits Flickable {
 
     form := SettingsContent {
         available: parent.width;
-        Heading { text: SourceStrings.obs; font-weight: Tokens.font-weight-display; }
+        Heading { text: SourceStrings.obs;}
         Note { text: ObsStrings.help; }
         StatusMark { label: SetupUi.obs-status; connected: SetupUi.obs-connected; }
         if ObsUi.local-fallback: SettingsButton {
@@ -1155,7 +853,7 @@ component ObsSettingsPage inherits Flickable {
         }
         VerticalLayout {
             spacing: Tokens.space-1;
-            SummaryHeading { text: ObsStrings.host; }
+            Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: ObsStrings.host; }
             SettingsInput {
                 label: ObsStrings.host;
                 text <=> root.host;
@@ -1164,7 +862,7 @@ component ObsSettingsPage inherits Flickable {
         }
         VerticalLayout {
             spacing: Tokens.space-1;
-            SummaryHeading { text: ObsStrings.port; }
+            Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: ObsStrings.port; }
             SettingsInput {
                 label: ObsStrings.port;
                 text <=> root.port;
@@ -1179,17 +877,17 @@ component ObsSettingsPage inherits Flickable {
         }
         VerticalLayout {
             spacing: Tokens.space-1;
-            SourceSwitch {
+            Switch {
                 text: ObsStrings.auto-start;
                 checked: root.auto-start;
                 enabled: !ObsUi.busy && ObsUi.loaded;
-                clicked => { root.auto-start = !root.auto-start; }
+                toggle => { root.auto-start = !root.auto-start; }
             }
-            SourceSwitch {
+            Switch {
                 text: ObsStrings.auto-stop;
                 checked: root.auto-stop;
                 enabled: !ObsUi.busy && ObsUi.loaded;
-                clicked => { root.auto-stop = !root.auto-stop; }
+                toggle => { root.auto-stop = !root.auto-stop; }
             }
             Note { text: ObsStrings.automation-help; }
         }
@@ -1214,6 +912,12 @@ component ObsSettingsPage inherits Flickable {
             }
         }
     }
+    ScrollThumb {
+        content-y: root.content-y;
+        content-height: root.content-height;
+        view-width: root.width;
+        view-height: root.height;
+    }
 }
 
 component PortField inherits VerticalLayout {
@@ -1223,7 +927,7 @@ component PortField inherits VerticalLayout {
     property <string> draft: root.port.saved;
     spacing: Tokens.space-2;
 
-    SummaryHeading { text: root.label; }
+    Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: root.label; }
     HorizontalLayout {
         spacing: Tokens.space-2;
         SettingsInput {
@@ -1257,12 +961,12 @@ component PortsSettingsPage inherits Flickable {
 
     form := SettingsContent {
         available: parent.width;
-        Heading { text: PortsStrings.title; font-weight: Tokens.font-weight-display; }
+        Heading { text: PortsStrings.title;}
         Note { text: PortsStrings.help; }
         PortField { port: PortsUi.relay; label: PortsStrings.relay; }
         PortField { port: PortsUi.overlay; label: PortsStrings.overlay; overlay: true; }
-        SummaryRule {}
-        Heading { text: PortsStrings.links; font-size: Tokens.font-size-body-l; }
+        Divider {}
+        Heading { role: TextRole.body-l; text: PortsStrings.links;}
         Note { text: PortsStrings.rotate-help; }
         HorizontalLayout {
             alignment: start;
@@ -1273,6 +977,12 @@ component PortsSettingsPage inherits Flickable {
             }
         }
         if PortsUi.notice != "": Note { text: PortsUi.notice; }
+    }
+    ScrollThumb {
+        content-y: root.content-y;
+        content-height: root.content-height;
+        view-width: root.width;
+        view-height: root.height;
     }
 }
 
@@ -1296,13 +1006,13 @@ component PreferencesGeneralPage inherits Flickable {
 
     form := SettingsContent {
         available: parent.width;
-        Heading { text: PreferencesStrings.general; font-weight: Tokens.font-weight-display; }
+        Heading { text: PreferencesStrings.general;}
         PreferencesStatus {}
         if PreferencesUi.loaded: VerticalLayout {
             spacing: Tokens.space-4;
             VerticalLayout {
                 spacing: Tokens.space-2;
-                SummaryHeading { text: PreferencesStrings.theme; }
+                Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: PreferencesStrings.theme; }
                 HorizontalLayout {
                     alignment: start;
                     spacing: Tokens.space-2;
@@ -1316,7 +1026,7 @@ component PreferencesGeneralPage inherits Flickable {
             }
             VerticalLayout {
                 spacing: Tokens.space-2;
-                SummaryHeading { text: PreferencesStrings.language; }
+                Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: PreferencesStrings.language; }
                 HorizontalLayout {
                     alignment: start;
                     spacing: Tokens.space-2;
@@ -1329,13 +1039,19 @@ component PreferencesGeneralPage inherits Flickable {
                 }
                 if PreferencesUi.language-notice != "": Note { text: PreferencesUi.language-notice; }
             }
-            if PreferencesUi.login-loaded: SourceSwitch {
+            if PreferencesUi.login-loaded: Switch {
                 text: PreferencesStrings.launch-at-login;
                 checked: PreferencesUi.launch-at-login;
                 enabled: !PreferencesUi.busy;
-                clicked => { PreferencesUi.set-launch-at-login(!self.checked); }
+                toggle => { PreferencesUi.set-launch-at-login(!self.checked); }
             }
         }
+    }
+    ScrollThumb {
+        content-y: root.content-y;
+        content-height: root.content-height;
+        view-width: root.width;
+        view-height: root.height;
     }
 }
 
@@ -1346,7 +1062,7 @@ component PreferenceFilterField inherits VerticalLayout {
     callback save(string);
 
     spacing: Tokens.space-2;
-    SummaryHeading { text: root.label; }
+    Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: root.label; }
     HorizontalLayout {
         spacing: Tokens.space-2;
         SettingsInput {
@@ -1372,22 +1088,22 @@ component PreferencesFiltersPage inherits Flickable {
 
     form := SettingsContent {
         available: parent.width;
-        Heading { text: PreferencesStrings.chat-filters; font-weight: Tokens.font-weight-display; }
+        Heading { text: PreferencesStrings.chat-filters;}
         Note { text: PreferencesStrings.chat-help; }
         PreferencesStatus {}
         if PreferencesUi.loaded: VerticalLayout {
             spacing: Tokens.space-3;
-            SourceSwitch {
+            Switch {
                 text: PreferencesStrings.hide-bots;
                 checked: PreferencesUi.hide-bots;
                 enabled: !PreferencesUi.busy;
-                clicked => { PreferencesUi.set-hide-bots(!self.checked); }
+                toggle => { PreferencesUi.set-hide-bots(!self.checked); }
             }
-            SourceSwitch {
+            Switch {
                 text: PreferencesStrings.hide-commands;
                 checked: PreferencesUi.hide-commands;
                 enabled: !PreferencesUi.busy;
-                clicked => { PreferencesUi.set-hide-commands(!self.checked); }
+                toggle => { PreferencesUi.set-hide-commands(!self.checked); }
             }
             PreferenceFilterField {
                 label: PreferencesStrings.blocked-words;
@@ -1399,7 +1115,35 @@ component PreferencesFiltersPage inherits Flickable {
                 saved: PreferencesUi.muted-users;
                 save(value) => { PreferencesUi.set-muted-users(value); }
             }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                Label { role: TextRole.label-strong;
+                    text: PreferencesStrings.question-highlight;
+                    color: Tokens.text-strong;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                ColorSwatch {
+                    y: (parent.height - self.height) / 2;
+                    value: PreferencesUi.question-custom ? PreferencesUi.question-color : Tokens.accent;
+                    hex: PreferencesUi.question-hex;
+                    label: PreferencesStrings.question-highlight;
+                    picked(color) => { if !PreferencesUi.busy { PreferencesUi.pick-question-color(color); } }
+                    typed(value) => { if !PreferencesUi.busy { PreferencesUi.set-question-color(value); } }
+                }
+                ResetButton {
+                    text: PreferencesStrings.reset-color;
+                    enabled: PreferencesUi.question-custom && !PreferencesUi.busy;
+                    clicked => { PreferencesUi.set-question-color(""); }
+                }
+            }
         }
+    }
+    ScrollThumb {
+        content-y: root.content-y;
+        content-height: root.content-height;
+        view-width: root.width;
+        view-height: root.height;
     }
 }
 
@@ -1421,7 +1165,7 @@ component PreferencesDiagnosticsPage inherits Flickable {
 
     form := SettingsContent {
         available: parent.width;
-        Heading { text: PreferencesStrings.diagnostics; font-weight: Tokens.font-weight-display; }
+        Heading { text: PreferencesStrings.diagnostics;}
         HorizontalLayout {
             alignment: start;
             SettingsButton {
@@ -1434,11 +1178,11 @@ component PreferencesDiagnosticsPage inherits Flickable {
         if PreferencesUi.diagnostics-error != "": Note { text: PreferencesUi.diagnostics-error; }
         for row in PreferencesUi.diagnostic-rows: HorizontalLayout {
             spacing: Tokens.space-3;
-            SummaryHeading { text: row.label; horizontal-stretch: 1; }
+            Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: row.label; horizontal-stretch: 1; }
             StatusMark { label: row.status; connected: row.active; small: false; }
         }
-        SummaryRule {}
-        Heading { text: PreferencesStrings.log; font-size: Tokens.font-size-body-l; }
+        Divider {}
+        Heading { role: TextRole.body-l; text: PreferencesStrings.log;}
         if PreferencesUi.log-error != "": Note { text: PreferencesUi.log-error; }
         if !PreferencesUi.diagnostics-busy && PreferencesUi.log-error == "" && PreferencesUi.log-rows.length == 0: Note {
             text: PreferencesStrings.log-empty;
@@ -1453,6 +1197,12 @@ component PreferencesDiagnosticsPage inherits Flickable {
             level: row.level;
             code: row.code;
         }
+    }
+    ScrollThumb {
+        content-y: root.content-y;
+        content-height: root.content-height;
+        view-width: root.width;
+        view-height: root.height;
     }
 }
 
@@ -1517,10 +1267,8 @@ export component SettingsPage inherits Rectangle {
                 padding: Tokens.dock-gap;
                 spacing: Tokens.space-1;
                 HorizontalLayout {
-                    Heading {
+                    Heading { role: TextRole.label-strong;
                         text: SettingsStrings.title;
-                        font-size: Tokens.font-size-ui;
-                        font-weight: Tokens.font-weight-display;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
@@ -1546,7 +1294,7 @@ export component SettingsPage inherits Rectangle {
                     || root.matches-filters || root.matches-diagnostics: HorizontalLayout {
                     padding-top: Tokens.space-3;
                     padding-left: Tokens.space-2;
-                    Note { text: SourceStrings.application; font-size: Tokens.font-size-caption; }
+                    Note { role: TextRole.caption; text: SourceStrings.application;}
                 }
                 if root.matches-sources: SettingsTopic {
                     text: SourceStrings.platforms;
@@ -1601,7 +1349,7 @@ export component SettingsPage inherits Rectangle {
                 if root.matches-apps: HorizontalLayout {
                     padding-top: Tokens.space-3;
                     padding-left: Tokens.space-2;
-                    Note { text: SourceStrings.integrations; font-size: Tokens.font-size-caption; }
+                    Note { role: TextRole.caption; text: SourceStrings.integrations;}
                 }
                 if root.matches-apps: SettingsTopic {
                     text: SettingsStrings.platform-apps;
@@ -1637,7 +1385,7 @@ export component SettingsPage inherits Rectangle {
             open-apps => { root.show-sources = false; search.text = ""; }
             clear-search => { search.text = ""; }
         }
-        if root.show-existing-page && !root.show-sources && !root.show-obs && !root.show-ports: Flickable {
+        if root.show-existing-page && !root.show-sources && !root.show-obs && !root.show-ports: page-scroll := Flickable {
             interactive: !root.editing;
             mouse-drag-pan-enabled: false;
             horizontal-stretch: 1;
@@ -1646,10 +1394,8 @@ export component SettingsPage inherits Rectangle {
 
             page := SettingsContent {
                 available: parent.width;
-                Heading {
+                Heading { role: TextRole.h3;
                     text: root.page-title;
-                    font-size: Tokens.font-size-h3;
-                    font-weight: Tokens.font-weight-display;
                 }
                 Note { text: root.page-help; }
                 if root.busy && !root.loaded: Note { text: SettingsStrings.loading; }
@@ -1671,159 +1417,83 @@ export component SettingsPage inherits Rectangle {
                 }
                 if root.loaded && root.apps.length > 0: Note { text: SettingsStrings.signin-help; }
             }
-        }
-    }
-
-    if PortsUi.confirm-rotate: Rectangle {
-        y: -Tokens.dock-height;
-        height: root.height + Tokens.dock-height;
-        background: Tokens.color-surface-0.darker(60%).transparentize(50%);
-        TouchArea {}
-        confirm := FocusScope {
-            width: min(parent.width - 2 * Tokens.space-4, 5 * Tokens.space-9 - Tokens.line-height-ui);
-            height: confirmation.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            accessible-role: groupbox;
-            accessible-label: PortsStrings.rotate-title;
-            init => { self.focus(); }
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape {
-                    PortsUi.confirm-rotate = false;
-                    return accept;
-                }
-                return reject;
-            }
-            Rectangle {
-                border-radius: Tokens.radius-lg;
-                background: Tokens.surface-overlay;
-                border-color: Tokens.line-control;
-                border-width: Tokens.line-hairline;
-                confirmation := VerticalLayout {
-                    padding: Tokens.space-4;
-                    spacing: Tokens.space-3;
-                    Heading { text: PortsStrings.rotate-title; font-size: Tokens.font-size-body-l; }
-                    Note { text: PortsStrings.rotate-help; }
-                    HorizontalLayout {
-                        alignment: space-between;
-                        spacing: Tokens.space-2;
-                        SettingsButton {
-                            text: SettingsStrings.cancel;
-                            clicked => { PortsUi.confirm-rotate = false; }
-                        }
-                        SettingsButton {
-                            text: PortsStrings.rotate;
-                            kind: ButtonKind.primary;
-                            clicked => { PortsUi.rotate(); PortsUi.confirm-rotate = false; }
-                        }
-                    }
-                }
+            ScrollThumb {
+                content-y: page-scroll.content-y;
+                content-height: page-scroll.content-height;
+                view-width: page-scroll.width;
+                view-height: page-scroll.height;
             }
         }
     }
 
-    if root.editor != "": Rectangle {
+    if PortsUi.confirm-rotate: Dialog {
         y: -Tokens.dock-height;
         height: root.height + Tokens.dock-height;
-        background: Tokens.color-surface-0.darker(60%).transparentize(50%);
-        TouchArea {}
-
-        dialog := FocusScope {
-            property <string> draft-id;
-            property <string> draft-secret;
-
-            width: min(parent.width - 2 * Tokens.space-4, 5 * Tokens.space-9 - Tokens.line-height-ui);
-            height: min(parent.height - 2 * Tokens.space-4, form.preferred-height);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            accessible-role: groupbox;
-            accessible-label: root.removing ? SettingsStrings.remove-title : root.selected.title;
-            init => { self.focus(); }
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape && !root.busy {
-                    root.close();
-                    return accept;
-                }
-                return reject;
+        title: PortsStrings.rotate-title;
+        close-label: SettingsStrings.cancel;
+        panel-width: 5 * Tokens.space-9 - Tokens.line-height-ui;
+        close => { PortsUi.confirm-rotate = false; }
+        Note { text: PortsStrings.rotate-help; }
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: Tokens.space-2;
+            SettingsButton {
+                text: SettingsStrings.cancel;
+                clicked => { PortsUi.confirm-rotate = false; }
             }
+            SettingsButton {
+                text: PortsStrings.rotate;
+                kind: ButtonKind.primary;
+                clicked => { PortsUi.rotate(); PortsUi.confirm-rotate = false; }
+            }
+        }
+    }
 
-            Rectangle {
-                border-radius: Tokens.radius-lg;
-                background: Tokens.surface-overlay;
-                border-width: Tokens.shadow-modal.ring-width;
-                border-color: Tokens.shadow-modal.ring-color;
-                drop-shadow-offset-y: Tokens.shadow-modal.offset-y;
-                drop-shadow-blur: Tokens.shadow-modal.blur;
-                drop-shadow-color: Tokens.shadow-modal.color;
-
-                Flickable {
-                    mouse-drag-pan-enabled: false;
-                    content-height: max(self.height, form.preferred-height);
-                    content-width: self.width;
-
-                    form := VerticalLayout {
-                        width: parent.width;
-                        padding: Tokens.space-5;
-                        spacing: Tokens.space-3;
-                        alignment: start;
-
-                        HorizontalLayout {
-                            spacing: Tokens.space-2;
-                            Heading {
-                                text: root.removing ? SettingsStrings.remove-title : root.selected.title;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            Button {
-                                width: Tokens.control-height;
-                                icon: IconName.x;
-                                icon-only: true;
-                                kind: ButtonKind.ghost;
-                                focusable: true;
-                                text: SettingsStrings.cancel;
-                                enabled: !root.busy;
-                                clicked => { root.close(); }
-                            }
-                        }
-                        if root.removing: Note { text: root.selected.title; }
-                        if root.removing: Note { text: SettingsStrings.remove-help; }
-                        if !root.removing && root.selected.needs-id: CredentialField {
-                            text <=> dialog.draft-id;
-                            label: SettingsStrings.client-id;
-                            help: root.selected.id-set ? SettingsStrings.reenter-id : "";
-                            enabled: !root.busy;
-                        }
-                        if !root.removing && root.selected.needs-secret: CredentialField {
-                            text <=> dialog.draft-secret;
-                            label: SettingsStrings.client-secret;
-                            help: root.selected.secret-set ? SettingsStrings.keep-secret : "";
-                            enabled: !root.busy;
-                        }
-                        if root.notice != "" && root.action-error: Note {
-                            text: root.notice;
-                            color: Tokens.text-strong;
-                        }
-                        HorizontalLayout {
-                            alignment: end;
-                            spacing: Tokens.space-2;
-                            SettingsButton {
-                                text: SettingsStrings.cancel;
-                                enabled: !root.busy;
-                                clicked => { root.close(); }
-                            }
-                            SettingsButton {
-                                text: root.removing ? SettingsStrings.remove : SettingsStrings.save;
-                                kind: ButtonKind.primary;
-                                enabled: !root.busy;
-                                clicked => {
-                                    if root.removing {
-                                        root.remove(root.editor);
-                                    } else {
-                                        root.save(root.editor, dialog.draft-id, dialog.draft-secret);
-                                    }
-                                }
-                            }
-                        }
+    if root.editor != "": dialog := Dialog {
+        property <string> draft-id;
+        property <string> draft-secret;
+        y: -Tokens.dock-height;
+        height: root.height + Tokens.dock-height;
+        title: root.removing ? SettingsStrings.remove-title : root.selected.title;
+        close-label: SettingsStrings.cancel;
+        panel-width: 5 * Tokens.space-9 - Tokens.line-height-ui;
+        busy: root.busy;
+        close => { root.close(); }
+        if root.removing: Note { text: root.selected.title; }
+        if root.removing: Note { text: SettingsStrings.remove-help; }
+        if !root.removing && root.selected.needs-id: CredentialField {
+            text <=> dialog.draft-id;
+            label: SettingsStrings.client-id;
+            help: root.selected.id-set ? SettingsStrings.reenter-id : "";
+            enabled: !root.busy;
+        }
+        if !root.removing && root.selected.needs-secret: CredentialField {
+            text <=> dialog.draft-secret;
+            label: SettingsStrings.client-secret;
+            help: root.selected.secret-set ? SettingsStrings.keep-secret : "";
+            enabled: !root.busy;
+        }
+        if root.notice != "" && root.action-error: Note {
+            text: root.notice;
+            color: Tokens.text-strong;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Tokens.space-2;
+            SettingsButton {
+                text: SettingsStrings.cancel;
+                enabled: !root.busy;
+                clicked => { root.close(); }
+            }
+            SettingsButton {
+                text: root.removing ? SettingsStrings.remove : SettingsStrings.save;
+                kind: ButtonKind.primary;
+                enabled: !root.busy;
+                clicked => {
+                    if root.removing {
+                        root.remove(root.editor);
+                    } else {
+                        root.save(root.editor, dialog.draft-id, dialog.draft-secret);
                     }
                 }
             }

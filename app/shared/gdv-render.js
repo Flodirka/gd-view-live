@@ -58,20 +58,6 @@
 		return textOf(payload).charAt(0) === '!' ? 'command' : 'message';
 	}
 
-	// Filters from the editor: platform, content type, bots, commands, words, muted users, length.
-	function passes(visual, payload, platform) {
-		var chat = visual.chat, f = visual.filters;
-		var text = textOf(payload), lower = text.toLowerCase(), user = String(payload.chatname || '').toLowerCase();
-		if (chat.source && chat.source !== '*' && platform.id !== chat.source) return false;
-		if (chat.content === 'Chat only' && isEvent(payload)) return false;
-		if (chat.content === 'Alerts only' && !isEvent(payload)) return false;
-		if (f.hideBots && payload.bot) return false;
-		if (f.hideCommands && text.charAt(0) === '!') return false;
-		if (f.muted.indexOf(user) !== -1) return false;
-		if (f.words.some(function (w) { return lower.indexOf(w) !== -1; })) return false;
-		return text.length >= f.minLength;
-	}
-
 	function outline(width, color) {
 		var out = [], w = width;
 		if (w <= 0) return '';
@@ -82,27 +68,89 @@
 		return out.join(',') + ',';
 	}
 
-	function radius(st) {
-		if (st.shape === 'Rectangle') return '0';
-		if (st.shape === 'Pill') return '999px';
-		return st.radius + 'px';
+	function radius(g) {
+		if (g.shape === 'Rectangle') return '0';
+		if (g.shape === 'Pill') return '999px';
+		return g.radius + 'px';
 	}
 
-	function shadow(kind, accent) {
-		return kind === 'Glow' ? '0 0 14px ' + accent + '77' : kind === 'Soft' ? '0 3px 12px #0005' : 'none';
+	function pads(g) {
+		return g.paddingSides ? [g.paddingTop, g.paddingRight, g.paddingBottom, g.paddingLeft] : [g.paddingY, g.padding, g.paddingY, g.padding];
+	}
+
+	// One box of a message part: fill, border, shape, shadow and the space inside. Every part uses it.
+	// Slanted and Notched cut corners off the shape, so the cut adds to the space inside and text never reaches a cut corner.
+	function box(node, g) {
+		var p = pads(g), s = node.style, c = g.cut, b = g.borderWidth, a = alphaHex(g.panelAlpha);
+		var solid = g.background === 'transparent' ? 'transparent' : g.panelColor + a;
+		var fill = g.background === 'gradient' ? 'linear-gradient(' + g.panelColor + a + ',' + g.panelColor2 + a + ')' : solid;
+		if (g.shape === 'Slanted' || g.shape === 'Notched') {
+			var clip = g.shape === 'Slanted' ? 'polygon(0 0,100% 0,calc(100% - ' + c + 'px) 100%,0 100%)'
+				: 'polygon(' + c + 'px 0,100% 0,100% calc(100% - ' + c + 'px),calc(100% - ' + c + 'px) 100%,0 100%,0 ' + c + 'px)';
+			if (g.shape === 'Slanted') p[1] += c;
+			else { p[1] += Math.ceil(c / 2); p[3] += Math.ceil(c / 2); }
+			// The shape is drawn by skins under the content: the border color, then the fill inset by the border width.
+			// The box itself is not clipped, so its drop shadow follows the shape.
+			s.background = 'transparent';
+			[[0, b > 0 ? g.borderColor : fill], [b, fill]].slice(0, b > 0 ? 2 : 1).forEach(function (layer) {
+				var skin = el('div', 'gdv-skin'), w = layer[0] + 'px';
+				skin.style.cssText = 'top:' + w + ';right:' + w + ';bottom:' + w + ';left:' + w + ';border:0;clip-path:' + clip + ';background:' + layer[1];
+				node.appendChild(skin);
+			});
+			node.classList.add('gdv-sliced');
+			if (g.shadow !== 'None') s.filter = 'drop-shadow(' + (g.shadow === 'Glow' ? '0 0 6px ' + g.glowColor : '0 2px 4px #0008') + ')';
+		} else {
+			s.background = fill;
+			s.border = b + 'px solid ' + g.borderColor;
+			s.borderRadius = radius(g);
+			s.boxShadow = shadow(g.shadow, g.glowColor);
+			// The tail takes its own space beside the box, so it never covers a neighbor or leaves the overlay.
+			if (g.shape === 'Speech bubble') {
+				node.classList.add(g.tail === 'Bottom' ? 'gdv-tail-b' : 'gdv-tail');
+				s.setProperty('--gdv-bw', b + 'px');
+				s.setProperty('--gdv-edge', b > 0 ? g.borderColor : solid);
+				s.setProperty('--gdv-fill', solid);
+			}
+		}
+		s.padding = p.join('px ') + 'px';
+		return node;
+	}
+
+	// Text of a part. An empty font or a size of 0 keeps the message text value.
+	function text(node, t, color) {
+		var s = node.style, family = schema.family(t.font);
+		if (family) s.fontFamily = family;
+		if (t.size) s.fontSize = t.size + 'px';
+		if (t.fontWeight) s.fontWeight = t.fontWeight;
+		if (color) s.color = color;
+		s.textTransform = t.textCase === 'Uppercase' ? 'uppercase' : 'none';
+		s.fontStyle = t.italic ? 'italic' : 'normal';
+		return node;
+	}
+
+	function el(tag, className, part) {
+		var node = document.createElement(tag);
+		node.className = className;
+		if (part) node.setAttribute('data-part', part);
+		return node;
+	}
+
+	function shadow(kind, glow) {
+		return kind === 'Glow' ? '0 0 14px ' + glow + '77' : kind === 'Soft' ? '0 3px 12px #0005' : 'none';
 	}
 
 	function css(visual) {
 		var st = visual.style, ty = visual.typography, cv = visual.canvas, chat = visual.chat;
 		var size = visual.size, images = visual.images, log = chat.view === 'Log';
-		var panel = st.background === 'transparent' ? 'transparent' : st.panelColor + alphaHex(st.panelAlpha);
 		var gap = st.padding;
 		var inset = cv.shadow === 'None' ? 0 : 16;
+		// The overlay keeps room for the message shadow, so the overlay edge does not cut it.
+		var reach = log ? 0 : ({ Soft: 8, Glow: 14 })[st.shadow] || 0;
 		var lines = [
 			'html,body{margin:0;background:transparent;overflow:hidden;height:100%}',
 			'.gdv-chat-host{position:relative}',
-			'.gdv-chat{position:absolute;top:' + inset + 'px;right:' + inset + 'px;bottom:' + inset + 'px;left:' + inset + 'px;isolation:isolate;box-sizing:border-box;overflow:hidden;border:' + cv.borderWidth + 'px solid ' + cv.borderColor + ';border-radius:' + cv.radius + 'px;box-shadow:' + shadow(cv.shadow, st.accentColor) + ';background:' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
-			'.gdv-viewport{box-sizing:border-box;height:100%;overflow:hidden;padding:' + cv.padding + 'px ' + ty.sidePadding + 'px}',
+			'.gdv-chat{position:absolute;top:' + inset + 'px;right:' + inset + 'px;bottom:' + inset + 'px;left:' + inset + 'px;isolation:isolate;box-sizing:border-box;overflow:hidden;border:' + cv.borderWidth + 'px solid ' + cv.borderColor + ';border-radius:' + cv.radius + 'px;box-shadow:' + shadow(cv.shadow, cv.glowColor) + ';background:' + cv.canvasColor + alphaHex(cv.bgOpacity) + '}',
+			'.gdv-viewport{box-sizing:border-box;height:100%;overflow:hidden;padding:' + Math.max(cv.padding, reach) + 'px ' + Math.max(ty.sidePadding, reach) + 'px}',
 			'.gdv-list{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;justify-content:' + (chat.alignment === 'Top' ? 'flex-start' : 'flex-end') + ';zoom:' + (chat.scale / 100) + '}',
 			'.gdv-bg{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;pointer-events:none}',
 			'.gdv-list>*+*{margin-top:' + (log ? visual.log.lineSpacing : st.spacing) + 'px}',
@@ -111,34 +159,55 @@
 			'.gdv-item>.gdv-dialog{width:auto;flex:1 1 auto}',
 			'.gdv-item>.gdv-portrait{width:' + images.portraitSize + 'px;height:' + images.portraitSize + 'px;margin-right:' + gap + 'px}',
 			'.gdv-line,.gdv-log-line{position:relative;flex:none;display:block;box-sizing:border-box;width:fit-content;max-width:100%;overflow-wrap:anywhere;text-shadow:' + ((outline(ty.strokeWidth, ty.strokeColor) + (ty.textShadow === 'None' ? '' : '0 1px 3px #000')).replace(/,$/, '') || 'none') + ';font-size:' + size + 'px;opacity:' + cv.opacity / 100 +
-				';font-family:' + st.fontFamily + ';font-weight:' + ty.fontWeight + ';color:' + st.foreground + '}',
-			'.gdv-line{line-height:1.4;background:' + panel + ';border:' + st.borderWidth + 'px solid ' + st.borderColor + ';border-radius:' + radius(st) + ';padding:' + st.padding + 'px;box-shadow:' + shadow(st.shadow, st.accentColor) + '}',
-			'.gdv-log-line{line-height:' + visual.log.lineHeight / 100 + '}',
+				';font-family:' + st.fontFamily + ';font-weight:' + ty.fontWeight + ';color:' + st.foreground + ';line-height:' + visual.log.lineHeight / 100 +
+				';text-transform:' + (st.textCase === 'Uppercase' ? 'uppercase' : 'none') + ';font-style:' + (st.italic ? 'italic' : 'normal') + '}',
+			'.gdv-full{width:auto;align-self:stretch}',
+			'.gdv-item.gdv-full>.gdv-line{flex:1 1 auto}',
 			'.gdv-log-line>.gdv-portrait{height:1.2em;width:1.2em;vertical-align:middle;margin-right:6px}',
-			// Speech bubble: a tail on the left edge, in the border color with the panel color inside.
-			'.gdv-tail{margin-left:12px}',
-			'.gdv-tail::before,.gdv-tail::after{content:"";position:absolute;top:14px;border-style:solid;border-color:transparent}',
-			'.gdv-tail::before{left:' + (-12 - st.borderWidth) + 'px;border-width:8px 12px 8px 0;border-right-color:' + (st.borderWidth > 0 ? st.borderColor : panel) + '}',
-			'.gdv-tail::after{left:-11px;border-width:' + Math.max(0, 8 - st.borderWidth) + 'px ' + Math.max(0, 12 - st.borderWidth) + 'px ' + Math.max(0, 8 - st.borderWidth) + 'px 0;margin-top:' + st.borderWidth + 'px;border-right-color:' + panel + '}',
+			// Speech bubble: the tail is the border color with the fill inside; it covers the border where it joins the box.
+			'.gdv-tail{margin-left:calc(12px + 2 * var(--gdv-bw))}',
+			'.gdv-tail-b{margin-bottom:calc(13px + 2 * var(--gdv-bw))}',
+			'.gdv-tail::before,.gdv-tail::after,.gdv-tail-b::before,.gdv-tail-b::after{content:"";position:absolute;border-style:solid;border-color:transparent}',
+			'.gdv-tail::before{top:calc(14px - var(--gdv-bw));left:calc(-12px - 2 * var(--gdv-bw));border-width:calc(8px + var(--gdv-bw)) calc(12px + 2 * var(--gdv-bw)) calc(8px + var(--gdv-bw)) 0;border-right-color:var(--gdv-edge)}',
+			'.gdv-tail::after{top:14px;left:-12px;border-width:8px 12px 8px 0;border-right-color:var(--gdv-fill)}',
+			'.gdv-tail-b::before{left:calc(14px - var(--gdv-bw));bottom:calc(-13px - 2 * var(--gdv-bw));border-width:calc(13px + 2 * var(--gdv-bw)) calc(15px + 2 * var(--gdv-bw)) 0 0;border-top-color:var(--gdv-edge)}',
+			'.gdv-tail-b::after{left:14px;bottom:-13px;border-width:13px 15px 0 0;border-top-color:var(--gdv-fill)}',
 			'.gdv-name{font-weight:' + ty.nameWeight + '}',
-			'.gdv-platform{display:inline-flex;vertical-align:middle;width:19px;height:19px;margin-right:3px;align-items:center;justify-content:center}',
-			'.gdv-platform svg{width:15px;height:15px;fill:currentColor}',
+			// Marks of a line: platform icon, badges, name and time. Each is one block on the middle line of the text,
+			// so a plate with its own space inside makes the line taller and never covers the next line.
+			'.gdv-mark{display:inline-flex;align-items:center;vertical-align:middle;position:relative;box-sizing:border-box}',
+			'.gdv-line>.gdv-mark,.gdv-log-line>.gdv-mark,.gdv-main>.gdv-mark{margin-right:.35em}',
+			'.gdv-platform{justify-content:center}',
+			'.gdv-platform svg{fill:currentColor}',
+			'.gdv-badges>*+*{margin-left:2px}',
 			'.gdv-emote{height:1.4em;vertical-align:middle}',
-			'.gdv-badge{height:1.1em;vertical-align:middle;margin-right:3px}',
+			'.gdv-badge{height:1.1em;vertical-align:middle}',
+			'.gdv-inline{display:flex;align-items:baseline}',
+			'.gdv-main{flex:1 1 auto;min-width:0}',
+			'.gdv-inline>.gdv-right{flex:none;margin-left:.5em}',
+			'.gdv-stack{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}',
+			'.gdv-head{position:relative;box-sizing:border-box}',
+			'.gdv-hrow{display:flex;align-items:center}',
+			'.gdv-hrow+.gdv-hrow{margin-top:2px}',
+			'.gdv-side{display:flex;align-items:center}',
+			'.gdv-side>*+*{margin-left:.35em}',
+			'.gdv-center{flex:1 1 auto;justify-content:center}',
+			'.gdv-right:not(:empty),.gdv-center:not(:empty){margin-left:.35em}',
+			'.gdv-body{position:relative;box-sizing:border-box;min-width:0}',
 			'.gdv-portrait{flex:none;object-fit:cover;border-radius:' + (({ Rounded: '18%', Circle: '50%' })[images.portraitShape] || '0') + '}',
 			'.gdv-line>.gdv-portrait{height:1.6em;width:1.6em;vertical-align:middle;margin-right:6px}',
-			'.gdv-dialog{display:flex;align-items:flex-start;width:100%}',
+			'.gdv-dialog{display:flex;align-items:flex-start}',
 			'.gdv-dialog>.gdv-portrait{width:' + images.portraitSize + 'px;height:' + images.portraitSize + 'px;margin:0 ' + gap + 'px 0 0}',
 			'.gdv-dialog>.gdv-portrait.gdv-slot{position:absolute;top:50%;margin-top:' + (-images.portraitSize / 2) + 'px}',
 			'.gdv-sliced{isolation:isolate}',
 			'.gdv-skin{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;box-sizing:border-box;border-style:solid;border-color:transparent;pointer-events:none}',
-			'.gdv-body{min-width:0;flex:1}',
-			'.gdv-head{margin-bottom:2px}',
 			'.gdv-line.gdv-anim,.gdv-log-line.gdv-anim{animation:gdv-appear .24s ease-out}',
 			'.gdv-out{transition:opacity .4s;opacity:0!important}',
 			'@keyframes gdv-appear{from{opacity:0;transform:translateY(4px)}to{transform:translateY(0)}}'
 		];
-		if (schema.fontFaces[st.font]) lines.unshift(schema.fontFaces[st.font]);
+		[st.font, visual.nameText.font, visual.timeText.font].forEach(function (font, i, all) {
+			if (schema.fontFaces[font] && all.indexOf(font) === i) lines.unshift(schema.fontFaces[font]);
+		});
 		if (visual.customCss) lines.push(String(visual.customCss));
 		return lines.join('\n');
 	}
@@ -146,7 +215,6 @@
 	function nameColor(visual, platform) {
 		var st = visual.style, ty = visual.typography;
 		if (ty.nameColorMode === 'Custom') return ty.customNameColor;
-		if (st.authorColor === 'Accent') return st.accentColor;
 		if (st.authorColor && st.authorColor !== 'Platform') return st.foreground;
 		return platform.nameColor;
 	}
@@ -240,7 +308,7 @@
 
 	// 9-slice fill: the trimmed image is the whole panel. Corners keep their size, the edges and the
 	// center stretch, and the text sits inside the center part.
-	function sliceFill(line, images, url, pad) {
+	function sliceFill(line, images, url, space) {
 		var cut = cuts(images.boxSlice, 0), k = images.boxScale / 100;
 		var width = cut.map(function (c) { return Math.round(c * k); });
 		var skin = document.createElement('div');
@@ -251,7 +319,7 @@
 		line.style.background = 'transparent';
 		line.style.border = '0';
 		line.style.boxShadow = 'none';
-		line.style.padding = width.map(function (w) { return (w + pad) + 'px'; }).join(' ');
+		line.style.padding = width.map(function (w, i) { return (w + space[i]) + 'px'; }).join(' ');
 		line.style.minHeight = (width[0] + width[2]) + 'px';
 		trimImage(url, function (t) { skin.style.borderImage = cssUrl(t.url) + ' ' + cut.join(' ') + ' fill stretch'; });
 		return width;
@@ -267,80 +335,132 @@
 		line.style.backgroundClip = 'padding-box';
 	}
 
-	function accepts(visual, payload, platform) {
-		return !!(payload && (payload.chatmessage || payload.chatname) && passes(visual, payload, platform || lookOf(visual, payload)));
+	function accepts(visual, payload) {
+		return !!(payload && (payload.chatmessage || payload.chatname));
+	}
+
+	function clock(payload) {
+		var d = new Date(Number(payload.timestamp) || Date.now());
+		return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+	}
+
+	// Header lines: an element set to its own line gets one; the rest share the name line.
+	// A line has a left, a center and a right side, so each element sits where its Align puts it.
+	function headLines(parts, marks) {
+		var own = ['icon', 'badges', 'time'].filter(function (k) { return marks[k] && parts[k + 'Line'] === 'Own line'; });
+		var lines = own.map(function (k) { return [k]; });
+		lines.push(['icon', 'badges', 'name', 'time'].filter(function (k) { return own.indexOf(k) === -1; }));
+		return lines.filter(function (keys) { return keys.some(function (k) { return marks[k]; }); }).map(function (keys) {
+			var line = el('div', 'gdv-hrow');
+			['Left', 'Center', 'Right'].forEach(function (side) {
+				var part = el('span', 'gdv-side gdv-' + side.toLowerCase());
+				keys.forEach(function (k) { if (marks[k] && parts[k + 'Align'] === side) part.appendChild(marks[k]); });
+				line.appendChild(part);
+			});
+			return line;
+		});
 	}
 
 	function row(visual, payload, seed) {
 		if (!payload) return null;
 		var platform = lookOf(visual, payload);
-		if (!accepts(visual, payload, platform)) return null;
-		var chat = visual.chat, images = visual.images, log = chat.view === 'Log';
+		if (!accepts(visual, payload)) return null;
+		var chat = visual.chat, images = visual.images, parts = visual.parts, log = chat.view === 'Log', st = visual.style;
+		var layout = log ? 'Line' : images.layout;
 		var colors = visual.messageStyles[messageKind(payload)];
-		var line = document.createElement('div');
-		line.className = (log ? 'gdv-log-line' : 'gdv-line') + (chat.animation !== 'None' ? ' gdv-anim' : '');
-		if (colors.foreground || platform.textColor !== visual.style.foreground) line.style.color = colors.foreground || platform.textColor;
+		var line = el('div', (log ? 'gdv-log-line' : 'gdv-line') + (chat.animation !== 'None' ? ' gdv-anim' : ''), 'message');
+		if (colors.foreground || platform.textColor !== st.foreground) line.style.color = colors.foreground || platform.textColor;
+		if (!log) box(line, st);
+		var full = !log && parts.width === 'Full width';
+		if (full) line.className += ' gdv-full';
 		var fill = log ? '' : pick(images.boxes, images.boxRule, payload, platform, seed || 0);
 		var frame = log ? '' : pick(images.frames, images.frameRule, payload, platform, ((seed || 0) * 7919) % 1);
-		var sliced = fill && images.boxFit === 'Slice' ? sliceFill(line, images, fill, visual.style.padding) : null;
+		var sliced = fill && images.boxFit === 'Slice' ? sliceFill(line, images, fill, pads(st)) : null;
 		if (fill && !sliced) fillImage(line, images, fill);
 		if (frame) frameImage(line, images, frame);
+		if (frame || sliced) line.classList.remove('gdv-tail', 'gdv-tail-b');
 		var portraitUrl = pick(images.portraits, images.portraitRule, payload, platform, seed || 0), portrait = null;
 		if (portraitUrl) {
-			portrait = document.createElement('img');
-			portrait.className = 'gdv-portrait';
+			portrait = el('img', 'gdv-portrait', 'portrait');
 			portrait.alt = '';
 			portrait.src = portraitUrl;
 		}
-		var target = line, outside = !log && portrait && images.portraitPlace === 'Outside';
-		if (!log && visual.style.shape === 'Speech bubble' && !frame && !sliced) line.className += ' gdv-tail';
-		if (!log && images.layout === 'Dialog') {
-			line.className += ' gdv-dialog';
-			if (portrait && !outside) line.appendChild(portrait);
-			// A 9-slice panel with a left part as wide as the portrait: the portrait sits centered in that part.
-			var size = images.portraitSize;
-			if (portrait && !outside && sliced && sliced[3] >= size) {
-				portrait.className += ' gdv-slot';
-				portrait.style.left = Math.round((sliced[3] - size) / 2) + 'px';
-				line.style.minHeight = (size + sliced[0] + sliced[2]) + 'px';
-			}
-			var body = document.createElement('div'), head = document.createElement('div');
-			body.className = 'gdv-body';
-			head.className = 'gdv-head';
-			body.appendChild(head);
-			line.appendChild(body);
-			target = head;
-		} else if (portrait && !outside) line.appendChild(portrait);
+		var outside = !log && portrait && images.portraitPlace === 'Outside';
+
+		// Marks: platform icon, badges, name and time.
+		var marks = {};
 		if (chat.showPlatform !== false && platform.svg) {
-			var icon = document.createElement('span');
-			icon.className = 'gdv-platform';
+			var icon = el('span', 'gdv-mark gdv-platform', 'icon'), size = parts.iconSize;
 			icon.style.color = platform.color;
-			icon.innerHTML = '<svg viewBox="0 0 24 24">' + platform.svg + '</svg>';
-			target.appendChild(icon);
+			icon.innerHTML = '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '">' + platform.svg + '</svg>';
+			if (parts.iconStyle === 'Badge') box(icon, visual.iconBadge);
+			marks.icon = icon;
 		}
-		if (chat.showBadges !== false) badges(payload.chatbadges).forEach(function (node) { target.appendChild(node); });
+		var badgeNodes = chat.showBadges !== false ? badges(payload.chatbadges) : [];
+		if (badgeNodes.length) {
+			marks.badges = el('span', 'gdv-mark gdv-badges', 'badges');
+			badgeNodes.forEach(function (node) { marks.badges.appendChild(node); });
+		}
 		if (chat.showAuthor !== false && payload.chatname) {
-			var name = document.createElement('b');
-			name.className = 'gdv-name';
-			name.style.color = colors.nameColor || nameColor(visual, platform);
-			var brackets = log && visual.log.nameFormat === 'Brackets';
-			var colon = log && visual.log.nameFormat === 'Colon';
-			var colored = log && visual.log.nameColon;
-			if (brackets && !colored) target.appendChild(document.createTextNode('['));
+			var plate = box(el('span', 'gdv-mark', 'name'), visual.namePlate);
+			var name = text(el('b', 'gdv-name'), visual.nameText, colors.nameColor || nameColor(visual, platform));
+			var format = visual.log.nameFormat, brackets = format === 'Brackets', colon = format === 'Colon', colored = visual.log.nameColon;
 			name.textContent = (brackets && colored ? '[' : '') + String(payload.chatname) + (colored ? (brackets ? ']' : colon ? ':' : '') : '');
-			target.appendChild(name);
-			target.appendChild(document.createTextNode((!colored && brackets ? ']' : !colored && colon ? ':' : '') + ' '));
+			if (brackets && !colored) plate.appendChild(document.createTextNode('['));
+			plate.appendChild(name);
+			if (!colored && (brackets || colon)) plate.appendChild(document.createTextNode(brackets ? ']' : ':'));
+			marks.name = plate;
 		}
-		if (target === line) line.appendChild(cleanMessage(payload.chatmessage));
-		else {
-			var text = document.createElement('div');
-			text.className = 'gdv-text';
-			text.appendChild(cleanMessage(payload.chatmessage));
-			target.parentNode.appendChild(text);
+		if (parts.showTime) {
+			var time = box(el('span', 'gdv-mark', 'time'), visual.timePlate);
+			time.appendChild(text(el('span', ''), visual.timeText, visual.timeText.color)).textContent = clock(payload);
+			marks.time = time;
+		}
+		var message = el('span', 'gdv-text', 'text');
+		message.appendChild(cleanMessage(payload.chatmessage));
+
+		if (layout === 'Line') {
+			// One line: marks, then the text. Right-aligned marks keep their own column, so they never sit on the text.
+			var right = ['icon', 'badges', 'name', 'time'].filter(function (k) { return marks[k] && parts[k + 'Align'] === 'Right'; });
+			var main = line;
+			if (right.length) {
+				var wrap = el('div', 'gdv-inline'), side = el('span', 'gdv-side gdv-right');
+				main = el('span', 'gdv-main');
+				right.forEach(function (k) { side.appendChild(marks[k]); delete marks[k]; });
+				wrap.appendChild(main);
+				wrap.appendChild(side);
+				line.appendChild(wrap);
+			}
+			if (portrait && !outside) main.appendChild(portrait);
+			['icon', 'badges', 'name', 'time'].forEach(function (k) { if (marks[k]) main.appendChild(marks[k]); });
+			main.appendChild(message);
+		} else {
+			// Stacked and Dialog: a header box with the marks above a body box with the text.
+			var stack = el('div', 'gdv-stack'), head = box(el('div', 'gdv-head', 'header'), visual.header);
+			var body = box(el('div', 'gdv-body', 'body'), visual.body);
+			headLines(parts, marks).forEach(function (node) { head.appendChild(node); });
+			if (portrait && !outside && layout === 'Stacked') head.insertBefore(portrait, head.firstChild);
+			body.appendChild(message);
+			if (head.childNodes.length) stack.appendChild(head);
+			body.style.marginTop = head.childNodes.length ? parts.innerGap + 'px' : '0';
+			stack.appendChild(body);
+			if (layout === 'Dialog') {
+				line.className += ' gdv-dialog';
+				if (portrait && !outside) {
+					line.appendChild(portrait);
+					// A 9-slice panel with a left part as wide as the portrait: the portrait sits centered in that part.
+					var portraitSize = images.portraitSize;
+					if (sliced && sliced[3] >= portraitSize) {
+						portrait.className += ' gdv-slot';
+						portrait.style.left = Math.round((sliced[3] - portraitSize) / 2) + 'px';
+						line.style.minHeight = (portraitSize + sliced[0] + sliced[2]) + 'px';
+					}
+				}
+			}
+			line.appendChild(stack);
 		}
 		if (!outside) return line;
-		var item = document.createElement('div');
-		item.className = 'gdv-item';
+		var item = el('div', 'gdv-item' + (full ? ' gdv-full' : ''));
 		item.appendChild(portrait);
 		item.appendChild(line);
 		return item;

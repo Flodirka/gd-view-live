@@ -153,6 +153,21 @@ async fn source_actions_refresh_status_and_recover_after_a_failed_connection() {
         .await
         .unwrap();
     wait_for_state(&mut events, id, SourceState::Connected).await;
+    let code = CoreErrorCode::StreamNotLive;
+    adapter.fail(Engine::Api, code).unwrap();
+    wait_for_state(&mut events, id, SourceState::Error { code }).await;
+    let offline = row(&core, &locale).await;
+    assert_eq!(
+        offline.status.as_str(),
+        locale.t("id.status.stream_not_live")
+    );
+    assert!(offline.retry && !offline.connected);
+
+    Action::Retry(ready.id.clone())
+        .execute(&core)
+        .await
+        .unwrap();
+    wait_for_state(&mut events, id, SourceState::Connected).await;
     assert_eq!(row(&core, &locale).await, connected);
 
     save("test", ready.id.as_str(), "test_channel", false, false)

@@ -451,16 +451,9 @@ fn adapter_view(adapter: &AdapterInfo, locale: &Locale) -> SourceAdapterView {
                     .any(|entry| predicate(&entry.capabilities))
             };
             let send = supports(|caps| caps.send.is_some());
-            let mut capabilities = Vec::new();
-            if supports(|caps| caps.capture.chat) {
-                capabilities.push(locale.t("sources.read_chat"));
-            }
-            if send {
-                capabilities.push(locale.t("sources.send_chat"));
-            }
-            if supports(|caps| !caps.capture.events.is_empty()) {
-                capabilities.push(locale.t("sources.stream_events"));
-            }
+            let mode_id = mode.mode.as_str();
+            let sign_in_key = format!("sources.{}.{mode_id}.sign_in", adapter.id);
+            let hint_key = format!("sources.{mode_id}.hint");
             SourceModeView {
                 id: mode.mode.as_str().into(),
                 title: t(mode_key(mode.mode)),
@@ -469,7 +462,11 @@ fn adapter_view(adapter: &AdapterInfo, locale: &Locale) -> SourceAdapterView {
                 account: "".into(),
                 channel_from_signin: mode.channel_from_signin,
                 send,
-                capabilities: capabilities.join(" · ").into(),
+                sign_in_label: locale
+                    .lookup(&sign_in_key)
+                    .unwrap_or(&locale.t("engine.sign_in"))
+                    .into(),
+                hint: locale.lookup(&hint_key).unwrap_or_default().into(),
             }
         })
         .collect();
@@ -584,6 +581,9 @@ pub(crate) fn status_key(enabled: bool, state: &SourceState) -> &'static str {
         SourceState::Error {
             code: CoreErrorCode::SessionMissing | CoreErrorCode::SessionExpired,
         } => "id.status.sign_in_required",
+        SourceState::Error {
+            code: CoreErrorCode::StreamNotLive,
+        } => "id.status.stream_not_live",
         SourceState::Error { .. } => "id.status.connection_failed",
     }
 }
@@ -698,7 +698,7 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_in_use(t("sources.in_use"));
     strings.set_sign_out(t("sources.sign_out"));
     strings.set_waiting_sign_in(t("sources.waiting_sign_in"));
-    strings.set_account_channel(t("sources.account_channel"));
+    strings.set_sign_in_required(t("id.status.sign_in_required"));
     strings.set_row_name(t("sources.row_name"));
     strings.set_enabled(t("engine.collect_messages_from_this_source"));
     strings.set_sending(t("engine.allow_sending_messages_from_this_app"));

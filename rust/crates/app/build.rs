@@ -30,6 +30,13 @@ fn main() {
             );
         }
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=design/app-icon/gdv-live.ico");
+        winresource::WindowsResource::new()
+            .set_icon("design/app-icon/gdv-live.ico")
+            .compile()
+            .expect("embed the app icon");
+    }
     println!("cargo:rerun-if-changed=design/tokens.json");
     println!("cargo:rerun-if-changed=design/icons");
     println!("cargo:rerun-if-changed=ui/tokens.slint");

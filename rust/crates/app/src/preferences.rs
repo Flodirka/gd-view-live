@@ -12,6 +12,7 @@ const HIDE_BOTS: &str = "gdvhidebots";
 const HIDE_COMMANDS: &str = "gdvhidecommands";
 const BLOCKED_WORDS: &str = "gdvblockedwords";
 const MUTED_USERS: &str = "gdvmutedusers";
+const QUESTION_COLOR: &str = "gdvquestioncolor";
 const LOG_LIMIT: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +83,8 @@ pub struct Preferences {
     pub language: Language,
     pub theme: ThemeChoice,
     pub chat_filters: ChatFilters,
+    /// `#rrggbb` of the question highlight; empty for the accent.
+    pub question_color: String,
 }
 
 impl Preferences {
@@ -94,6 +97,7 @@ impl Preferences {
             HIDE_COMMANDS,
             BLOCKED_WORDS,
             MUTED_USERS,
+            QUESTION_COLOR,
         ] {
             settings.insert(
                 key.into(),
@@ -110,6 +114,8 @@ impl Preferences {
                 blocked_words: setting_text(&settings, BLOCKED_WORDS),
                 muted_users: setting_text(&settings, MUTED_USERS),
             },
+            question_color: question_color(&setting_text(&settings, QUESTION_COLOR))
+                .unwrap_or_default(),
         })
     }
 }
@@ -121,6 +127,8 @@ pub enum Change {
     HideCommands(bool),
     BlockedWords(String),
     MutedUsers(String),
+    /// `#rrggbb`, or empty for the accent. Other text is not saved.
+    QuestionColor(String),
 }
 
 impl Change {
@@ -133,6 +141,14 @@ impl Change {
             Self::HideCommands(enabled) => (HIDE_COMMANDS, "setting", json!(enabled)),
             Self::BlockedWords(text) => (BLOCKED_WORDS, "textsetting", json!(text.trim())),
             Self::MutedUsers(text) => (MUTED_USERS, "textsetting", json!(text.trim())),
+            Self::QuestionColor(text) => {
+                let value = if text.trim().is_empty() {
+                    String::new()
+                } else {
+                    question_color(&text).ok_or(CoreErrorCode::InvalidSetting)?
+                };
+                (QUESTION_COLOR, "", json!(value))
+            }
         };
         let stored_key;
         let key = if !field.is_empty()
@@ -151,6 +167,13 @@ impl Change {
             .await
             .map_err(|error| error.code)
     }
+}
+
+/// The normalized `#rrggbb` form of a typed color, with or without `#`.
+pub fn question_color(text: &str) -> Option<String> {
+    let hex = text.trim().trim_start_matches('#');
+    (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_lowercase()))
 }
 
 pub async fn launch_at_login(core: &CoreHandle) -> Result<bool, CoreErrorCode> {

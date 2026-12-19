@@ -24,6 +24,9 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
+// The app window (winit) registers "Window Class", the tao default. A page window
+// with that name would get the app's window procedure and crash the process.
+pub(crate) const PAGE_WINDOW_CLASS: &str = "GDV Page Window";
 const BROWSER_ARGS: &str = "--disable-background-timer-throttling \
     --disable-renderer-backgrounding --disable-backgrounding-occluded-windows \
     --disable-gpu --disable-software-rasterizer";
@@ -64,6 +67,7 @@ impl Page {
             .with_visible(false)
             .with_focused(false)
             .with_skip_taskbar(true)
+            .with_window_classname(PAGE_WINDOW_CLASS)
             .build(target)
             .map_err(|_| unavailable())?;
         let mut context = WebContext::new(Some(data_dir.to_owned()));

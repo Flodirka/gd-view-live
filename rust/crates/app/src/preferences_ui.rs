@@ -1,6 +1,7 @@
 //! Settings pages for the app, chat filters and service diagnostics.
 
 use crate::locale::Locale;
+use crate::overlays::bindings::{hex, swatch};
 use crate::preferences::{self, Change, Diagnostics, Language, LogLevel, Preferences, ThemeChoice};
 use crate::{
     AppWindow, DiagnosticRow, PreferenceLogRow, PreferencePage, PreferencesStrings, PreferencesUi,
@@ -28,6 +29,8 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     strings.set_hide_commands(t("id.setting.hide_commands"));
     strings.set_blocked_words(t("settings.blocked_words_or_phrases"));
     strings.set_muted_users(t("id.setting.muted_users"));
+    strings.set_question_highlight(t("prefs.question_highlight"));
+    strings.set_reset_color(t("prefs.reset_color"));
     strings.set_comma_separated(t("prefs.comma_separated"));
     strings.set_chat_help(t("settings.help.chat_filters"));
     strings.set_refresh(t("prefs.refresh"));
@@ -106,9 +109,16 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     ui.on_set_blocked_words(move |value| {
         words(Action::Save(Change::BlockedWords(value.to_string())))
     });
-    ui.on_set_muted_users(move |value| {
-        dispatch(Action::Save(Change::MutedUsers(value.to_string())))
+    let muted = dispatch.clone();
+    ui.on_set_muted_users(move |value| muted(Action::Save(Change::MutedUsers(value.to_string()))));
+    let picked = dispatch.clone();
+    ui.on_pick_question_color(move |color| picked(Action::Save(Change::QuestionColor(hex(color)))));
+    let typed = dispatch.clone();
+    ui.on_set_question_color(move |value| {
+        typed(Action::Save(Change::QuestionColor(value.to_string())))
     });
+    // Stream reads the question highlight before Settings opens.
+    dispatch(Action::Load);
 }
 
 enum Action {
@@ -160,6 +170,9 @@ fn run(weak: slint::Weak<AppWindow>, core: CoreHandle, locale: Arc<Locale>, acti
                 ui.set_hide_commands(snapshot.chat_filters.hide_commands);
                 ui.set_blocked_words(snapshot.chat_filters.blocked_words.into());
                 ui.set_muted_users(snapshot.chat_filters.muted_users.into());
+                ui.set_question_custom(!snapshot.question_color.is_empty());
+                ui.set_question_color(swatch(&snapshot.question_color));
+                ui.set_question_hex(snapshot.question_color.into());
                 ui.set_loaded(true);
                 if login.is_err() {
                     ui.set_notice(locale.t("prefs.login_unavailable").into());

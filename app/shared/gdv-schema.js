@@ -9,12 +9,41 @@
 		},
 		"style": {
 			"font": ["string", "Inter / system"], "fontFamily": ["string", ""],
-			"foreground": ["color", "#faf1cc"], "accentColor": ["color", "#ee9a3a"],
+			"foreground": ["color", "#faf1cc"], "glowColor": ["color", "#ee9a3a"],
 			"panelColor": ["color", "#19141f"], "panelAlpha": ["number", 90, 0, 100],
 			"background": ["string", "bubble"], "borderWidth": ["number", 1, 0, 12], "borderColor": ["color", "#6e5940"],
-			"shape": ["string", "Rounded"], "radius": ["number", 8, 0, 48], "padding": ["number", 12, 0, 40],
-			"spacing": ["number", 8, 0, 32], "shadow": ["string", "Soft"], "authorColor": ["string", "Platform"]
+			"shape": ["string", "Rounded"], "radius": ["number", 8, 0, 48], "padding": ["number", 12, 0, 40], "paddingY": ["number", 12, 0, 40],
+			"spacing": ["number", 8, 0, 32], "shadow": ["string", "Soft"], "authorColor": ["string", "Platform"],
+			"panelColor2": ["color", "#110e16"], "cut": ["number", 12, 0, 40], "tail": ["enum", "Left", ["Left", "Bottom"]],
+			"paddingSides": ["boolean", false], "paddingTop": ["number", 12, 0, 40], "paddingRight": ["number", 12, 0, 40],
+			"paddingBottom": ["number", 12, 0, 40], "paddingLeft": ["number", 12, 0, 40],
+			"textCase": ["enum", "As typed", ["As typed", "Uppercase"]], "italic": ["boolean", false]
 		},
+		"parts": {
+			"width": ["enum", "Fit text", ["Fit text", "Full width"]], "innerGap": ["number", 4, 0, 24],
+			"showTime": ["boolean", false], "iconSize": ["number", 15, 8, 48], "iconStyle": ["enum", "Plain", ["Plain", "Badge"]],
+			"iconLine": ["enum", "With name", ["With name", "Own line"]], "badgesLine": ["enum", "With name", ["With name", "Own line"]],
+			"timeLine": ["enum", "With name", ["With name", "Own line"]], "iconAlign": ["enum", "Left", ["Left", "Center", "Right"]],
+			"badgesAlign": ["enum", "Left", ["Left", "Center", "Right"]], "nameAlign": ["enum", "Left", ["Left", "Center", "Right"]],
+			"timeAlign": ["enum", "Left", ["Left", "Center", "Right"]]
+		},
+		"nameText": {
+			"font": ["string", ""], "size": ["number", 0, 0, 72],
+			"textCase": ["enum", "As typed", ["As typed", "Uppercase"]], "italic": ["boolean", false]
+		},
+		"timeText": {
+			"font": ["string", ""], "size": ["number", 13, 0, 72], "fontWeight": ["number", 400, 100, 900], "color": ["color", "#c9bd9a"],
+			"textCase": ["enum", "As typed", ["As typed", "Uppercase"]], "italic": ["boolean", false]
+		},
+		"header": {
+			"background": ["string", "transparent"], "panelColor": ["color", "#19141f"], "panelColor2": ["color", "#110e16"],
+			"panelAlpha": ["number", 100, 0, 100], "borderWidth": ["number", 0, 0, 12], "borderColor": ["color", "#6e5940"],
+			"shape": ["string", "Rectangle"], "radius": ["number", 6, 0, 48], "cut": ["number", 10, 0, 40], "tail": ["enum", "Left", ["Left", "Bottom"]],
+			"padding": ["number", 0, 0, 40], "paddingY": ["number", 0, 0, 40], "paddingSides": ["boolean", false],
+			"paddingTop": ["number", 0, 0, 40], "paddingRight": ["number", 0, 0, 40], "paddingBottom": ["number", 0, 0, 40], "paddingLeft": ["number", 0, 0, 40],
+			"shadow": ["enum", "None", ["None", "Soft", "Glow"]], "glowColor": ["color", "#ee9a3a"]
+		},
+		"body": "header", "namePlate": "header", "timePlate": "header", "iconBadge": "header",
 		"typography": {
 			"fontWeight": ["number", 400, 100, 900], "nameWeight": ["number", 650, 100, 900],
 			"nameColorMode": ["string", "Theme"], "customNameColor": ["color", "#faf1cc"],
@@ -27,14 +56,14 @@
 			"bgImageOpacity": ["number", 100, 0, 100], "bgSlice": ["string", "32"],
 			"borderWidth": ["number", 0, 0, 12], "borderColor": ["color", "#6e5940"],
 			"radius": ["number", 0, 0, 48], "padding": ["number", 4, 0, 40],
-			"shadow": ["enum", "None", ["None", "Soft", "Glow"]],
+			"shadow": ["enum", "None", ["None", "Soft", "Glow"]], "glowColor": ["color", "#ee9a3a"],
 			"frameImage": ["media", null], "frameSlice": ["string", "16"],
 			"frameRepeat": ["enum", "Stretch", ["Stretch", "Repeat"]]
 		},
 		"chat": {
 			"view": ["enum", "Cards", ["Cards", "Log"]], "alignment": ["string", "Bottom"], "scale": ["number", 100, 50, 200], "limit": ["number", 8, 1, 20],
 			"showtime": ["number", 0, 0], "overflow": ["string", "Scroll"], "animation": ["string", "None"],
-			"showPlatform": ["boolean", true], "showBadges": ["boolean", true], "showAuthor": ["boolean", true], "source": ["platformId", ""], "content": ["string", "All"]
+			"showPlatform": ["boolean", true], "showBadges": ["boolean", true], "showAuthor": ["boolean", true]
 		},
 		"log": {
 			"lineSpacing": ["number", 2, 0, 16], "lineHeight": ["number", 140, 100, 200],
@@ -46,12 +75,10 @@
 			"frameSlice": ["string", ""], "frameEdge": ["number", 16, 0], "frameRepeat": ["string", "Stretch"],
 			"frameCenter": ["boolean", false], "portraits": ["mediaSet", []], "portraitRule": ["string", "Off"],
 			"portraitSize": ["number", 72, 1], "portraitShape": ["string", "Square"], "portraitPlace": ["string", "Inside"]
-		},
-		"filters": {
-			"hideBots": ["boolean", false], "hideCommands": ["boolean", false], "muted": ["list", []],
-			"words": ["list", []], "minLength": ["number", 0, 0]
 		}
 	};
+	// A group written as the name of another group has the same fields: every part box shares one definition.
+	Object.keys(fields).forEach(function (name) { if (typeof fields[name] === 'string') fields[name] = fields[fields[name]]; });
 	var colorFields = { foreground: ['color', ''], nameColor: ['color', ''] };
 	var fontFamilies = Object.assign(Object.create(null), {
 		'Inter / system': 'Inter, system-ui, sans-serif', Serif: 'serif', Monospace: 'monospace',
@@ -149,6 +176,8 @@
 			visual[name] = group(fields[name], values[name]);
 		});
 		if (!visual.style.fontFamily) visual.style.fontFamily = fontFamilies[visual.style.font] || fontFamilies[fields.style.font[1]];
+		// Brackets is the Log default; a card shows the plain name until the format is set.
+		if (!(values.log && values.log.nameFormat) && visual.chat.view !== 'Log') visual.log.nameFormat = 'Plain';
 		visual.messageStyles = {};
 		['message', 'event', 'bot', 'command'].forEach(function (kind) {
 			visual.messageStyles[kind] = group(colorFields, (values.messageStyles || {})[kind]);
@@ -156,5 +185,7 @@
 		return visual;
 	}
 
-	root.GDVOverlaySchema = { fields: fields, fontFaces: fontFaces, normalize: normalize, mediaUrl: mediaUrl };
+	function family(font) { return fontFamilies[font] || ''; }
+
+	root.GDVOverlaySchema = { fields: fields, fontFaces: fontFaces, family: family, normalize: normalize, mediaUrl: mediaUrl };
 })(window);

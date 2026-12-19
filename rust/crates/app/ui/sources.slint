@@ -6,7 +6,8 @@ export struct SourceModeView {
     account: string,
     channel-from-signin: bool,
     send: bool,
-    capabilities: string,
+    sign-in-label: string,
+    hint: string,
 }
 
 export struct PlatformMark {
@@ -169,7 +170,7 @@ export global SourceStrings {
     in property <string> in-use;
     in property <string> sign-out;
     in property <string> waiting-sign-in;
-    in property <string> account-channel;
+    in property <string> sign-in-required;
     in property <string> row-name;
     in property <string> enabled;
     in property <string> sending;

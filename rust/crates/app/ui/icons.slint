@@ -2,7 +2,7 @@
 // Regenerate with GDV_UPDATE_TOKENS=1 cargo build.
 // The `Icon` component in parts.slint draws these paths.
 
-export enum IconName { align-left, arrow-right, badge-dollar-sign, bot, check, chevron-down, chevron-right, clock, copy, ellipsis, eye, funnel, globe, image-up, languages, layout-grid, link, lock, message-square, minus, monitor, pause, pencil, play, plug, plus, radio, search, send, settings, shield-alert, sliders-horizontal, square, tags, thumbs-up, trash-2, triangle-alert, type, x }
+export enum IconName { align-left, arrow-right, badge-dollar-sign, bot, check, chevron-down, chevron-right, chevron-up, circle-gauge, clock, copy, ellipsis, eye, eye-off, file-archive, file-text, film, funnel, gamepad-2, globe, history, image-up, languages, layout-grid, link, list, list-checks, lock, message-square, minus, monitor, pause, pencil, play, plug, plus, radio, rotate-ccw, search, send, settings, shield-alert, sliders-horizontal, sparkles, square, star, table-2, tags, thumbs-up, trash-2, triangle-alert, type, x }
 
 export global Icons {
     // The drawing box of every icon, in grid units.
@@ -30,6 +30,12 @@ export global Icons {
         if name == IconName.chevron-right {
             return "M9 18l6-6-6-6";
         }
+        if name == IconName.chevron-up {
+            return "M18 15l-6-6-6 6";
+        }
+        if name == IconName.circle-gauge {
+            return "M15.6 2.7a10 10 0 1 0 5.7 5.7M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0zM13.4 10.6 19 5";
+        }
         if name == IconName.clock {
             return "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0zM12 6v6l4 2";
         }
@@ -42,11 +48,29 @@ export global Icons {
         if name == IconName.eye {
             return "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z";
         }
+        if name == IconName.eye-off {
+            return "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20";
+        }
+        if name == IconName.file-archive {
+            return "M10 12v-1M10 18v-2M10 7V6M14 2v4a2 2 0 0 0 2 2h4M15.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v16a2 2 0 0 0 .274 1.01M8 20a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z";
+        }
+        if name == IconName.file-text {
+            return "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8";
+        }
+        if name == IconName.film {
+            return "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4";
+        }
         if name == IconName.funnel {
             return "M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z";
         }
+        if name == IconName.gamepad-2 {
+            return "M6 11L10 11M8 9L8 13M15 12L15.01 12M18 10L18.01 10M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z";
+        }
         if name == IconName.globe {
             return "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0zM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20";
+        }
+        if name == IconName.history {
+            return "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2";
         }
         if name == IconName.image-up {
             return "M10.3 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10l-3.1-3.1a2 2 0 0 0-2.814.014L6 21M14 19.5l3-3 3 3M17 22v-5.5M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z";
@@ -59,6 +83,12 @@ export global Icons {
         }
         if name == IconName.link {
             return "M11 6l1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13M13 18l-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11M9 15l6-6";
+        }
+        if name == IconName.list {
+            return "M3 12h.01M3 18h.01M3 6h.01M8 12h13M8 18h13M8 6h13";
+        }
+        if name == IconName.list-checks {
+            return "M3 17l2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8";
         }
         if name == IconName.lock {
             return "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2zM7 11V7a5 5 0 0 1 10 0v4";
@@ -90,6 +120,9 @@ export global Icons {
         if name == IconName.radio {
             return "M16.247 7.761a6 6 0 0 1 0 8.478M19.075 4.933a10 10 0 0 1 0 14.134M4.925 19.067a10 10 0 0 1 0-14.134M7.753 16.239a6 6 0 0 1 0-8.478M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z";
         }
+        if name == IconName.rotate-ccw {
+            return "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5";
+        }
         if name == IconName.search {
             return "M21 21l-4.34-4.34M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0z";
         }
@@ -105,8 +138,17 @@ export global Icons {
         if name == IconName.sliders-horizontal {
             return "M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3";
         }
+        if name == IconName.sparkles {
+            return "M9.937 15.5A2 2 0 0 0 8.5 14.063L2 12l6.5-2.063A2 2 0 0 0 9.937 8.5L12 2l2.063 6.5A2 2 0 0 0 15.5 9.937L22 12l-6.5 2.063a2 2 0 0 0-1.437 1.437L12 22zM5 3v4M3 5h4m12 12v4m-2-2h4";
+        }
         if name == IconName.square {
             return "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z";
+        }
+        if name == IconName.star {
+            return "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z";
+        }
+        if name == IconName.table-2 {
+            return "M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18";
         }
         if name == IconName.tags {
             return "M13.172 2a2 2 0 0 1 1.414.586l6.71 6.71a2.4 2.4 0 0 1 0 3.408l-4.592 4.592a2.4 2.4 0 0 1-3.408 0l-6.71-6.71A2 2 0 0 1 6 9.172V3a1 1 0 0 1 1-1zM2 7v6.172a2 2 0 0 0 .586 1.414l6.71 6.71a2.4 2.4 0 0 0 3.191.193M10 6.5a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z";

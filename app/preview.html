@@ -30,16 +30,58 @@ iframe{display:block;border:0;transform-origin:top left}
         board.style.height = height * scale + 'px';
         frame.style.transform = 'scale(' + scale + ')';
     }
+    // Sample and test messages get a drawn avatar, so a portrait template shows in the preview.
+    var tints = ['#6e8bef', '#3fa37a', '#ee9a3a', '#b07bd1', '#ee8389', '#d9784f'];
+    function avatar(name) {
+        var code = 0;
+        for (var i = 0; i < name.length; i++) code += name.charCodeAt(i);
+        return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">' +
+            '<rect width="64" height="64" fill="' + tints[code % tints.length] + '"/><text x="32" y="43" font-size="30" ' +
+            'font-family="sans-serif" font-weight="700" text-anchor="middle" fill="#fff">' + (name.charAt(0) || '?').toUpperCase() + '</text></svg>');
+    }
     function send(message) {
+        if (!message.chatimg) message.chatimg = avatar(String(message.chatname || ''));
         frame.contentWindow.postMessage({gdvPreview:message}, location.origin);
     }
     window.gdvTestMessage = send;
+    window.gdvTry = function (settings) { frame.contentWindow.postMessage({gdvTry:settings}, location.origin); };
+    // Element selection for the editor only: OBS loads overlay.html and never this code.
+    // A click on a part tells the app which element to edit; the selected one gets an outline drawn inside it.
+    var selected = '';
+    function post(message) { if (window.ipc) window.ipc.postMessage(JSON.stringify(message)); }
+    function mark() {
+        var doc = frame.contentDocument;
+        if (!doc || !doc.head) return;
+        var style = doc.getElementById('gdv-select');
+        if (!style) { style = doc.createElement('style'); style.id = 'gdv-select'; doc.head.appendChild(style); }
+        var target = selected === 'overlay' ? '.gdv-chat' : selected ? '[data-part="' + selected + '"]' : '';
+        style.textContent = '[data-hover]{outline:1px dashed #ee9a3a;outline-offset:-1px}' +
+            (target ? target + '{outline:2px solid #ee9a3a!important;outline-offset:-2px!important}' : '') + '[data-part]{cursor:pointer}';
+    }
+    window.gdvSelect = function (part) { selected = String(part || ''); mark(); };
+    function watch() {
+        var doc = frame.contentDocument, hover = null;
+        if (!doc) return;
+        doc.addEventListener('click', function (event) {
+            var part = event.target.closest && event.target.closest('[data-part]');
+            post({select: part ? part.getAttribute('data-part') : 'overlay'});
+        }, true);
+        doc.addEventListener('mouseover', function (event) {
+            var part = event.target.closest && event.target.closest('[data-part]');
+            if (hover) hover.removeAttribute('data-hover');
+            hover = part;
+            if (part) part.setAttribute('data-hover', '');
+        });
+        mark();
+        post({ready: true});
+    }
     window.gdvFit = function (enabled) { fit = enabled; resize(); };
     window.addEventListener('resize', resize);
     frame.width = width;
     frame.height = height;
     resize();
     frame.onload = function () {
+        watch();
         if (live) return;
         var platforms = params.getAll('adapter');
         var names = ['Juniper','Ember','Robin','Sky','Kai'];

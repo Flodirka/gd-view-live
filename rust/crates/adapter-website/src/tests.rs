@@ -8,6 +8,65 @@ use std::sync::Arc;
 use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(20);
+
+static FOREIGN_CLASS_USED: AtomicBool = AtomicBool::new(false);
+
+#[repr(C)]
+struct WindowClass {
+    size: u32,
+    style: u32,
+    procedure: unsafe extern "system" fn(isize, u32, usize, isize) -> isize,
+    class_extra: i32,
+    window_extra: i32,
+    instance: isize,
+    icon: isize,
+    cursor: isize,
+    background: isize,
+    menu_name: *const u16,
+    class_name: *const u16,
+    small_icon: isize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClassExW(class: *const WindowClass) -> u16;
+    fn DefWindowProcW(window: isize, message: u32, w: usize, l: isize) -> isize;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> isize;
+}
+
+unsafe extern "system" fn foreign_procedure(
+    window: isize,
+    message: u32,
+    w: usize,
+    l: isize,
+) -> isize {
+    FOREIGN_CLASS_USED.store(true, Ordering::SeqCst);
+    unsafe { DefWindowProcW(window, message, w, l) }
+}
+
+/// Registers the window class name that the app window (winit) owns in the real process.
+fn register_app_window_class() {
+    let name: Vec<u16> = "Window Class".encode_utf16().chain([0]).collect();
+    let class = WindowClass {
+        size: std::mem::size_of::<WindowClass>() as u32,
+        style: 0,
+        procedure: foreign_procedure,
+        class_extra: 0,
+        window_extra: 0,
+        instance: unsafe { GetModuleHandleW(std::ptr::null()) },
+        icon: 0,
+        cursor: 0,
+        background: 0,
+        menu_name: std::ptr::null(),
+        class_name: name.as_ptr(),
+        small_icon: 0,
+    };
+    assert_ne!(unsafe { RegisterClassExW(&class) }, 0);
+}
 const DOCUMENT: &str = r#"
 <!doctype html>
 <meta charset="utf-8">
@@ -159,6 +218,7 @@ async fn message(receiver: &mut mpsc::UnboundedReceiver<PageEvent>, key: &str) -
 #[tokio::test]
 #[ignore = "requires Windows WebView2 Runtime and an interactive desktop"]
 async fn hidden_pages_capture_send_restart_and_isolate_sessions() {
+    register_app_window_class();
     let (site, requests) = FakeSite::start();
     let dir = DataDir(std::env::temp_dir().join(format!(
         "gdv-webview2-fixture-{}-{}",
@@ -203,6 +263,10 @@ async fn hidden_pages_capture_send_restart_and_isolate_sessions() {
         .unwrap();
     let started = message(&mut first, "started").await;
     assert_eq!(started["started"], true);
+    assert!(
+        !FOREIGN_CLASS_USED.load(Ordering::SeqCst),
+        "the page window used the app window's class"
+    );
     assert_eq!(requests.recv_timeout(WAIT).unwrap(), "session=first");
     let PageEvent::CookiesChanged { cookies, .. } = event_matching(&mut first, |event| {
         matches!(event, PageEvent::CookiesChanged { .. })
