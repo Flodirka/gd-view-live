@@ -1,7 +1,8 @@
 import { Theme, Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
-import { Avatar, Button, ButtonKind, Dialog, Divider, EscapeScope, Group, ImageFrame, List, ListRow, MessageFrame, SettingsInput, SidePanel, Tag, TextArea, TextLink, Heading, Label, TextRole, Icon, Note, PlatformIcon, ScrollArea, Segment, Select, StatusMark, Switch } from "parts.slint";
+import { Avatar, Button, ButtonKind, Dialog, Divider, EscapeScope, Group, ImageFrame, List, ListRow, MessageFrame, SettingsInput, SidePanel, Tag, TextArea, TextLink, Heading, Label, TextRole, Icon, Note, PlatformIcon, ScrollArea, ScrollThumb, Segment, Select, StatusMark, Switch } from "parts.slint";
 import { PlatformMark } from "sources.slint";
+import { PreferencesUi } from "preferences.slint";
 
 // A word or an image of a rich message, or one badge. An image that is
 // still loading, or failed, shows its text.
@@ -285,6 +286,7 @@ component MessageRow inherits MessageFrame {
     height: contents.preferred-height;
     pinned: root.message.pinned;
     question: root.message.question;
+    question-color: PreferencesUi.question-custom ? PreferencesUi.question-color : Tokens.accent;
     active: root.actions;
 
     contents := VerticalLayout {
@@ -1061,7 +1063,6 @@ export component StreamPage inherits Rectangle {
                         text: StreamStrings.partial-hint;
                         icon: IconName.triangle-alert;
                         ink: Tokens.color-warning;
-                        tooltip-above: true;
                         clicked => { StreamUi.open-details(); }
                     }
                 }
@@ -1082,7 +1083,7 @@ export component StreamPage inherits Rectangle {
             width: min(root.width, 3 * Tokens.space-9);
             height: min(root.height - 2 * Tokens.space-7, options.preferred-height);
             Rectangle { background: Tokens.surface-overlay; }
-            Flickable {
+            destination-scroll := Flickable {
                 content-width: self.width;
                 content-height: options.preferred-height;
                 options := VerticalLayout {
@@ -1104,6 +1105,12 @@ export component StreamPage inherits Rectangle {
                         enabled: source.writable;
                         clicked => { StreamUi.target-index = source.target-index; destinations.close(); composer.focus(); }
                     }
+                }
+                ScrollThumb {
+                    content-y: destination-scroll.content-y;
+                    content-height: destination-scroll.content-height;
+                    view-width: destination-scroll.width;
+                    view-height: destination-scroll.height;
                 }
             }
         }

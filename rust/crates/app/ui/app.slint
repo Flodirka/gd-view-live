@@ -41,6 +41,7 @@ export global Strings {
 }
 
 export component AppWindow inherits Window {
+    icon: @image-url("../design/app-icon/gdv-live.png");
     in-out property <Place> place;
     changed place => {
         if self.place == Place.overlays { EditorUi.load(); } else { EditorUi.dismiss(); }

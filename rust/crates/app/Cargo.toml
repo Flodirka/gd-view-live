@@ -48,3 +48,5 @@ regex = "1.13.2"
 [build-dependencies]
 serde_json = "1"
 slint-build = "1.19.1"
+# The app icon in gdv-live.exe: Explorer, the taskbar pin and the installer entry.
+winresource = "0.1"

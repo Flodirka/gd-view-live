@@ -282,11 +282,20 @@ pub fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>) {
     bind!(ui, this, on_pick_thumbnail, move || this.pick_thumbnail());
     bind!(ui, this, on_save_details, move || this.save_details());
     bind!(ui, this, on_test_message, move || {
-        this.stream.borrow_mut().apply(crate::stream::StreamUpdate::Message {
-            source: None,
-            payload: serde_json::json!({"chatname":this.locale.t("shell.test_message"),"chatmessage":this.locale.t("shell.incoming_messages_will_appear_here"),"textonly":true}),
+        let payload = serde_json::json!({"chatname":this.locale.t("shell.test_message"),"chatmessage":this.locale.t("shell.incoming_messages_will_appear_here"),"textonly":true});
+        let this = Rc::clone(&this);
+        // The hub sends it to Stream and to the overlays; without the hub only Stream shows it.
+        let _ = slint::spawn_local(async move {
+            if this.core.test_message(payload.clone()).await.is_err() {
+                this.stream
+                    .borrow_mut()
+                    .apply(crate::stream::StreamUpdate::Message {
+                        source: None,
+                        payload,
+                    });
+                this.publish_rows();
+            }
         });
-        this.publish_rows();
     });
     bind!(ui, this, on_clear_chat, move || {
         this.stream.borrow_mut().clear_chat();

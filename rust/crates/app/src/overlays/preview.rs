@@ -103,8 +103,7 @@ impl Preview {
         ))
     }
 
-    pub fn test_message(&self, adapter: &str, name: &str, text: &str) -> wry::Result<()> {
-        let payload = json!({"type":adapter,"chatname":name,"chatmessage":text,"textonly":true});
+    pub fn test_message(&self, payload: &serde_json::Value) -> wry::Result<()> {
         self.view
             .evaluate_script(&format!("window.gdvTestMessage({payload})"))
     }

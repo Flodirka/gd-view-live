@@ -247,7 +247,7 @@ const CATEGORIES: [&str; 7] = [
 /// The catalog type the overlay server renders now: a widget with `layout: chat`.
 const CREATABLE: &str = "id.widget.chat_overlay";
 
-mod bindings;
+pub(crate) mod bindings;
 pub mod editor;
 #[cfg(windows)]
 pub mod preview;

@@ -576,6 +576,13 @@ impl CoreHandle {
             .await
     }
 
+    /// Send a test chat message through the hub: Stream and every overlay show it.
+    pub async fn test_message(&self, payload: Value) -> Result<(), CoreError> {
+        self.hub_frame(serde_json::json!({ "cmd": "fakemsg", "value": payload }))
+            .await
+            .map(drop)
+    }
+
     /// Setup declarations for all registered adapters, in registration order.
     pub async fn adapters_list(&self) -> Result<Vec<AdapterInfo>, CoreError> {
         self.request(|reply| CoreCommand::AdaptersList { reply })

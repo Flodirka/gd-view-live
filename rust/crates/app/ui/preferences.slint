@@ -26,6 +26,10 @@ export global PreferencesUi {
     in property <bool> hide-commands;
     in property <string> blocked-words;
     in property <string> muted-users;
+    // The question highlight color; the accent while not custom.
+    in property <bool> question-custom;
+    in property <color> question-color;
+    in property <string> question-hex;
     in property <bool> diagnostics-busy;
     in property <string> diagnostics-error;
     in property <string> log-error;
@@ -41,6 +45,8 @@ export global PreferencesUi {
     callback set-hide-commands(bool);
     callback set-blocked-words(string);
     callback set-muted-users(string);
+    callback pick-question-color(color);
+    callback set-question-color(string);
     callback refresh-diagnostics();
 }
 
@@ -58,6 +64,8 @@ export global PreferencesStrings {
     in property <string> hide-commands;
     in property <string> blocked-words;
     in property <string> muted-users;
+    in property <string> question-highlight;
+    in property <string> reset-color;
     in property <string> comma-separated;
     in property <string> chat-help;
     in property <string> refresh;

@@ -4,7 +4,10 @@
 //! window or its parent, no two items of one layout overlap, and items of one
 //! kind that start on one line have one height.
 
-use gdv_app::{AppWindow, EditorUi, OverlayUi, Place, PortsUi, SourceStrings, SourceUi, StreamUi};
+use gdv_app::{
+    AppWindow, EditorUi, OverlayUi, Place, PortsUi, SetupUi, SetupWidgetView, SourceRowView,
+    SourceStrings, SourceUi, StreamUi,
+};
 use gdv_core::runtime::start_with_adapters;
 use gdv_core::testkit::TestAdapter;
 use gdv_core::{temp_profile, CoreConfig, SourceMode};
@@ -310,6 +313,15 @@ fn violations(window: &AppWindow, state: &str) -> Vec<String> {
         let inner = scrolled || n.is("Flickable");
         stack.extend(n.children.iter().map(|&c| (c, inner)));
     }
+    // A summary row keeps its design height (control height plus tab gap).
+    for n in &nodes {
+        if n.shown && n.name() == "SummaryRow" && n.rect.h + SLACK < 52.0 {
+            found.push(format!(
+                "{state}: SummaryRow {} is shorter than its design height",
+                n.rect
+            ));
+        }
+    }
     // One kind of item starting on one line has one height (rows of a summary,
     // segments of a group, fields of a form row).
     let mut lines: std::collections::BTreeMap<(String, i32), Vec<usize>> = Default::default();
@@ -405,6 +417,45 @@ async fn check_every_screen(window: &AppWindow, language: &str, found: &mut Vec<
             check(format!("{at} Settings source dialog step {step}"));
         }
         sources.set_editor(0);
+        // Loaded summaries: empty, then one source and one widget.
+        let setup = window.global::<SetupUi>();
+        sources.set_loaded(true);
+        for filled in [false, true] {
+            let rows: Vec<SourceRowView> = if filled {
+                vec![SourceRowView {
+                    title: "Channel".into(),
+                    mode: "Website".into(),
+                    status: "Connected".into(),
+                    connected: true,
+                    enabled: true,
+                    ..Default::default()
+                }]
+            } else {
+                Vec::new()
+            };
+            let widgets: Vec<SetupWidgetView> = if filled {
+                vec![SetupWidgetView {
+                    id: "chat".into(),
+                    title: "Chat".into(),
+                    status: "Connected".into(),
+                    connected: true,
+                }]
+            } else {
+                Vec::new()
+            };
+            sources.set_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+            setup.set_widgets(slint::ModelRc::new(slint::VecModel::from(widgets)));
+            settle().await;
+            check(format!("{at} Settings platforms loaded {filled}"));
+            window.invoke_place_selected(Place::Setup);
+            settle().await;
+            check(format!("{at} Setup loaded {filled}"));
+            window.invoke_place_selected(Place::Settings);
+            press(window, &window.global::<SourceStrings>().get_platforms());
+        }
+        sources.set_loaded(false);
+        sources.set_rows(slint::ModelRc::default());
+        setup.set_widgets(slint::ModelRc::default());
         let ports = window.global::<PortsUi>();
         ports.set_confirm_rotate(true);
         settle().await;

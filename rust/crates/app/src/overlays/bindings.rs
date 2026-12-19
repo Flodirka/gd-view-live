@@ -16,6 +16,8 @@ struct Panel {
     test: Cell<usize>,
     bounds: Cell<Option<(f32, f32, f32, f32)>>,
     url: RefCell<Option<Url>>,
+    /// The last change made while another one was saving: it runs after that one.
+    pending: RefCell<Option<(SharedString, (SharedString, SharedString))>>,
     #[cfg(windows)]
     preview: RefCell<Option<preview::Preview>>,
     adapters: RefCell<Vec<String>>,
@@ -196,6 +198,18 @@ fn invalid() -> CoreError {
 impl Panel {
     fn t(&self, key: &str) -> SharedString {
         self.locale.t(&format!("editor.{key}")).into()
+    }
+
+    /// The next test message: each press sends the next sample, on the next platform in turn.
+    fn next_sample(&self) -> serde_json::Value {
+        let adapters = self.adapters.borrow();
+        let n = self.test.get();
+        self.test.set(n + 1);
+        let (name, key) = TEST_MESSAGES[n % TEST_MESSAGES.len()];
+        let adapter = adapters
+            .get(n % adapters.len().max(1))
+            .map_or("", String::as_str);
+        serde_json::json!({"type":adapter,"chatname":name,"chatmessage":self.t(key).as_str(),"textonly":true})
     }
 
     fn controls(&self) {
@@ -756,18 +770,19 @@ impl Panel {
         if action == "test" {
             #[cfg(windows)]
             if let Some(view) = self.preview.borrow().as_ref() {
-                // Each press sends the next sample, on the next platform in turn.
-                let adapters = self.adapters.borrow();
-                let n = self.test.get();
-                self.test.set(n + 1);
-                let (name, key) = TEST_MESSAGES[n % TEST_MESSAGES.len()];
-                let adapter = adapters
-                    .get(n % adapters.len().max(1))
-                    .map_or("", String::as_str);
-                if view.test_message(adapter, name, &self.t(key)).is_err() {
+                if view.test_message(&self.next_sample()).is_err() {
                     window.global::<EditorUi>().set_failed(true);
                 }
             }
+            return;
+        }
+        if action == "obs-test" {
+            let (core, payload) = (self.core.clone(), self.next_sample());
+            let _ = slint::spawn_local(async move {
+                if let Err(error) = core.test_message(payload).await {
+                    log::warn!("code={} part=obs_test", error.code.as_str());
+                }
+            });
             return;
         }
         if action == "retry" {
@@ -775,6 +790,10 @@ impl Panel {
             return;
         }
         if ui.get_busy() {
+            // A change typed or picked while the last one saves is kept, not lost.
+            if let (true, Some(field)) = (action == "change", field) {
+                *self.pending.borrow_mut() = Some((value, field));
+            }
             return;
         }
         let id = ui.get_selected();
@@ -794,6 +813,7 @@ impl Panel {
             };
             let ui = window.global::<OverlayUi>();
             ui.set_busy(false);
+            let pending = this.pending.take();
             if id != ui.get_selected() {
                 return;
             }
@@ -809,6 +829,9 @@ impl Panel {
                     ui.set_notice(this.t("invalid"));
                     this.controls();
                 }
+            }
+            if let Some((value, field)) = pending {
+                this.dispatch("change".into(), value, Some(field));
             }
         });
     }
@@ -1140,7 +1163,11 @@ fn features(values: &Value) -> Vec<&'static str> {
     list
 }
 
-fn swatch(value: &str) -> Color {
+pub(crate) fn hex(c: Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+}
+
+pub(crate) fn swatch(value: &str) -> Color {
     let hex = value.strip_prefix('#').unwrap_or_default();
     let hex = match hex.len() {
         3 => hex.chars().flat_map(|c| [c, c]).collect(),
@@ -1166,6 +1193,7 @@ pub(super) fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, pr
         test: Cell::default(),
         bounds: Cell::default(),
         url: RefCell::default(),
+        pending: RefCell::default(),
         adapters: RefCell::default(),
         styles: RefCell::default(),
         templates: RefCell::default(),
@@ -1177,7 +1205,7 @@ pub(super) fn bind(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, pr
     let ui = window.global::<EditorUi>();
     let p = Rc::clone(&panel);
     ui.on_t(move |key| p.t(&key));
-    ui.on_hex(|c| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue()).into());
+    ui.on_hex(|c| hex(c).into());
     let p = Rc::clone(&panel);
     ui.on_controls(move || p.controls());
     let p = Rc::clone(&panel);
@@ -1266,6 +1294,7 @@ mod tests {
             test: Cell::default(),
             bounds: Cell::default(),
             url: RefCell::default(),
+            pending: RefCell::default(),
             #[cfg(windows)]
             preview: RefCell::default(),
             adapters: RefCell::new(vec!["twitch".into(), "youtube".into()]),
@@ -1345,6 +1374,7 @@ mod tests {
             test: Cell::default(),
             bounds: Cell::default(),
             url: RefCell::default(),
+            pending: RefCell::default(),
             #[cfg(windows)]
             preview: RefCell::default(),
             adapters: RefCell::new(vec!["twitch".into(), "youtube".into()]),

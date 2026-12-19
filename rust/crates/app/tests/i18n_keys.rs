@@ -232,7 +232,15 @@ const RUST_COMPUTED_KEYS: &[(&str, &[&str])] = &[
     ),
     (
         "../rust/crates/app/src/sources.rs",
-        &["sources.choice.youtube_sticker_images"],
+        &[
+            "sources.choice.youtube_sticker_images",
+            "sources.twitch.api.sign_in",
+            "sources.twitch.website.sign_in",
+            "sources.youtube.api.sign_in",
+            "sources.youtube.website.sign_in",
+            "sources.api.hint",
+            "id.status.stream_not_live",
+        ],
     ),
     // Content label names by the label ids sources report.
     (

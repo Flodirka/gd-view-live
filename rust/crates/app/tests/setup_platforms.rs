@@ -486,6 +486,29 @@ async fn edit_widgets_from_setup(window: &AppWindow, core: &CoreHandle, profile:
     assert_eq!(saved["canvas"]["padding"], 17);
     assert_eq!(saved["style"]["padding"], 3);
 
+    // Width and height set the overlay size: saved, shown in the field and in the size note.
+    let size = |w: &str, h: &str| {
+        let fields = editor.get_fields();
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|f| f.group == "dimensions" && f.key == key)
+                .map(|f| f.value.to_string())
+        };
+        field("width").as_deref() == Some(w)
+            && field("height").as_deref() == Some(h)
+            && editor
+                .get_dimensions()
+                .starts_with(&format!("{w} × {h} px"))
+    };
+    slide("dimensions", "width", "640");
+    eventually("the width changed", || size("640", "720")).await;
+    slide("dimensions", "height", "360");
+    eventually("the height changed", || size("640", "360")).await;
+    let saved = core.settings_get(&key).await.unwrap();
+    assert_eq!(saved["width"], 640);
+    assert_eq!(saved["height"], 360);
+
     // The eye of the Badges row hides and shows the badges.
     let badges = |hidden: bool| {
         editor

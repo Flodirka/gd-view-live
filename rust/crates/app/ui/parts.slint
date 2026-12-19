@@ -143,10 +143,9 @@ export component Button {
     in property <int> label-weight: Tokens.font-weight-ui;
     // False when the button stands in a group that draws the border for it.
     in property <bool> outlined: true;
-    // As the 0.2.7 `title`: shown under the button while the pointer rests on
-    // it, also on a disabled button. Empty shows none.
+    // As the 0.2.7 `title`: shown at the pointer while it rests on the button,
+    // also on a disabled button. Empty shows none.
     in property <string> tooltip;
-    in property <bool> tooltip-above;
     // A chevron after the label: the button opens a list.
     in property <bool> menu;
     callback clicked;
@@ -239,54 +238,35 @@ export component Button {
             root.ring = false;
             if root.enabled { root.clicked(); }
         }
-    }
-
-    property <bool> tip-wanted: touch.has-hover && root.tooltip != "";
-    property <bool> tip-open;
-    changed tip-wanted => {
-        if !self.tip-wanted && self.tip-open {
-            self.tip-open = false;
-            tip.close();
-        }
-    }
-    // The browser shows a `title` after the pointer rests about half a second.
-    Timer {
-        interval: Tokens.duration-slower;
-        running: root.tip-wanted && !root.tip-open;
-        triggered => {
-            root.tip-open = true;
-            tip.show();
-        }
-    }
-
-    tip := PopupWindow {
-        x: root.tooltip-above ? root.width - self.width : 0;
-        y: root.tooltip-above ? -self.height - Tokens.space-1 : root.height + Tokens.space-1;
-        close-policy: no-auto-close;
-        Rectangle {
-            border-radius: Tokens.radius-md;
-            border-width: Tokens.shadow-anchored.ring-width;
-            border-color: Tokens.shadow-anchored.ring-color;
-            background: Tokens.surface-overlay;
-            drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
-            drop-shadow-blur: Tokens.shadow-anchored.blur;
-            drop-shadow-color: Tokens.shadow-anchored.color;
-            HorizontalLayout {
-                padding-top: Tokens.space-1;
-                padding-bottom: Tokens.space-1;
-                padding-left: Tokens.space-2;
-                padding-right: Tokens.space-2;
-                Text {
-                    text: root.tooltip;
-                    color: Tokens.text-body;
-                    font-size: Tokens.font-size-caption;
-                    font-weight: Tokens.font-weight-caption;
-                    min-height: Tokens.line-height-caption;
-                    vertical-alignment: center;
+        // Slint's own tooltip: it opens at the pointer after a rest and lets every
+        // click through. A PopupWindow tooltip took all clicks in the window while it was open.
+        if root.tooltip != "": Tooltip {
+            Rectangle {
+                border-radius: Tokens.radius-md;
+                border-width: Tokens.shadow-anchored.ring-width;
+                border-color: Tokens.shadow-anchored.ring-color;
+                background: Tokens.surface-overlay;
+                drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
+                drop-shadow-blur: Tokens.shadow-anchored.blur;
+                drop-shadow-color: Tokens.shadow-anchored.color;
+                HorizontalLayout {
+                    padding-top: Tokens.space-1;
+                    padding-bottom: Tokens.space-1;
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    Text {
+                        text: root.tooltip;
+                        color: Tokens.text-body;
+                        font-size: Tokens.font-size-caption;
+                        font-weight: Tokens.font-weight-caption;
+                        min-height: Tokens.line-height-caption;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
     }
+
 }
 
 // `.tab`: icon and name over a 2-unit indicator line.
@@ -458,29 +438,32 @@ export component Switch inherits Rectangle {
 export component Slider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 100;
-    in-out property <float> value;
+    // The saved value; `live` follows it and moves with a drag or a key.
+    in property <float> value;
+    property <float> live: root.value;
+    changed value => { root.live = root.value; }
     in property <string> label;
     callback released(float);
     property <float> span: max(1, root.maximum - root.minimum);
-    property <float> part: clamp((root.value - root.minimum) / root.span, 0, 1);
+    property <float> part: clamp((root.live - root.minimum) / root.span, 0, 1);
     property <bool> ring: false;
     function set(x: length) {
-        root.value = round(root.minimum + clamp(x / root.width, 0, 1) * root.span);
+        root.live = round(root.minimum + clamp(x / root.width, 0, 1) * root.span);
     }
     function step(by: float) {
-        root.value = clamp(root.value + by, root.minimum, root.maximum);
-        root.released(root.value);
+        root.live = clamp(root.live + by, root.minimum, root.maximum);
+        root.released(root.live);
     }
     // One height with every other control, so fields of a row line up.
     height: Tokens.control-height;
     accessible-role: slider;
     accessible-label: root.label;
-    accessible-value: root.value;
+    accessible-value: root.live;
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-action-set-value(text) => {
-        root.value = clamp(text.to-float(), root.minimum, root.maximum);
-        root.released(root.value);
+        root.live = clamp(text.to-float(), root.minimum, root.maximum);
+        root.released(root.live);
     }
     accessible-action-increment => { root.step(1); }
     accessible-action-decrement => { root.step(-1); }
@@ -521,7 +504,7 @@ export component Slider inherits Rectangle {
         mouse-cursor: pointer;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down { key.focus(); root.ring = false; root.set(self.mouse-x); }
-            if event.kind == PointerEventKind.up { root.released(root.value); }
+            if event.kind == PointerEventKind.up { root.released(root.live); }
         }
         moved => { if self.pressed { root.set(self.mouse-x); } }
     }
@@ -722,6 +705,23 @@ export component PlatformIcon inherits Rectangle {
     }
 }
 
+// The thumb of a scroll area (DESIGN.md Scroll area). The last child of a
+// Flickable: it stays at the right edge of the visible part, shows where the
+// view is in the content and hides when the content fits.
+export component ScrollThumb inherits Rectangle {
+    in property <length> content-y;
+    in property <length> content-height;
+    in property <length> view-width;
+    in property <length> view-height;
+    visible: root.content-height > root.view-height + Tokens.line-hairline;
+    x: root.view-width - (Tokens.space-3 + self.width) / 2;
+    y: -root.content-y + (-root.content-y) * root.view-height / max(Tokens.line-hairline, root.content-height);
+    width: Tokens.space-1;
+    height: root.view-height * root.view-height / max(Tokens.line-hairline, root.content-height);
+    border-radius: Tokens.radius-full;
+    background: Tokens.line-control;
+}
+
 // A region that scrolls its content when the content is taller than the
 // region. The content keeps a gutter on the right for the thumb, so the thumb
 // never covers a field.
@@ -742,14 +742,12 @@ export component ScrollArea inherits Rectangle {
             spacing: root.spacing;
             @children
         }
-    }
-    if flick.content-height > flick.height: Rectangle {
-        x: root.width - (Tokens.space-3 + self.width) / 2;
-        y: (-flick.content-y) * flick.height / flick.content-height;
-        width: Tokens.space-1;
-        height: flick.height * flick.height / flick.content-height;
-        border-radius: Tokens.radius-full;
-        background: Tokens.line-control;
+        ScrollThumb {
+            content-y: flick.content-y;
+            content-height: flick.content-height;
+            view-width: flick.width;
+            view-height: flick.height;
+        }
     }
 }
 
@@ -1019,6 +1017,8 @@ export component Select inherits Rectangle {
         clicked => { key.focus(); root.ring = false; choices-menu.show(); }
     }
     choices-menu := PopupWindow {
+        // The menu closes after a pick, not on the click itself.
+        close-policy: close-on-click-outside;
         x: 0;
         y: root.height + Tokens.space-1;
         width: max(root.width, longest.preferred-width + Tokens.space-7);
@@ -1031,7 +1031,10 @@ export component Select inherits Rectangle {
             drop-shadow-offset-y: Tokens.shadow-anchored.offset-y;
             drop-shadow-blur: Tokens.shadow-anchored.blur;
             drop-shadow-color: Tokens.shadow-anchored.color;
-            Flickable {
+            scroll-view-1 := Flickable {
+                // The wheel scrolls the list. A drag does not: a draggable Flickable holds
+                // a press back from its items, and a pick in a long list was lost.
+                interactive: false;
                 content-width: self.width;
                 content-height: menu.preferred-height;
                 content-y: root.current > 4 ? -(root.current - 4) * (Tokens.control-height + Tokens.space-1) : 0;
@@ -1052,6 +1055,12 @@ export component Select inherits Rectangle {
                         }
                         clicked => { root.picked(i); choices-menu.close(); }
                     }
+                }
+                ScrollThumb {
+                    content-y: scroll-view-1.content-y;
+                    content-height: scroll-view-1.content-height;
+                    view-width: scroll-view-1.width;
+                    view-height: scroll-view-1.height;
                 }
             }
         }
@@ -1088,6 +1097,14 @@ export component Group inherits Rectangle {
     }
 }
 
+
+// A ghost icon button that clears a setting back to its default value.
+export component ResetButton inherits SettingsButton {
+    kind: ButtonKind.ghost;
+    icon: IconName.rotate-ccw;
+    show-icon: true;
+    icon-only: true;
+}
 
 export component SettingsInput inherits Rectangle {
     in property <string> label;
@@ -1199,7 +1216,7 @@ export component TextArea inherits Rectangle {
     background: Tokens.surface-raised;
     border-width: field.has-focus || root.changed ? Tokens.line-indicator : Tokens.line-hairline;
     border-color: field.has-focus ? Tokens.focus-ring : root.changed ? Tokens.accent : root.read-only ? Tokens.line-soft : Tokens.line-input;
-    Flickable {
+    scroll-view-2 := Flickable {
         x: Tokens.space-2;
         y: Tokens.space-2;
         width: parent.width - 2 * Tokens.space-2;
@@ -1218,6 +1235,12 @@ export component TextArea inherits Rectangle {
             accessible-role: text-input;
             accessible-label: root.label;
             edited => { root.edited(self.text); }
+        }
+        ScrollThumb {
+            content-y: scroll-view-2.content-y;
+            content-height: scroll-view-2.content-height;
+            view-width: scroll-view-2.width;
+            view-height: scroll-view-2.height;
         }
     }
 }
@@ -1323,12 +1346,14 @@ export component ImageFrame inherits Rectangle {
 export component MessageFrame inherits Rectangle {
     in property <bool> pinned;
     in property <bool> question;
+    // The question highlight: the bar, and the row fill at the badge alpha.
+    in property <color> question-color: Tokens.accent;
     // The row's actions are open.
     in property <bool> active;
     out property <bool> hovered: hover.has-hover;
-    background: root.pinned ? Tokens.surface-overlay : root.question ? Tokens.badge-active-bg : root.active || hover.has-hover ? Tokens.surface-hover : Tokens.surface-base;
+    background: root.pinned ? Tokens.surface-overlay : root.question ? root.question-color.with-alpha(Tokens.badge-active-bg.to-hsv().alpha) : root.active || hover.has-hover ? Tokens.surface-hover : Tokens.surface-base;
     hover := TouchArea { }
-    if root.question: Rectangle { x: 0; width: Tokens.line-indicator; background: Tokens.accent; }
+    if root.question: Rectangle { x: 0; width: Tokens.line-indicator; background: root.question-color; }
     @children
 }
 
