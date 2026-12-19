@@ -8,7 +8,7 @@ members = ["crates/adapter-twitch", "crates/adapter-website", "crates/adapter-yo
 exclude = ["crates/fixture-host"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 
 [workspace.dependencies]

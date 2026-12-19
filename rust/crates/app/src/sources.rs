@@ -555,7 +555,7 @@ fn source_view(
             })
             .into(),
         limited: adapter.is_some_and(|(_, adapter)| adapter.support == Support::Limited),
-        connected: source.enabled && matches!(state, SourceState::Connected),
+        connected: source.enabled && matches!(state, SourceState::Connected | SourceState::Stopped),
         adapter_index: adapter
             .zip(mode_index)
             .map_or(-1, |((index, _), _)| index as i32),

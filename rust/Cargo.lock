@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-adapter-twitch"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "gdv-adapter-twitch",
@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-adapter-website"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "gdv-core",
  "serde_json",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-adapter-youtube"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "gdv-adapter-youtube",
  "gdv-core",
@@ -1731,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "gdv-adapter-twitch",
@@ -1755,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-contract"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1763,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "gdv-fixtures"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "jsonschema",
  "serde",

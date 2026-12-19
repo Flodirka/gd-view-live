@@ -129,7 +129,7 @@ async fn source_actions_refresh_status_and_recover_after_a_failed_connection() {
     let ready = row(&core, &locale).await;
     assert_eq!(ready.channel.as_str(), "test_channel");
     assert_eq!(ready.status.as_str(), locale.t("id.status.ready"));
-    assert!(ready.enabled && ready.send && !ready.connected && !ready.retry);
+    assert!(ready.enabled && ready.send && ready.connected && !ready.retry);
     let id = parse_id(ready.id.as_str()).unwrap();
     let mut events = core.subscribe();
     core.session_start().await.unwrap();
