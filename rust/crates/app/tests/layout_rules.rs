@@ -400,6 +400,24 @@ async fn check_every_screen(window: &AppWindow, language: &str, found: &mut Vec<
         }
         let stream = window.global::<StreamUi>();
         window.invoke_place_selected(Place::Stream);
+        for count in 1..=3 {
+            stream.invoke_test_message();
+            eventually("a test message", || stream.get_rows().row_count() == count).await;
+        }
+        settle().await;
+        let nodes = tree(window);
+        let rows: Vec<_> = nodes
+            .iter()
+            .filter(|node| node.is("MessageRow") && node.shown)
+            .map(|node| &node.rect)
+            .collect();
+        assert_eq!(rows.len(), 3, "{at} visible chat rows");
+        assert!(
+            rows.windows(2)
+                .all(|pair| pair[0].y + pair[0].h <= pair[1].y + SLACK),
+            "{at} chat messages must stack in arrival order"
+        );
+        stream.invoke_clear_chat();
         stream.set_details_open(true);
         settle().await;
         check(format!("{at} Stream overview"));

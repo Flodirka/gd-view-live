@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-rc2 - 2026-12-23
+
+- Fixed overlapping chat rows in Stream. Messages start at the top and scroll in arrival order.
+- Added a fallback for YouTube Website channel discovery, a second chat list selector and separate log entries for page startup failures and timeouts.
+
+See the [RC2 release notes](docs/releases/0.3.0-rc2.md) for installation and live testing.
+
 ## 0.2.6 - 2026-11-29
 
 First public release.

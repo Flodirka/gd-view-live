@@ -4,7 +4,6 @@
 import { Tokens, Theme, DashedOutline } from "tokens.slint";
 import { PlatformMark } from "sources.slint";
 import { Icons, IconName } from "icons.slint";
-import { ListView } from "std-widgets.slint";
 
 // Every icon of the window: a Lucide path from `icons.slint`, stroked with the
 // Lucide stroke scaled to the icon size. Slint fits the viewbox into the size
@@ -1403,5 +1402,5 @@ export component ButtonGroup inherits Rectangle {
     }
 }
 
-// A long list that builds only the rows in view.
-export component List inherits ListView {}
+// Slint recognizes repeated rows on ListView itself, not on a derived component.
+export { ListView as List } from "std-widgets.slint";

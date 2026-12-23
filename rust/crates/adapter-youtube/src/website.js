@@ -6,14 +6,33 @@
     const video = new URLSearchParams(location.search).get("v");
     if (location.pathname === "/account") {
         sessionStorage.removeItem(key);
+        sessionStorage.removeItem("gdvVideo");
+        let requested = false;
+        let advancedChannel;
         whenAvailable(() => {
-            if (window.ytcfg?.get("LOGGED_IN") === false) {
+            const signedIn = window.ytcfg?.get?.("LOGGED_IN");
+            if (signedIn === false) {
                 report("signedOut");
                 return true;
             }
             const link = document.querySelector('ytd-settings a[href^="/channel/"], ytd-account-item-renderer a[href^="/channel/"]');
-            const id = window.ytcfg?.get("CHANNEL_ID") || link?.pathname.split("/")[2];
-            if (!/^UC[\w-]{22}$/.test(id)) return false;
+            const id = window.ytcfg?.get?.("CHANNEL_ID") || link?.pathname.split("/")[2] || advancedChannel;
+            if (!/^UC[\w-]{22}$/.test(id)) {
+                if (!requested && signedIn && document.readyState === "complete") {
+                    requested = true;
+                    // Some account pages show only a handle. Read the channel link from
+                    // the same account's advanced settings, as in the Electron app.
+                    fetch("/account_advanced", { cache: "no-store", redirect: "error" })
+                        .then(response => response.ok ? response.text() : "")
+                        .then(html => {
+                            const links = html.matchAll(/"url"\s*:\s*"\/channel\/(UC[\w-]{22})"/g);
+                            const ids = new Set(Array.from(links, match => match[1]));
+                            if (ids.size === 1) advancedChannel = ids.values().next().value;
+                        })
+                        .catch(() => {}); // The original page can still finish loading.
+                }
+                return false;
+            }
             sessionStorage.setItem(key, id);
             location.replace("/channel/" + id + "/live");
             return true;
@@ -25,7 +44,7 @@
         whenAvailable(() => {
             const details = window.ytInitialPlayerResponse?.videoDetails;
             if (!details) return false;
-            if (details.channelId !== channel || !details.isLiveContent || details.isLive === false) {
+            if (details.videoId !== video || details.channelId !== channel || !details.isLiveContent || details.isLive === false) {
                 report("offline");
                 return true;
             }
@@ -35,7 +54,7 @@
         });
     } else if (location.pathname === "/live_chat" && video && video === sessionStorage.getItem("gdvVideo")) {
         whenAvailable(() => {
-            const list = document.querySelector("yt-live-chat-item-list-renderer #items");
+            const list = document.querySelector("yt-live-chat-item-list-renderer #items, yt-live-chat-app #items.yt-live-chat-item-list-renderer");
             if (!list) return false;
             observeChat(channel, list, "yt-live-chat-text-message-renderer, yt-live-chat-paid-message-renderer, yt-live-chat-membership-item-renderer", "#author-name", "#message");
             return true;

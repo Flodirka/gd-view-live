@@ -106,17 +106,24 @@ impl WebsiteData {
             let (events, mut rx) = mpsc::unbounded_channel();
             let page = match host.open(spec, events).await {
                 Ok(page) => page,
-                Err(error) => return sink.failed(error),
+                Err(error) => {
+                    log::warn!("code={} part=page_open", error.code.as_str());
+                    return sink.failed(error);
+                }
             };
             let run = async {
                 let mut ready = false;
+                let mut loads = 0u32;
                 let mut bound_channel = String::new();
                 let mut restarted = false;
                 let deadline = sleep(Duration::from_secs(60));
                 tokio::pin!(deadline);
                 loop {
                     tokio::select! {
-                        _ = &mut deadline, if !ready => return Err(CoreError::new(Code::ConnectFailed)),
+                        _ = &mut deadline, if !ready => {
+                            log::warn!("code=connect_failed part=page_ready_timeout loads={loads}");
+                            return Err(CoreError::new(Code::ConnectFailed));
+                        }
                         Some((text, flags, reply)) = sends.recv() => {
                             let outcome = if !ready || flags.bot {
                                 Err(CoreError::new(Code::SendNotDeclared))
@@ -153,7 +160,7 @@ impl WebsiteData {
                                 vault.replace_snapshot(id, &mut session, cookies)?;
                                 if !active {return Err(CoreError::new(Code::SessionExpired));}
                             }
-                            Some(PageEvent::Loaded {..}) => {}
+                            Some(PageEvent::Loaded {..}) => loads += 1,
                             Some(PageEvent::Message {data, ..}) => match data["event"].as_str() {
                                 Some("ready") if !ready => {
                                     let name = data["channel"].as_str().unwrap_or("");
