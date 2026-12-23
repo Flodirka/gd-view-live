@@ -23,9 +23,18 @@ const SETTERS = [
 ];
 const BUILD = /\bcargo(?:\.exe)?\b[^\n;&|]*?\s(build|b|test|t|run|r|check|c|bench|clippy|doc|d|rustc|fix)(?=\s|$)/;
 
-function sizeOf(dir) {
+// Other projects can have unrelated folders here. Never follow a junction
+// or treat a directory without Cargo's profile lock as build output.
+function cargoProfiles(shared) {
+  return ['debug', 'release'].map(name => path.join(shared, name)).filter(dir =>
+    fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
+    && fs.lstatSync(path.join(dir, '.cargo-lock'), { throwIfNoEntry: false })?.isFile()
+  );
+}
+
+function sizeOf(profiles) {
   let total = 0;
-  const stack = [dir];
+  const stack = [...profiles];
   while (stack.length) {
     let entries;
     try { entries = fs.readdirSync(stack.pop(), { withFileTypes: true }); } catch { continue; }
@@ -128,11 +137,9 @@ onInput((input) => {
     deny(`Blocked: CARGO_TARGET_DIR is "${process.env.CARGO_TARGET_DIR}". ${rule}`);
   }
 
-  if (sizeOf(shared) > CAP_BYTES && !buildRunning()) {
-    // Keep the folder itself: it is a writable sandbox root for Codex.
-    for (const name of fs.readdirSync(shared)) {
-      fs.rmSync(path.join(shared, name), { recursive: true, force: true });
-    }
+  const profiles = cargoProfiles(shared);
+  if (sizeOf(profiles) > CAP_BYTES && !buildRunning()) {
+    for (const dir of profiles) fs.rmSync(dir, { recursive: true, force: true });
   }
 
   checkoutSwitch(commandDir(command, cwd), shared);
