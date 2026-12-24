@@ -6,6 +6,8 @@
 - YouTube Website asks for a new sign-in at once when YouTube no longer accepts the saved session. Before, the source waited 60 seconds and showed Connection failed.
 - YouTube API reads the video details when the broadcast list has no chat field. Before, it stopped and reported that the stream was not live.
 - The local connection log shows sign-in, the saved mode, source startup, the first chat payload and stream metadata availability. YouTube reports separate API and Website steps. These records exclude account details, message text, URLs and credentials.
+- Cards use the exact overlay padding again. Before, a message shadow raised it to at least 8 px, or 14 px with Glow.
+- The overlay keeps the messages queued during a settings change when another change follows at once. Before, it dropped them.
 
 ## 0.3.0-rc2 - 2026-12-23
 
