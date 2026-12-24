@@ -135,3 +135,73 @@ fn signed_in_youtube_website_finds_its_channel_and_receives_chat() {
     }
     let _ = std::fs::remove_dir_all(profile);
 }
+
+/// YouTube answers `/account` with a redirect to the Google sign-in when it no
+/// longer accepts the session. The source must ask for a new sign-in at once.
+#[test]
+fn a_session_the_site_refuses_ends_as_expired() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let mut socket = incoming.unwrap();
+            let _ = BufReader::new(&socket).lines().next();
+            // `localhost` is another origin than the page's 127.0.0.1.
+            let _ = write!(
+                socket,
+                "HTTP/1.1 303 See Other\r\nLocation: http://localhost:{port}/ServiceLogin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    let profile =
+        gdv_core::temp_profile(&format!("youtube-website-expired-{}", std::process::id()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut kit = gdv_core::Kit::open(&profile);
+        kit.page_host = Some(Arc::new(WebView2Host::new(profile.join("pages"))));
+        let mut data = gdv_adapter_youtube::YouTube::new(kit.clone())
+            .website()
+            .unwrap();
+        data.chat.address = Box::leak(format!("http://127.0.0.1:{port}/account").into_boxed_str());
+        let signin = WebsiteSignin {
+            signin_address: "http://localhost/signin",
+            cookie_domain: "127.0.0.1",
+            session_cookie: "session",
+            account_check: None,
+        };
+        let session = WebsiteSession {
+            account: None,
+            cookies: vec![Cookie {
+                name: "session".into(),
+                domain: "127.0.0.1".into(),
+                value: "refused".into(),
+                path: "/".into(),
+                expires: None,
+                http_only: true,
+                secure: false,
+            }],
+        };
+        kit.credentials
+            .set_website_session("youtube", &session)
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = SourceSink::new(SourceId(124), Engine::Page, 1, tx);
+        let source = data.start(&kit, "youtube", signin, sink).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let SourceSignal::Failed(error) = rx.recv().await.unwrap().signal {
+                    return error;
+                }
+            }
+        })
+        .await
+        .expect("the source kept waiting for a page it cannot open");
+        assert_eq!(error.code, gdv_core::CoreErrorCode::SessionExpired);
+        source.stop();
+    });
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(profile);
+}

@@ -368,6 +368,7 @@ fn set_signin_client(
     let client = OAuthClient {
         client_id: client_id.to_string(),
         client_secret,
+        token_service: None,
     };
     if needs_secret && client.secret().is_none() {
         return Err(CoreError::new(CoreErrorCode::ClientSecretMissing));

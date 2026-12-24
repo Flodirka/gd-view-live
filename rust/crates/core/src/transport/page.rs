@@ -50,6 +50,11 @@ pub enum PageEvent {
         page: PageId,
         cookies: Vec<Cookie>,
     },
+    /// The page tried to leave its website for another host; the host refused.
+    Blocked {
+        page: PageId,
+        host: String,
+    },
     /// The page process ended.
     Crashed {
         page: PageId,

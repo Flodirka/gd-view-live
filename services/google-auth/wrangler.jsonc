@@ -1,0 +1,9 @@
+{
+  "name": "gdv-live-google-auth",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Requests carry sign-in codes and tokens. Keep request logs off.
+  "observability": { "enabled": false }
+}

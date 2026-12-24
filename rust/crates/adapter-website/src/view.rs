@@ -72,6 +72,7 @@ impl Page {
             .map_err(|_| unavailable())?;
         let mut context = WebContext::new(Some(data_dir.to_owned()));
         let origin = address.origin();
+        let blocked = events.clone();
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
             // The parent window stays hidden. An invisible controller drops DevTools key events.
             .with_visible(true)
@@ -80,7 +81,19 @@ impl Page {
             .with_profile_name(format!("gdv-page-{}", id.0))
             .with_additional_browser_args(BROWSER_ARGS)
             .with_navigation_handler(move |uri| {
-                Url::parse(&uri).is_ok_and(|url| url.origin() == origin)
+                let Ok(url) = Url::parse(&uri) else {
+                    return false;
+                };
+                if url.origin() == origin {
+                    return true;
+                }
+                if let Some(host) = url.host_str() {
+                    let _ = blocked.send(PageEvent::Blocked {
+                        page: id,
+                        host: host.to_owned(),
+                    });
+                }
+                false
             })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
         if let Some(environment) = environment {

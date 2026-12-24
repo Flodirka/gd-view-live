@@ -37,9 +37,10 @@ $isTestBuild = $Variant -eq 'Test'
 $officialClients = [ordered]@{
     GDV_TWITCH_CLIENT_ID = -not [string]::IsNullOrWhiteSpace($env:GDV_TWITCH_CLIENT_ID)
     GDV_GOOGLE_CLIENT_ID = -not [string]::IsNullOrWhiteSpace($env:GDV_GOOGLE_CLIENT_ID)
+    GDV_GOOGLE_TOKEN_SERVICE = -not [string]::IsNullOrWhiteSpace($env:GDV_GOOGLE_TOKEN_SERVICE)
 }
 if (-not $isTestBuild -and -not $CheckOnly -and ($officialClients.Values -contains $false)) {
-    throw 'A public build needs GDV_TWITCH_CLIENT_ID and GDV_GOOGLE_CLIENT_ID.'
+    throw 'A public build needs GDV_TWITCH_CLIENT_ID, GDV_GOOGLE_CLIENT_ID and GDV_GOOGLE_TOKEN_SERVICE.'
 }
 $displayVersion = if ($isTestBuild) { "$Version-test" } else { $Version }
 $baseName = "GDViewLive-setup-$displayVersion-x64"

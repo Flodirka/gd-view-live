@@ -68,6 +68,18 @@ pub struct OAuthClient {
     pub client_id: String,
     #[serde(default)]
     pub client_secret: Option<String>,
+    /// The token service of the built-in client. It holds the client secret,
+    /// so code exchange and renewal go there instead of to the provider.
+    #[serde(skip)]
+    pub token_service: Option<&'static str>,
+}
+
+/// The public data of a client the application ships.
+#[derive(Clone, Copy)]
+pub struct PublicClient {
+    pub adapter_id: &'static str,
+    pub client_id: Option<&'static str>,
+    pub token_service: Option<&'static str>,
 }
 
 impl OAuthClient {
@@ -204,7 +216,7 @@ fn write<T: Serialize>(vault: &Vault, name: &str, record: &T) -> Result<(), Core
 pub struct Credentials {
     vault: Arc<Vault>,
     defaults: Arc<Vault>,
-    public_clients: &'static [(&'static str, Option<&'static str>)],
+    public_clients: &'static [PublicClient],
 }
 
 impl Credentials {
@@ -336,7 +348,7 @@ impl Credentials {
     }
 
     /// Only public identifiers can be included in the distributed application.
-    pub fn set_public_clients(&mut self, clients: &'static [(&'static str, Option<&'static str>)]) {
+    pub fn set_public_clients(&mut self, clients: &'static [PublicClient]) {
         self.public_clients = clients;
     }
 
@@ -350,12 +362,13 @@ impl Credentials {
         Ok(self
             .public_clients
             .iter()
-            .find(|(id, _)| *id == adapter_id)
-            .and_then(|(_, id)| *id)
-            .filter(|id| !id.is_empty())
-            .map(|id| OAuthClient {
-                client_id: id.into(),
-                client_secret: None,
+            .find(|client| client.adapter_id == adapter_id)
+            .and_then(|client| {
+                Some(OAuthClient {
+                    client_id: client.client_id.filter(|id| !id.is_empty())?.into(),
+                    client_secret: None,
+                    token_service: client.token_service.filter(|address| !address.is_empty()),
+                })
             }))
     }
 
@@ -485,10 +498,12 @@ mod tests {
         let standard = OAuthClient {
             client_id: "standard".into(),
             client_secret: Some("example".into()),
+            token_service: None,
         };
         let custom = OAuthClient {
             client_id: "custom".into(),
             client_secret: None,
+            token_service: None,
         };
         defaults.set_oauth_client("test", &standard).unwrap();
         assert!(local.oauth_client("test").unwrap().as_ref() == Some(&standard));
@@ -498,11 +513,23 @@ mod tests {
         assert!(local.oauth_client("test").unwrap().as_ref() == Some(&standard));
         assert!(local.oauth_client("other").unwrap().is_none());
         let mut shipped = Credentials::open(&dir.join("clean"));
-        shipped.set_public_clients(&[("test", Some("public-id"))]);
+        shipped.set_public_clients(&[PublicClient {
+            adapter_id: "test",
+            client_id: Some("public-id"),
+            token_service: Some("https://auth.test.invalid/token"),
+        }]);
         assert!(shipped.custom_client("test").unwrap().is_none());
         let public = shipped.oauth_client("test").unwrap().unwrap();
         assert_eq!(public.client_id, "public-id");
         assert!(public.secret().is_none());
+        assert_eq!(
+            public.token_service,
+            Some("https://auth.test.invalid/token")
+        );
+        // The user's own client talks to the provider directly.
+        shipped.set_oauth_client("test", &public).unwrap();
+        let own = shipped.oauth_client("test").unwrap().unwrap();
+        assert_eq!(own.token_service, None);
         assert!(!format!("{standard:?}").contains("example"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -553,6 +580,7 @@ mod tests {
         let client = OAuthClient {
             client_id: "test-client".into(),
             client_secret: Some("client-secret-one".into()),
+            token_service: None,
         };
         credentials.set_oauth_client("test", &client).unwrap();
         assert_eq!(credentials.oauth_client("test").unwrap(), Some(client));
@@ -859,6 +887,7 @@ mod tests {
                 &OAuthClient {
                     client_id: "client-one".into(),
                     client_secret: None,
+                    token_service: None,
                 },
             )
             .unwrap();

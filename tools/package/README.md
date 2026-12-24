@@ -16,7 +16,7 @@ $package = @{
 .\tools\package\build-installer.ps1 @package -Variant Public
 ```
 
-Set `-Makensis` to the compiler path when it is outside `PATH`. The script checks the bootstrapper signature, builds `gdv-live` from the selected checkout, and writes the installer and its SHA-256 manifest. The test build enables diagnostics and the other-channel test feature in both adapters. The public build verifies that all three features are absent. The public build also stops unless `GDV_TWITCH_CLIENT_ID` and `GDV_GOOGLE_CLIENT_ID` are set; the manifest records that both are set, never their values.
+Set `-Makensis` to the compiler path when it is outside `PATH`. The script checks the bootstrapper signature, builds `gdv-live` from the selected checkout, and writes the installer and its SHA-256 manifest. The test build enables diagnostics and the other-channel test feature in both adapters. The public build verifies that all three features are absent. The public build also stops unless `GDV_TWITCH_CLIENT_ID`, `GDV_GOOGLE_CLIENT_ID` and `GDV_GOOGLE_TOKEN_SERVICE` are set; the manifest records that they are set, never their values. The last one is the `/token` address of the Google sign-in service (`services/google-auth/README.md`).
 
 Use `-CheckOnly -AppExecutable <path>` to verify the payload and build definition with a previous x64 build. With the signed bootstrapper, this compiles a temporary installer and leaves only a dry-run manifest. Without it, NSIS preprocesses the definition. This mode does not attest to the prebuilt executable's version or features.
 

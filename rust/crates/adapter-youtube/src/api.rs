@@ -217,8 +217,10 @@ impl Api {
         }))
     }
 
-    /// The video id of the signed-in channel's active broadcast that has a
-    /// chat (`liveBroadcasts.list broadcastStatus=active`, 1 unit).
+    /// The video id of the signed-in channel's active broadcast
+    /// (`liveBroadcasts.list broadcastStatus=active`, 1 unit). A listing can
+    /// leave out the chat, so without one the first broadcast is used and
+    /// its video details tell whether it has a chat.
     pub async fn own_live_video(
         &self,
         sink: &gdv_core::SourceSink,
@@ -238,18 +240,19 @@ impl Api {
             sink.progress("broadcast_invalid");
             return Ok(None);
         };
-        let video = items.iter().find_map(|item| {
-            item.pointer("/snippet/liveChatId")?;
-            item.get("id")?.as_str().map(str::to_string)
-        });
-        if video.is_none() {
+        let with_chat = items
+            .iter()
+            .find(|item| item.pointer("/snippet/liveChatId").is_some());
+        if with_chat.is_none() {
             sink.progress(if items.is_empty() {
                 "broadcast_empty"
             } else {
                 "broadcast_no_chat"
             });
         }
-        Ok(video)
+        Ok(with_chat
+            .or(items.first())
+            .and_then(|item| item.get("id")?.as_str().map(str::to_string)))
     }
 
     /// A channel id from an id, a handle or a legacy name, in the order of

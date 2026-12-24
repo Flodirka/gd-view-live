@@ -580,7 +580,7 @@ async fn the_signed_in_channel_with_no_broadcast_fails_with_a_code() {
 
 #[tokio::test]
 async fn public_client_callback_refresh_and_reopened_vault_reach_chat() {
-    use gdv_core::credentials::oauth;
+    use gdv_core::credentials::{oauth, PublicClient};
     use gdv_core::transport::http::{self, HttpRequest};
 
     let profile = gdv_core::temp_profile(&format!("youtube-oauth-{}", std::process::id()));
@@ -607,11 +607,16 @@ async fn public_client_callback_refresh_and_reopened_vault_reach_chat() {
     );
     let mut kit = Kit::open(&profile);
     kit.credentials
-        .set_public_clients(&[("youtube", Some("fixture"))]);
-    let mut signin = YouTube::new(kit.clone()).signin().api.unwrap();
-    signin.token_address = Some(Box::leak(
-        format!("{}/token", endpoints.api).into_boxed_str(),
-    ));
+        .set_public_clients(Box::leak(Box::new([PublicClient {
+            adapter_id: "youtube",
+            client_id: Some("fixture"),
+            // The provider's own address stays in place: the exchange and the
+            // renewal must both go to the token service.
+            token_service: Some(Box::leak(
+                format!("{}/token", endpoints.api).into_boxed_str(),
+            )),
+        }])));
+    let signin = YouTube::new(kit.clone()).signin().api.unwrap();
     let client = kit.credentials.oauth_client("youtube").unwrap().unwrap();
     assert!(client.secret().is_none());
     let pending = oauth::begin(signin, client, kit.signin_texts())
@@ -718,8 +723,8 @@ async fn setup_reports_the_failed_api_step_without_provider_or_user_data() {
         .until(|signal| matches!(signal, SourceSignal::Failed(_)))
         .await;
     drop(running);
-    // A broadcast exists, but its listing omits the chat. Distinguish the
-    // early stop from a failed videos.list or an empty broadcast list.
+    // A broadcast exists, but its listing omits the chat. The video details
+    // still name it, so the source connects.
     let standin = Standin::default();
     standin.answer(
         "GET /liveBroadcasts",
@@ -729,6 +734,12 @@ async fn setup_reports_the_failed_api_step_without_provider_or_user_data() {
         ),
     );
     standin.owner_live();
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![json!([{ "items": [] }]).to_string()],
+        },
+    );
     let mut running = Running::start(
         "no-chat",
         &standin,
@@ -739,8 +750,8 @@ async fn setup_reports_the_failed_api_step_without_provider_or_user_data() {
     let (_, failed) = running
         .until(|signal| matches!(signal, SourceSignal::Failed(_) | SourceSignal::Connected))
         .await;
-    assert!(matches!(failed, SourceSignal::Failed(e) if e.code == CoreErrorCode::StreamNotLive));
-    assert!(standin.seen("GET /videos").is_empty());
+    assert!(matches!(failed, SourceSignal::Connected));
+    assert_eq!(standin.seen("GET /videos").len(), 1);
     let lines = gdv_core::logging::tail(&profile, 500);
     assert!(lines
         .iter()

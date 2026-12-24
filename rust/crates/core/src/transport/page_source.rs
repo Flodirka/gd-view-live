@@ -103,6 +103,9 @@ impl WebsiteData {
         }
         let stopped = source.stopped();
         let insert = self.insert;
+        let signin_host = url::Url::parse(signin.signin_address)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned));
         tokio::spawn(async move {
             let (events, mut rx) = mpsc::unbounded_channel();
             sink.progress("page_open");
@@ -169,6 +172,16 @@ impl WebsiteData {
                                 if !active {return Err(CoreError::new(Code::SessionExpired));}
                             }
                             Some(PageEvent::Loaded {..}) => loads += 1,
+                            Some(PageEvent::Blocked {host, ..}) if !ready => {
+                                // The website sends a refused session to its sign-in page.
+                                if signin_host.as_ref() == Some(&host) {
+                                    sink.progress("signin_page");
+                                    return Err(CoreError::new(Code::SessionExpired));
+                                }
+                                step = "other_site";
+                                sink.progress(step);
+                            }
+                            Some(PageEvent::Blocked {..}) => {}
                             Some(PageEvent::Message {data, ..}) => match data["event"].as_str() {
                                 Some("progress") if !ready && reported < 16 => {
                                     if let Some(next) = page_step(&data) {

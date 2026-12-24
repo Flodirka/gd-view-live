@@ -30,6 +30,13 @@ fn main() {
             );
         }
     }
+    println!("cargo:rerun-if-env-changed=GDV_GOOGLE_TOKEN_SERVICE");
+    if let Ok(address) = std::env::var("GDV_GOOGLE_TOKEN_SERVICE") {
+        assert!(
+            address.starts_with("https://") && address.ends_with("/token"),
+            "Expected the https address of the token service in GDV_GOOGLE_TOKEN_SERVICE"
+        );
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=design/app-icon/gdv-live.ico");
         winresource::WindowsResource::new()

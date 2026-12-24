@@ -12,6 +12,7 @@ use gdv_app::sources::SetupScreen;
 use gdv_app::theme;
 use gdv_app::{AppWindow, Place, PlaceView, Theme};
 use gdv_core::credentials::oauth::SigninTexts;
+use gdv_core::credentials::PublicClient;
 use gdv_core::runtime::start_with_kit;
 use gdv_core::{settings, CoreConfig, CoreHandle, Kit};
 use serde_json::{json, Value};
@@ -50,14 +51,16 @@ fn main() {
     log::info!("code=app_start version={}", env!("CARGO_PKG_VERSION"));
     let mut kit = Kit::open(&profile);
     kit.credentials.set_public_clients(&[
-        (
-            gdv_adapter_twitch::ADAPTER_ID,
-            option_env!("GDV_TWITCH_CLIENT_ID"),
-        ),
-        (
-            gdv_adapter_youtube::ADAPTER_ID,
-            option_env!("GDV_GOOGLE_CLIENT_ID"),
-        ),
+        PublicClient {
+            adapter_id: gdv_adapter_twitch::ADAPTER_ID,
+            client_id: option_env!("GDV_TWITCH_CLIENT_ID"),
+            token_service: None,
+        },
+        PublicClient {
+            adapter_id: gdv_adapter_youtube::ADAPTER_ID,
+            client_id: option_env!("GDV_GOOGLE_CLIENT_ID"),
+            token_service: option_env!("GDV_GOOGLE_TOKEN_SERVICE"),
+        },
     ]);
     #[cfg(windows)]
     {

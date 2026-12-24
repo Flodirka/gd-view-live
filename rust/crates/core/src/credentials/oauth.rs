@@ -235,8 +235,9 @@ impl PendingSignin {
             fields.push(("client_secret", secret));
         }
         let token_address = self
-            .signin
-            .token_address
+            .client
+            .token_service
+            .or(self.signin.token_address)
             .ok_or_else(|| CoreError::new(CoreErrorCode::InvalidAddress))?;
         let response = http::request(HttpRequest::form(token_address, &fields)).await?;
         log_refusal("exchange", &response);
@@ -445,8 +446,9 @@ pub async fn refresh(
         .refresh_token
         .as_deref()
         .ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired))?;
-    let token_address = signin
-        .token_address
+    let token_address = client
+        .token_service
+        .or(signin.token_address)
         .ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired))?;
     let mut fields = vec![
         ("grant_type", "refresh_token"),
@@ -572,6 +574,7 @@ mod tests {
         OAuthClient {
             client_id: "test-client".into(),
             client_secret: secret.map(str::to_string),
+            token_service: None,
         }
     }
 
@@ -747,6 +750,7 @@ mod tests {
             let blank = OAuthClient {
                 client_id: " ".into(),
                 client_secret: None,
+                token_service: None,
             };
             let result = begin(signin(grant, None), blank, texts()).await;
             assert_eq!(
