@@ -23,15 +23,14 @@
 		return value !== null && typeof value === 'object' && !Array.isArray(value);
 	}
 
-	// Shared by every layout: group shapes. A layout adds its own checks in validate().
+	// Shared by every layout: group shapes.
 	// An overlay has no message filters of its own (docs/OVERLAYS.md).
-	function validSettings(settings, layout) {
+	function validSettings(settings) {
 		if (!isObject(settings)) return false;
 		var fields = root.GDVOverlaySchema.fields;
-		if (Object.keys(fields).some(function (group) {
+		return !Object.keys(fields).some(function (group) {
 			return group !== 'root' && group in settings && !isObject(settings[group]);
-		})) return false;
-		return !layout.validate || layout.validate(settings);
+		});
 	}
 
 	function start(container, legacy) {
@@ -74,7 +73,7 @@
 				return response.ok ? response.json() : null;
 			}).then(function (settings) {
 				if (version !== pending) return;
-				if (!validSettings(settings, layout)) { retry(); return; }
+				if (!validSettings(settings)) { retry(); return; }
 				overlay.setVisual(settings);
 				if (pendingMessages) pendingMessages.forEach(function (message) { overlay.add(message); });
 				pendingMessages = null;
@@ -86,8 +85,8 @@
 		function refresh() {
 			if (!settingsUrl) return;
 			var version = ++pending;
-			// A superseded request may have hidden messages or removed the widget.
-			if (ready || pendingMessages) pendingMessages = [];
+			// A refresh that replaces another one keeps the messages queued so far.
+			if (ready) pendingMessages = [];
 			ready = false;
 			load(version, 250);
 		}
@@ -114,7 +113,7 @@
 				if (event.data.gdvPreview !== undefined) receive(event.data.gdvPreview);
 				// The editor's Templates page tries a template; null draws the saved settings again.
 				if (event.data.gdvTry === null) refresh();
-				else if (event.data.gdvTry && validSettings(event.data.gdvTry, layout)) overlay.setVisual(event.data.gdvTry);
+				else if (event.data.gdvTry && validSettings(event.data.gdvTry)) overlay.setVisual(event.data.gdvTry);
 				if (legacy && event.data.gdvVisual) overlay.setVisual(legacyVisual(event.data.gdvVisual));
 			});
 		}

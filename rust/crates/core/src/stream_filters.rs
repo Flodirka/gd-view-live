@@ -88,4 +88,24 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn word_and_author_lists_trim_entries_and_ignore_empty_ones() {
+        let hides = |condition: Match, name: &str, text: &str| {
+            let rules = [Rule {
+                condition,
+                chat: true,
+                overlay: false,
+            }];
+            let message = json!({ "chatname": name, "chatmessage": text });
+            !visible(&rules, None, &message, true)
+        };
+        let words = || Match::Contains(" , BlOCked  ,,".into());
+        assert!(hides(words(), "Viewer", "message with bLOCKED text"));
+        assert!(!hides(words(), "Viewer", "allowed, with a comma"));
+        let authors = || Match::Author("  MuTedViewer , ,".into());
+        assert!(hides(authors(), "mUTEDviewer", "hello"));
+        assert!(!hides(authors(), "mutedviewer2", "hello"));
+        assert!(!hides(authors(), "", "hello"));
+    }
 }

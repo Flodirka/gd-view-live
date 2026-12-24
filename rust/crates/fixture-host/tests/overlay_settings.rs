@@ -1,5 +1,7 @@
 //! The overlay page (`app/overlay.html`) in headless Edge: live widget
-//! settings, filters, retries and the chat renderer. Each test drives one or
+//! settings, retries and the chat renderer. The page has no message filters:
+//! the hub applies the Stream filters before the relay (`gdv_core::hub`,
+//! `gdv_core::stream_filters`, tested there). Each test drives one or
 //! more fresh copies of the page through `tests/bench/overlay-page.js`
 //! (stand-ins for fetch, the relay socket, timers and the clock) and checks
 //! what the page drew. Run: `cargo test --manifest-path
@@ -11,8 +13,10 @@ use serde_json::{json, Value};
 
 /// Settings that the cases share.
 const PRELUDE: &str = "
-    const hidden = { chat: { limit: 3 }, filters: { hideBots: true } };
-    const visible = { chat: { limit: 3 }, filters: { hideBots: false } };
+    const look = foreground => ({ chat: { limit: 3 }, style: { foreground } });
+    const first = look('#111111'), second = look('#222222');
+    // The look the page draws now: 'first', 'second' or none of them.
+    const drawn = p => ['first', 'second'].filter((_, i) => p.appearance().css.includes([first, second][i].style.foreground)).join();
     const invalidJson = benchInvalidJson;
 ";
 
@@ -34,7 +38,7 @@ fn both_views_resolve_adapter_colors_and_apply_each_wildcard_field_independently
         await p.respond({ platforms, chat: { showPlatform: false } });
         p.send({ adapter: 'twitch', type: 'youtube', chatname: 'Fixture', chatmessage: 'first' });
         p.send({ adapter: 'constructor', type: 'youtube', chatname: 'Other', chatmessage: 'second' });
-        const cards = p.listNodes().map(row => [row.className, row.style.color, row.childNodes[0].style.color]);
+        const cards = p.listNodes().map(row => [row.className, row.style.color, row.querySelector('.gdv-name').style.color]);
         await p.respond({ platforms, chat: { view: 'Log', showPlatform: false }, log: { nameFormat: 'Colon', nameColon: true } }, p.refresh());
         const log = p.listNodes().map(row => [row.className, row.style.color, row.childNodes[0].textContent]);
         return { cards, log };
@@ -85,29 +89,28 @@ fn one_platform_name_and_text_colors_leave_other_platforms_on_built_in_colors() 
 
 #[test]
 #[ignore = "needs Edge"]
-fn legacy_settings_migrate_platform_filters_and_image_tags_to_adapter_ids() {
+fn legacy_image_tags_migrate_to_adapter_ids() {
     let got = run(r#"
         const p = await benchPage();
         const media = { id: 'asset_' + '1'.repeat(32) };
-        await p.respond({
-            chat: { source: 'YouTube' },
-            images: { boxRule: 'By platform', boxes: [{ platform: 'YouTube', media }] }
-        });
-        p.send({ type: 'youtubeshorts', chatname: 'First', chatmessage: 'legacy' });
-        p.send({ type: 'youtube', adapter: 'twitch', chatname: 'Second', chatmessage: 'blocked' });
-        const legacy = { rows: p.rows(), image: p.listNodes()[0].style.backgroundImage };
-        await p.respond({ chat: { source: 'youtube', view: 'Log' }, images: {
-            boxRule: 'By platform', boxes: [{ platform: 'youtube', media }]
-        } }, p.refresh());
-        return { legacy, log: { rows: p.rows(), image: p.listNodes()[0].style.backgroundImage } };
+        const images = () => p.listNodes().map(row => row.style.backgroundImage.includes(media.id));
+        const out = [];
+        for (const platform of ['YouTube', 'youtube']) {
+            await p.respond({ images: { boxRule: 'By platform', boxes: [{ platform, media }] } }, out.length ? p.refresh() : undefined);
+            if (!out.length) {
+                p.send({ type: 'youtubeshorts', chatname: 'First', chatmessage: 'own image' });
+                p.send({ type: 'youtube', adapter: 'twitch', chatname: 'Second', chatmessage: 'no image' });
+            }
+            out.push({ rows: p.rows(), images: images() });
+        }
+        await p.respond({ chat: { view: 'Log' }, images: { boxRule: 'By platform', boxes: [{ platform: 'youtube', media }] } }, p.refresh());
+        return { cards: out, log: images() };
     "#);
-    assert_eq!(got["legacy"]["rows"], json!(["legacy"]));
-    let image = got["legacy"]["image"].as_str().unwrap();
-    assert!(
-        image.contains(&format!("asset_{}", "1".repeat(32))),
-        "{image}"
+    let cards = json!({ "rows": ["own image", "no image"], "images": [true, false] });
+    assert_eq!(
+        got,
+        json!({ "cards": [cards, cards], "log": [false, false] })
     );
-    assert_eq!(got["log"], json!({ "rows": ["legacy"], "image": "" }));
 }
 
 #[test]
@@ -117,31 +120,33 @@ fn badges_draw_before_the_name_in_both_views_and_unsafe_or_disabled_badges_do_no
         const p = await benchPage();
         const png = 'data:image/png;base64,iVBORw0KGgo=';
         const chatbadges = [{ type: 'img', src: png }, { type: 'text', text: 'mod' }, { type: 'img', src: 'javascript:x' }, png];
-        const badges = () => p.listNodes().map(row => [...row.childNodes]
-            .filter(node => node.className === 'gdv-badge')
+        const badges = () => p.listNodes().map(row => [...row.querySelectorAll('.gdv-badge')]
             .map(node => node.tagName === 'IMG' ? node.getAttribute('src') : node.textContent));
-        const beforeName = () => p.listNodes().map(row => {
-            const nodes = [...row.childNodes];
-            return nodes.findIndex(node => node.className === 'gdv-badge') < nodes.findIndex(node => node.className === 'gdv-name');
-        });
+        const parts = () => p.listNodes().map(row => [...row.querySelectorAll('[data-part]')].map(node => node.dataset.part));
         await p.respond({});
         p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'cards', chatbadges });
-        const cards = { badges: badges(), before: beforeName() };
+        const cards = { badges: badges(), parts: parts() };
         await p.respond({ chat: { view: 'Log' } }, p.refresh());
         p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'log', chatbadges });
-        const log = { badges: badges(), before: beforeName() };
+        const log = { badges: badges(), parts: parts() };
         await p.respond({ chat: { showBadges: false } }, p.refresh());
         p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'off', chatbadges });
-        return { cards, log, off: badges().slice(-1) };
+        return { cards, log, off: { badges: badges().at(-1), parts: parts().at(-1) } };
     "#);
     let png = "data:image/png;base64,iVBORw0KGgo=";
     assert_eq!(
         got["cards"],
-        json!({ "badges": [[png, "mod", png]], "before": [true] })
+        json!({ "badges": [[png, "mod", png]], "parts": [["icon", "badges", "name", "text"]] })
     );
     assert_eq!(got["log"]["badges"][1], json!([png, "mod", png]));
-    assert_eq!(got["log"]["before"][1], json!(true));
-    assert_eq!(got["off"], json!([[]]));
+    assert_eq!(
+        got["log"]["parts"][1],
+        json!(["icon", "badges", "name", "text"])
+    );
+    assert_eq!(
+        got["off"],
+        json!({ "badges": [], "parts": ["icon", "name", "text"] })
+    );
 }
 
 #[test]
@@ -194,73 +199,57 @@ fn the_sliced_canvas_and_frame_sit_outside_the_scrolling_viewport_and_clear_on_r
 
 #[test]
 #[ignore = "needs Edge"]
-fn initial_settings_and_a_style_refresh_preserve_allowed_chat_in_order() {
+fn initial_settings_and_a_style_refresh_preserve_chat_in_order() {
     let got = run(r#"
         const p = await benchPage();
-        p.message(true, 'early bot');
+        p.send({ value: 'not a chat message' });
         p.message(false, 'first');
         const early = p.counts.appended;
-        await p.respond(hidden);
+        await p.respond(first);
         const initial = p.rows();
         const update = p.refresh();
-        p.message(false, 'second');
-        await p.respond({ ...hidden, style: { foreground: '#123456' } }, update);
-        return [early, initial, p.rows()];
-    "#);
-    assert_eq!(got, json!([0, ["first"], ["first", "second"]]));
-}
-
-#[test]
-#[ignore = "needs Edge"]
-fn lifting_a_filter_never_restores_removed_or_previously_blocked_messages() {
-    let got = run(r#"
-        const p = await benchPage();
-        await p.respond(visible);
-        p.message(true, 'formerly visible');
-        const shown = p.rows();
-        const tighten = p.refresh();
-        p.message(true, 'before tightening');
-        const tightening = p.counts.appended;
-        await p.respond(hidden, tighten);
-        const tightened = p.rows();
-        const loosen = p.refresh();
-        p.message(true, 'before lifting');
-        const lifting = p.counts.appended;
-        p.message(false, 'allowed');
-        await p.respond(visible, loosen);
-        const lifted = p.rows();
-        p.message(true, 'new bot');
-        return [shown, tightening, tightened, lifting, lifted, p.rows()];
+        p.message(true, 'second');
+        const waiting = p.rows();
+        await p.respond(second, update);
+        return [early, initial, waiting, p.rows(), drawn(p)];
     "#);
     assert_eq!(
         got,
-        json!([
-            ["formerly visible"],
-            1,
-            [],
-            1,
-            ["allowed"],
-            ["allowed", "new bot"]
-        ])
+        json!([0, ["first"], ["first"], ["first", "second"], "second"])
     );
 }
 
 #[test]
 #[ignore = "needs Edge"]
-fn filter_lists_trim_and_lowercase_entries_and_ignore_empty_strings() {
+fn message_filters_in_widget_settings_hide_nothing() {
     let got = run(r#"
-        const p = await benchPage();
-        const filters = { muted: ['  MuTedViewer  '], words: ['  BlOCked  '] };
-        await p.respond({ filters });
-        p.message(false, 'muted author', 'mUTEDviewer');
-        p.message(false, 'message with BLOCKED text');
-        p.message(false, 'allowed');
-        const initial = p.rows();
-        await p.respond({ filters: { muted: [...filters.muted, ''], words: [...filters.words, '', '  '] } }, p.refresh());
-        p.message(false, 'also allowed', '');
-        return [initial, p.rows()];
+        const out = [];
+        // The last two hold values that the removed filters never had.
+        for (const chat of [{ source: 'youtube', content: 'Alerts only' }, { content: 'Unknown' }, { source: 5 }]) {
+            const p = await benchPage();
+            await p.respond({
+                chat,
+                filters: { hideBots: true, hideCommands: true, muted: ['muted'], words: ['blocked'], minLength: 50 }
+            });
+            p.message(true, 'bot');
+            p.message(false, '!command');
+            p.message(false, 'by a muted author', 'Muted');
+            p.message(false, 'blocked word');
+            p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'other platform' });
+            p.send({ type: 'youtube', chatname: 'Fixture', chatmessage: 'alert', event: 'follow' });
+            out.push(p.rows());
+        }
+        return out;
     "#);
-    assert_eq!(got, json!([["allowed"], ["allowed", "also allowed"]]));
+    let rows = json!([
+        "bot",
+        "!command",
+        "by a muted author",
+        "blocked word",
+        "other platform",
+        "alert"
+    ]);
+    assert_eq!(got, Value::Array(vec![rows; 3]));
 }
 
 #[test]
@@ -268,25 +257,24 @@ fn filter_lists_trim_and_lowercase_entries_and_ignore_empty_strings() {
 fn a_missing_or_invalid_widget_clears_chat_and_recovers_without_replay() {
     let got = run(r#"
         const out = [];
-        for (const invalid of [null, invalidJson, { filters: { hideBots: 'true' } }, { filters: { muted: [1] } }, { chat: { source: 42 } }, { style: 'x' }, { chat: [] }]) {
+        for (const invalid of [null, invalidJson, { style: 'x' }, { chat: [] }]) {
             const p = await benchPage();
-            await p.respond(hidden);
+            await p.respond(first);
             p.message(false, 'old');
-            p.message(true, 'hidden');
             const before = p.rows();
             const update = p.refresh();
             p.message(false, 'pending');
             await p.respond(invalid, update);
-            p.message(true, 'during failure');
+            p.message(false, 'during failure');
             const failed = p.rows();
-            await p.respond(visible, p.refresh());
+            await p.respond(second, p.refresh());
             p.message(false, 'recovered');
             out.push([before, failed, p.rows()]);
         }
         return out;
     "#);
     let case = json!([["old"], [], ["recovered"]]);
-    assert_eq!(got, Value::Array(vec![case; 7]));
+    assert_eq!(got, Value::Array(vec![case; 4]));
 }
 
 #[test]
@@ -310,38 +298,87 @@ fn a_late_response_cannot_replace_newer_widget_settings() {
     let got = run(r#"
         const p = await benchPage();
         const stale = p.refresh();
-        await p.respond(hidden, p.refresh());
-        await p.respond(visible, stale);
-        p.message(true);
-        const bot = p.counts.appended;
+        await p.respond(second, p.refresh());
+        const newer = drawn(p);
+        await p.respond(first, stale);
         p.message(false);
-        return [bot, p.counts.appended];
+        return [newer, drawn(p), p.counts.appended];
     "#);
-    assert_eq!(got, json!([0, 1]));
+    assert_eq!(got, json!(["second", "second", 1]));
 }
 
 #[test]
 #[ignore = "needs Edge"]
-fn a_later_refresh_drops_messages_queued_before_its_notification() {
+fn a_later_refresh_keeps_messages_queued_before_its_notification() {
     let got = run(r#"
         const out = [];
-        for (const intermediate of [hidden, null]) {
+        for (const intermediate of [second, null]) {
             const p = await benchPage();
-            await p.respond(visible);
-            const first = p.refresh();
-            p.message(true, 'between notifications');
-            const second = p.refresh();
+            await p.respond(first);
+            const earlier = p.refresh();
+            p.message(false, 'between notifications');
+            const later = p.refresh();
             p.message(false, 'after second notification');
-            await p.respond(intermediate, first);
-            await p.respond(visible, second);
+            await p.respond(intermediate, earlier);
+            await p.respond(first, later);
             out.push(p.rows());
         }
         return out;
     "#);
-    assert_eq!(
-        got,
-        json!([["after second notification"], ["after second notification"]])
-    );
+    let case = json!(["between notifications", "after second notification"]);
+    assert_eq!(got, Value::Array(vec![case; 2]));
+}
+
+#[test]
+#[ignore = "needs Edge"]
+fn messages_queued_over_two_refreshes_stay_within_the_pending_limit() {
+    let got = run(r#"
+        const added = [];
+        const p = await benchPage('?widget=w1&session=fixture&layout=probe', win => {
+            win.GDVRender.layout('probe', { pendingLimit: 3, create() {
+                return {
+                    add(payload) { added.push(payload.value); },
+                    setVisual() {},
+                    accepts() { return true; },
+                    clear() {}
+                };
+            } });
+        });
+        await p.respond(first);
+        p.refresh();
+        p.send({ value: 1 });
+        p.send({ value: 2 });
+        const later = p.refresh();
+        p.send({ value: 3 });
+        p.send({ value: 4 });
+        await p.respond(second, later);
+        return added;
+    "#);
+    assert_eq!(got, json!([2, 3, 4]));
+}
+
+#[test]
+#[ignore = "needs Edge"]
+fn a_widget_missing_or_invalid_after_two_refreshes_clears_chat_without_replay() {
+    let got = run(r#"
+        const out = [];
+        for (const invalid of [null, invalidJson, { style: 'x' }]) {
+            const p = await benchPage();
+            await p.respond(first);
+            p.message(false, 'old');
+            p.refresh();
+            p.message(false, 'between notifications');
+            const later = p.refresh();
+            p.message(false, 'after second notification');
+            await p.respond(invalid, later);
+            const failed = p.rows();
+            await p.respond(second, p.refresh());
+            p.message(false, 'recovered');
+            out.push([failed, p.rows()]);
+        }
+        return out;
+    "#);
+    assert_eq!(got, Value::Array(vec![json!([[], ["recovered"]]); 3]));
 }
 
 #[test]
@@ -374,30 +411,29 @@ fn deleting_a_widget_clears_its_background_and_custom_css() {
 
 #[test]
 #[ignore = "needs Edge"]
-fn restyling_and_changing_filters_respect_the_chat_limit() {
+fn restyling_and_changing_the_limit_respect_the_chat_limit() {
     let got = run(r#"
         const p = await benchPage();
-        await p.respond(hidden);
-        for (let i = 0; i < 1000; i++) p.message(true);
-        const hiddenRows = p.counts.appended;
+        await p.respond(first);
+        for (let i = 0; i < 1000; i++) p.message(false, 'message ' + i);
+        // The rows over the limit leave after their exit animation.
+        p.runTimers();
+        const rows = p.rows();
         const before = p.counts.draws;
-        await p.respond({ ...hidden, style: { foreground: '#123456' } }, p.refresh());
+        await p.respond(second, p.refresh());
         const redrawn = p.counts.draws - before;
-        await p.respond(visible, p.refresh());
-        const appended = p.counts.appended;
-        p.message(true);
-        return { hiddenRows, redrawn, appended, next: p.counts.appended };
+        await p.respond({ chat: { limit: 2 } }, p.refresh());
+        p.runTimers();
+        return { rows, redrawn, lowered: p.rows() };
     "#);
-    assert_eq!(got["hiddenRows"], json!(0));
-    let (redrawn, appended) = (
-        got["redrawn"].as_u64().unwrap(),
-        got["appended"].as_u64().unwrap(),
+    assert_eq!(
+        got,
+        json!({
+            "rows": ["message 997", "message 998", "message 999"],
+            "redrawn": 3,
+            "lowered": ["message 998", "message 999"]
+        })
     );
-    assert!(
-        redrawn <= 3 && appended <= 3,
-        "limit=3 redrawn={redrawn} appended={appended}"
-    );
-    assert_eq!(got["next"], json!(appended + 1));
 }
 
 #[test]
@@ -415,18 +451,17 @@ fn overlay_html_connects_to_the_relay_port_named_in_localserverport() {
 fn a_whole_overlay_widgets_write_refreshes_the_page_and_another_widget_does_not() {
     let got = run(r#"
         const p = await benchPage();
-        await p.respond(visible);
-        p.message(true, 'shown');
-        const shown = p.rows();
-        const other = p.refresh('w2');
-        await p.respond(hidden, other);
-        const afterOther = p.rows();
+        await p.respond(first);
+        p.message(false, 'shown');
+        const count = p.requests.length;
+        p.refresh('w2');
+        const other = p.requests.length - count;
         const whole = p.refresh(null);
-        const fetched = whole !== other;
-        await p.respond(hidden, whole);
-        return [shown, afterOther, fetched, p.rows()];
+        const fetched = p.requests.length - count;
+        await p.respond(second, whole);
+        return [other, fetched, drawn(p), p.rows()];
     "#);
-    assert_eq!(got, json!([["shown"], ["shown"], true, []]));
+    assert_eq!(got, json!([0, 1, "second", ["shown"]]));
 }
 
 #[test]
@@ -434,8 +469,8 @@ fn a_whole_overlay_widgets_write_refreshes_the_page_and_another_widget_does_not(
 fn a_reconnect_fetches_the_settings_again_including_a_change_made_while_the_relay_was_down() {
     let got = run(r#"
         const p = await benchPage();
-        await p.respond(visible);
-        p.message(true, 'before outage');
+        await p.respond(first);
+        p.message(false, 'before outage');
         p.disconnect();
         // The change has no frame: the relay was down when it was saved.
         const before = p.requests.length;
@@ -443,17 +478,17 @@ fn a_reconnect_fetches_the_settings_again_including_a_change_made_while_the_rela
         const url = p.socketUrl();
         p.reconnect();
         const fetched = p.requests.length - before;
-        await p.respond(hidden);
-        p.message(true, 'bot after reconnect');
-        p.message(false, 'viewer after reconnect');
-        return { url, fetched, rows: p.rows() };
+        await p.respond(second);
+        p.message(false, 'after reconnect');
+        return { url, fetched, look: drawn(p), rows: p.rows() };
     "#);
     assert!(
         got["url"].as_str().unwrap().starts_with("ws://127.0.0.1:"),
         "{got}"
     );
     assert_eq!(got["fetched"], json!(1));
-    assert_eq!(got["rows"], json!(["viewer after reconnect"]));
+    assert_eq!(got["look"], json!("second"));
+    assert_eq!(got["rows"], json!(["before outage", "after reconnect"]));
 }
 
 #[test]
@@ -473,7 +508,7 @@ fn a_failed_settings_fetch_retries_with_backoff_and_recovers() {
                 fetched.push(p.requests.length - before);
                 if (i < 7) await p.fail(kind);
             }
-            await p.respond(visible);
+            await p.respond(first);
             p.message(false, 'recovered');
             out.push({ during, delays, fetched, rows: p.rows() });
         }
@@ -498,7 +533,7 @@ fn a_newer_refresh_stops_the_retry_of_an_older_one() {
         const count = p.requests.length;
         p.runTimers();
         const retried = p.requests.length - count;
-        await p.respond(visible, update);
+        await p.respond(first, update);
         p.message(false, 'shown');
         return [retried, p.rows()];
     "#);
@@ -510,7 +545,8 @@ fn a_newer_refresh_stops_the_retry_of_an_older_one() {
 fn after_a_core_restart_the_page_shows_the_saved_look_once_the_overlay_server_answers() {
     let got = run(r#"
         const p = await benchPage();
-        await p.respond(visible);
+        await p.respond(first);
+        p.message(false, 'before restart');
         p.disconnect();
         p.runTimers();
         // The relay is back before the overlay server: the first fetch fails.
@@ -518,13 +554,11 @@ fn after_a_core_restart_the_page_shows_the_saved_look_once_the_overlay_server_an
         await p.fail('network');
         const failed = p.rows();
         p.runTimers();
-        await p.respond({ ...hidden, style: { foreground: '#654321' } });
-        const look = p.appearance().css.includes('#654321');
-        p.message(true, 'bot');
-        p.message(false, 'viewer');
-        return [failed, look, p.rows()];
+        await p.respond(second);
+        p.message(false, 'after restart');
+        return [failed, drawn(p), p.rows()];
     "#);
-    assert_eq!(got, json!([[], true, ["viewer"]]));
+    assert_eq!(got, json!([[], "second", ["after restart"]]));
 }
 
 #[test]
@@ -559,7 +593,7 @@ fn a_layout_without_chat_code_gets_live_settings_and_its_first_messages() {
 fn a_settings_refresh_keeps_each_rows_remaining_show_time_and_does_not_replay_its_entry() {
     let got = run(r#"
         const p = await benchPage();
-        const timed = { chat: { limit: 3, showtime: 5000, animation: 'Fade' }, filters: { hideBots: false } };
+        const timed = { chat: { limit: 3, showtime: 5000, animation: 'Fade' } };
         await p.respond(timed);
         p.message(false, 'first');
         const entry = p.listNodes()[0].classList.contains('gdv-anim');
