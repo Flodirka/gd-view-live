@@ -223,30 +223,33 @@ fn initial_settings_and_a_style_refresh_preserve_chat_in_order() {
 #[ignore = "needs Edge"]
 fn message_filters_in_widget_settings_hide_nothing() {
     let got = run(r#"
-        const p = await benchPage();
-        await p.respond({
-            chat: { source: 'youtube', content: 'Alerts only' },
-            filters: { hideBots: true, hideCommands: true, muted: ['muted'], words: ['blocked'], minLength: 50 }
-        });
-        p.message(true, 'bot');
-        p.message(false, '!command');
-        p.message(false, 'by a muted author', 'Muted');
-        p.message(false, 'blocked word');
-        p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'other platform' });
-        p.send({ type: 'youtube', chatname: 'Fixture', chatmessage: 'alert', event: 'follow' });
-        return p.rows();
+        const out = [];
+        // The last two hold values that the removed filters never had.
+        for (const chat of [{ source: 'youtube', content: 'Alerts only' }, { content: 'Unknown' }, { source: 5 }]) {
+            const p = await benchPage();
+            await p.respond({
+                chat,
+                filters: { hideBots: true, hideCommands: true, muted: ['muted'], words: ['blocked'], minLength: 50 }
+            });
+            p.message(true, 'bot');
+            p.message(false, '!command');
+            p.message(false, 'by a muted author', 'Muted');
+            p.message(false, 'blocked word');
+            p.send({ type: 'twitch', chatname: 'Fixture', chatmessage: 'other platform' });
+            p.send({ type: 'youtube', chatname: 'Fixture', chatmessage: 'alert', event: 'follow' });
+            out.push(p.rows());
+        }
+        return out;
     "#);
-    assert_eq!(
-        got,
-        json!([
-            "bot",
-            "!command",
-            "by a muted author",
-            "blocked word",
-            "other platform",
-            "alert"
-        ])
-    );
+    let rows = json!([
+        "bot",
+        "!command",
+        "by a muted author",
+        "blocked word",
+        "other platform",
+        "alert"
+    ]);
+    assert_eq!(got, Value::Array(vec![rows; 3]));
 }
 
 #[test]
@@ -306,7 +309,7 @@ fn a_late_response_cannot_replace_newer_widget_settings() {
 
 #[test]
 #[ignore = "needs Edge"]
-fn a_later_refresh_drops_messages_queued_before_its_notification() {
+fn a_later_refresh_keeps_messages_queued_before_its_notification() {
     let got = run(r#"
         const out = [];
         for (const intermediate of [second, null]) {
@@ -322,10 +325,60 @@ fn a_later_refresh_drops_messages_queued_before_its_notification() {
         }
         return out;
     "#);
-    assert_eq!(
-        got,
-        json!([["after second notification"], ["after second notification"]])
-    );
+    let case = json!(["between notifications", "after second notification"]);
+    assert_eq!(got, Value::Array(vec![case; 2]));
+}
+
+#[test]
+#[ignore = "needs Edge"]
+fn messages_queued_over_two_refreshes_stay_within_the_pending_limit() {
+    let got = run(r#"
+        const added = [];
+        const p = await benchPage('?widget=w1&session=fixture&layout=probe', win => {
+            win.GDVRender.layout('probe', { pendingLimit: 3, create() {
+                return {
+                    add(payload) { added.push(payload.value); },
+                    setVisual() {},
+                    accepts() { return true; },
+                    clear() {}
+                };
+            } });
+        });
+        await p.respond(first);
+        p.refresh();
+        p.send({ value: 1 });
+        p.send({ value: 2 });
+        const later = p.refresh();
+        p.send({ value: 3 });
+        p.send({ value: 4 });
+        await p.respond(second, later);
+        return added;
+    "#);
+    assert_eq!(got, json!([2, 3, 4]));
+}
+
+#[test]
+#[ignore = "needs Edge"]
+fn a_widget_missing_or_invalid_after_two_refreshes_clears_chat_without_replay() {
+    let got = run(r#"
+        const out = [];
+        for (const invalid of [null, invalidJson, { style: 'x' }]) {
+            const p = await benchPage();
+            await p.respond(first);
+            p.message(false, 'old');
+            p.refresh();
+            p.message(false, 'between notifications');
+            const later = p.refresh();
+            p.message(false, 'after second notification');
+            await p.respond(invalid, later);
+            const failed = p.rows();
+            await p.respond(second, p.refresh());
+            p.message(false, 'recovered');
+            out.push([failed, p.rows()]);
+        }
+        return out;
+    "#);
+    assert_eq!(got, Value::Array(vec![json!([[], ["recovered"]]); 3]));
 }
 
 #[test]

@@ -90,12 +90,6 @@
 	var fields = root.GDVOverlaySchema.fields;
 	draw.layout('chat', {
 		create: createChat,
-		// Chat checks on top of the shared settings checks.
-		validate: function (settings) {
-			var chat = settings.chat || {};
-			if ('source' in chat && typeof chat.source !== 'string') return false;
-			return !('content' in chat) || ['All', 'Chat only', 'Alerts only'].indexOf(chat.content) !== -1;
-		},
 		// Before the first settings: keep only rows the chat can draw.
 		buffers: function (data) { return !!(data.chatmessage || data.chatname); },
 		pendingLimit: fields.chat.limit[3]
