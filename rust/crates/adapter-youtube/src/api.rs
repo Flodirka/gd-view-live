@@ -219,7 +219,10 @@ impl Api {
 
     /// The video id of the signed-in channel's active broadcast that has a
     /// chat (`liveBroadcasts.list broadcastStatus=active`, 1 unit).
-    pub async fn own_live_video(&self) -> Result<Option<String>, CoreError> {
+    pub async fn own_live_video(
+        &self,
+        sink: &gdv_core::SourceSink,
+    ) -> Result<Option<String>, CoreError> {
         let answer = self
             .get(
                 "liveBroadcasts",
@@ -231,15 +234,22 @@ impl Api {
                 ],
             )
             .await?;
-        Ok(answer
-            .get("items")
-            .and_then(Value::as_array)
-            .and_then(|items| {
-                items.iter().find_map(|item| {
-                    item.pointer("/snippet/liveChatId")?;
-                    item.get("id")?.as_str().map(str::to_string)
-                })
-            }))
+        let Some(items) = answer.get("items").and_then(Value::as_array) else {
+            sink.progress("broadcast_invalid");
+            return Ok(None);
+        };
+        let video = items.iter().find_map(|item| {
+            item.pointer("/snippet/liveChatId")?;
+            item.get("id")?.as_str().map(str::to_string)
+        });
+        if video.is_none() {
+            sink.progress(if items.is_empty() {
+                "broadcast_empty"
+            } else {
+                "broadcast_no_chat"
+            });
+        }
+        Ok(video)
     }
 
     /// A channel id from an id, a handle or a legacy name, in the order of

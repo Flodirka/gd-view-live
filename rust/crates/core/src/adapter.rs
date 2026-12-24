@@ -446,6 +446,7 @@ pub struct SourceSink {
     source_id: SourceId,
     engine: Engine,
     launch: u64,
+    started: std::time::Instant,
     ingest_tx: mpsc::UnboundedSender<Ingest>,
     #[cfg(feature = "diagnostics")]
     measurements: Option<crate::diagnostics::HubMeasurements>,
@@ -462,6 +463,7 @@ impl SourceSink {
             source_id,
             engine,
             launch,
+            started: std::time::Instant::now(),
             ingest_tx,
             #[cfg(feature = "diagnostics")]
             measurements: None,
@@ -532,6 +534,23 @@ impl SourceSink {
 
     pub fn source_id(&self) -> SourceId {
         self.source_id
+    }
+
+    /// Connection milestones only. Never format a payload or provider text.
+    pub fn progress(&self, step: &'static str) {
+        log::info!(
+            "code=connection source={} launch={} engine={} step={step} elapsed_ms={}",
+            self.source_id.0,
+            self.launch,
+            self.engine.as_str(),
+            self.started.elapsed().as_millis()
+        );
+    }
+
+    pub fn step_failed(&self, step: &'static str, error: &CoreError) {
+        log::warn!("code=connection source={} launch={} engine={} step={step} reason={} status={} elapsed_ms={}",
+            self.source_id.0, self.launch, self.engine.as_str(), error.code.as_str(),
+            crate::logging::http_status(error), self.started.elapsed().as_millis());
     }
 
     pub fn engine(&self) -> Engine {

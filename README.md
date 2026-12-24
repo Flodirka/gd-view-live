@@ -54,7 +54,7 @@ The app runs on Windows 10 and 11 x64.
 
 Settings, logs and platform sign-ins stay on your computer, in `%APPDATA%\GD View Live`. Tokens and website sessions are encrypted with Windows DPAPI for your Windows user. Uninstall keeps this folder. The app sends account data only to the platform it belongs to.
 
-API mode uses the GD View Live Twitch app and Google project. You can enter your own client ID in **Settings > Platform apps**.
+Twitch API uses the GD View Live Twitch app by default. For YouTube API on a clean installation, Google currently rejects the bundled client ID alone. Enter your own Google desktop client ID and matching client secret in **Settings > Platform apps**. Website mode uses a separate sign-in.
 
 Not in 0.3.0: Automation, overlay widgets other than the chat overlay, and platforms other than Twitch and YouTube.
 

@@ -47,6 +47,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    log::info!("code=app_start version={}", env!("CARGO_PKG_VERSION"));
     let mut kit = Kit::open(&profile);
     kit.credentials.set_public_clients(&[
         (
@@ -76,7 +77,7 @@ fn main() {
     ) {
         Ok(core) => core,
         Err(error) => {
-            log::error!("code={} data={}", error.code.as_str(), error.data);
+            log::error!("code={} part=core_start", error.code.as_str());
             std::process::exit(1);
         }
     };
@@ -159,7 +160,7 @@ fn main() {
         Ok(toggle) => window.on_session_clicked(move || {
             toggle.click();
         }),
-        Err(error) => log::error!("code=session_toggle data={error}"),
+        Err(error) => log::error!("code=session_toggle reason={:?}", error.kind()),
     }
     let weak = window.as_weak();
     window.on_drag_window(move || {
@@ -199,7 +200,7 @@ fn main() {
         }) {
             Ok(activation) => activation,
             Err(error) => {
-                log::error!("single instance activation failed: {error}");
+                log::error!("code=instance_activation_failed reason={:?}", error.kind());
                 shut_down(&runtime, &core);
                 std::process::exit(1);
             }
@@ -336,6 +337,6 @@ fn current_bounds(window: &AppWindow, saved: &Value) -> Value {
 
 fn shut_down(runtime: &tokio::runtime::Runtime, core: &CoreHandle) {
     if let Err(error) = runtime.block_on(core.shutdown()) {
-        log::error!("code={} data={}", error.code.as_str(), error.data);
+        log::error!("code={} part=shutdown", error.code.as_str());
     }
 }

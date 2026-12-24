@@ -272,7 +272,7 @@ fn start_inner(
                 {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        log::error!("code=runtime_start data={error}");
+                        log::error!("code=runtime_start reason={:?}", error.kind());
                         let _ = events.send(CoreEvent::Shutdown);
                         return;
                     }
@@ -409,6 +409,7 @@ async fn sign_in(
                 .credentials
                 .oauth_client(&adapter_id)?
                 .ok_or_else(|| CoreError::new(CoreErrorCode::ClientIdMissing))?;
+            log::info!("code=signin adapter={adapter_id} mode=api step=loopback");
             let pending = oauth::begin(signin, client, kit.signin_texts()).await?;
             if role.opens_browser() {
                 oauth::open_in_browser(&pending.authorize_url)?;
@@ -421,6 +422,7 @@ async fn sign_in(
                 });
             }
             let token = pending.finish().await?;
+            log::info!("code=signin adapter={adapter_id} mode=api step=store");
             kit.credentials.set_api_token(&adapter_id, role, &token)?;
             // A provider that names the granted access may grant less than
             // the adapter asks for.
@@ -438,7 +440,9 @@ async fn sign_in(
                 .website_signin
                 .clone()
                 .ok_or_else(|| not_implemented("website_signin"))?;
+            log::info!("code=signin adapter={adapter_id} mode=website step=browser");
             let session = flow.sign_in(&adapter_id, signin).await?;
+            log::info!("code=signin adapter={adapter_id} mode=website step=store");
             kit.credentials.set_website_session(&adapter_id, &session)?;
             Ok(None)
         }
@@ -484,7 +488,11 @@ async fn run(
         }
         Err(error) => {
             relay_error = Some(error.clone());
-            log::error!("code={} port={}", error.code.as_str(), relay_config.port);
+            log::error!(
+                "code={} port={} service=relay",
+                error.code.as_str(),
+                relay_config.port
+            );
             None
         }
     };
@@ -502,7 +510,11 @@ async fn run(
         match overlay::start(&overlay_config, &settings, events.clone()).await {
             Ok(server) => Some(server),
             Err(error) => {
-                log::error!("code={} port={}", error.code.as_str(), overlay_config.port);
+                log::error!(
+                    "code={} port={} service=overlay",
+                    error.code.as_str(),
+                    overlay_config.port
+                );
                 None
             }
         };
@@ -808,15 +820,28 @@ async fn run(
                 // loop. A sign-in of the same mode and role while one waits
                 // answers `signin_pending`; `signin_cancel` ends the waiting one.
                 let key = (adapter_id.clone(), mode, role);
+                let adapter = registry.get(&adapter_id);
+                let name = adapter.as_ref().map_or("unknown", |a| a.id()).to_owned();
                 if signins
                     .get(&key)
                     .is_some_and(|waiting| !waiting.is_closed())
                 {
+                    log::warn!(
+                        "code=signin_pending adapter={name} mode={} role={}",
+                        mode.as_str(),
+                        role.as_str()
+                    );
                     let _ = reply.send(Err(CoreError::new(CoreErrorCode::SigninPending)));
                     continue;
                 }
                 let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
                 signins.insert(key, cancel);
+                let started = std::time::Instant::now();
+                log::info!(
+                    "code=signin_start adapter={name} mode={} role={}",
+                    mode.as_str(),
+                    role.as_str()
+                );
                 let work = sign_in(
                     kit.clone(),
                     Arc::clone(&registry),
@@ -837,6 +862,8 @@ async fn run(
                     // credential is stored now.
                     let (signed_in, code) = match &result {
                         Ok(code) => {
+                            log::info!("code=signin_done adapter={name} mode={} role={} result={} elapsed_ms={}",
+                                mode.as_str(), role.as_str(), code.map_or("ok", |c| c.as_str()), started.elapsed().as_millis());
                             // Running sources take the new credential.
                             if let Some(hub) = &signed_hub {
                                 let _ = hub.restart_signed_in(&adapter_id, mode).await;
@@ -845,10 +872,12 @@ async fn run(
                         }
                         Err(error) => {
                             log::warn!(
-                                "code=signin_failed adapter={adapter_id} mode={} role={} reason={}",
+                                "code=signin_failed adapter={name} mode={} role={} reason={} status={} elapsed_ms={}",
                                 mode.as_str(),
                                 role.as_str(),
-                                error.code.as_str()
+                                error.code.as_str(),
+                                crate::logging::http_status(error),
+                                started.elapsed().as_millis()
                             );
                             let stored = match mode {
                                 SourceMode::Api => credentials
@@ -897,7 +926,11 @@ async fn run(
                     set_signin_client(&kit, &registry, &adapter_id, &client_id, client_secret);
                 if let Err(error) = &result {
                     log::warn!(
-                        "code=signin_client_failed adapter={adapter_id} reason={}",
+                        "code=signin_client_failed adapter={} reason={}",
+                        registry
+                            .get(&adapter_id)
+                            .as_ref()
+                            .map_or("unknown", |a| a.id()),
                         error.code.as_str()
                     );
                 }

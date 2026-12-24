@@ -579,6 +579,196 @@ async fn the_signed_in_channel_with_no_broadcast_fails_with_a_code() {
 }
 
 #[tokio::test]
+async fn public_client_callback_refresh_and_reopened_vault_reach_chat() {
+    use gdv_core::credentials::oauth;
+    use gdv_core::transport::http::{self, HttpRequest};
+
+    let profile = gdv_core::temp_profile(&format!("youtube-oauth-{}", std::process::id()));
+    let standin = Standin::default();
+    let endpoints = standin.serve().await;
+    standin.answer(
+        "POST /token",
+        Answer::Json(
+            200,
+            json!({
+                "access_token": "initial", "refresh_token": "renew", "expires_in": 1,
+                "scope": WRITE_SCOPE
+            }),
+        ),
+    );
+    standin.answer(
+        "POST /token",
+        Answer::Json(
+            200,
+            json!({
+                "access_token": TOKEN, "expires_in": 3600
+            }),
+        ),
+    );
+    let mut kit = Kit::open(&profile);
+    kit.credentials
+        .set_public_clients(&[("youtube", Some("fixture"))]);
+    let mut signin = YouTube::new(kit.clone()).signin().api.unwrap();
+    signin.token_address = Some(Box::leak(
+        format!("{}/token", endpoints.api).into_boxed_str(),
+    ));
+    let client = kit.credentials.oauth_client("youtube").unwrap().unwrap();
+    assert!(client.secret().is_none());
+    let pending = oauth::begin(signin, client, kit.signin_texts())
+        .await
+        .unwrap();
+    let url = url::Url::parse(&pending.authorize_url).unwrap();
+    let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(url.host_str(), Some("accounts.google.com"));
+    assert_eq!(params["code_challenge_method"], "S256");
+    assert_eq!(params["access_type"], "offline");
+    assert!(params["scope"]
+        .split_whitespace()
+        .any(|scope| scope == WRITE_SCOPE));
+    let mut callback = url::Url::parse(&params["redirect_uri"]).unwrap();
+    assert_eq!(callback.host_str(), Some("127.0.0.1"));
+    assert_eq!(callback.path(), "/auth/google");
+    callback
+        .query_pairs_mut()
+        .append_pair("state", &params["state"])
+        .append_pair("code", "fixture");
+    let request = HttpRequest::get(callback.as_str());
+    let (result, page) = tokio::time::timeout(WAIT, async {
+        tokio::join!(pending.finish(), http::request(request))
+    })
+    .await
+    .unwrap();
+    assert_eq!(page.unwrap().status, 200);
+    let role = AccountRole::Main;
+    kit.credentials
+        .set_api_token("youtube", role, &result.unwrap())
+        .unwrap();
+    let renewed = kit
+        .credentials
+        .fresh_api_token("youtube", role, signin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renewed.access_token, TOKEN);
+    assert_eq!(standin.seen("POST /token").len(), 2);
+    drop(kit);
+
+    standin.owner_live();
+    let message = item("new", "2026-01-01T10:01:00Z", "after refresh");
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![json!([{"items":[]},{"items":[message]}]).to_string()],
+        },
+    );
+    let adapter = YouTube::with_endpoints(Kit::open(&profile), endpoints);
+    let (tx, signals) = mpsc::unbounded_channel();
+    let sink = SourceSink::new(SourceId(8), Engine::Api, 1, tx);
+    let source = adapter
+        .start(
+            SourceMode::Api,
+            Engine::Api,
+            SourceInput::Username(String::new()),
+            sink,
+        )
+        .unwrap();
+    let mut running = Running {
+        source,
+        signals,
+        profile,
+    };
+    let (before, received) = running
+        .until(|s| matches!(s, SourceSignal::Payload(_) | SourceSignal::Failed(_)))
+        .await;
+    assert!(before.iter().any(|s| matches!(s, SourceSignal::Connected)));
+    assert!(matches!(received, SourceSignal::Payload(p) if p["chatmessage"] == "after refresh"));
+    assert_eq!(
+        standin.seen("GET /liveChat/messages/stream")[0].authorization,
+        format!("Bearer {TOKEN}")
+    );
+}
+
+#[tokio::test]
+async fn setup_reports_the_failed_api_step_without_provider_or_user_data() {
+    let profile = gdv_core::temp_profile(&format!("youtube-log-{}", std::process::id()));
+    gdv_core::logging::init(&profile).unwrap();
+    let standin = Standin::default();
+    standin.answer(
+        "GET /channels",
+        Answer::Json(
+            200,
+            json!({"items":[{"id":"UCprivate","snippet":{"title":"PrivateName"}}]}),
+        ),
+    );
+    standin.answer(
+        "GET /liveBroadcasts",
+        Answer::Json(
+            403,
+            json!({"error":{"errors":[{"reason":"secret-reason"}],"message":"private-body"}}),
+        ),
+    );
+    let mut running = Running::start(
+        "failed-api",
+        &standin,
+        &[WRITE_SCOPE],
+        SourceInput::Username(String::new()),
+    )
+    .await;
+    running
+        .until(|signal| matches!(signal, SourceSignal::Failed(_)))
+        .await;
+    drop(running);
+    // A broadcast exists, but its listing omits the chat. Distinguish the
+    // early stop from a failed videos.list or an empty broadcast list.
+    let standin = Standin::default();
+    standin.answer(
+        "GET /liveBroadcasts",
+        Answer::Json(
+            200,
+            json!({"items":[{"id":"video_one_1","snippet":{"title":"Example"}}]}),
+        ),
+    );
+    standin.owner_live();
+    let mut running = Running::start(
+        "no-chat",
+        &standin,
+        &[WRITE_SCOPE],
+        SourceInput::Username(String::new()),
+    )
+    .await;
+    let (_, failed) = running
+        .until(|signal| matches!(signal, SourceSignal::Failed(_) | SourceSignal::Connected))
+        .await;
+    assert!(matches!(failed, SourceSignal::Failed(e) if e.code == CoreErrorCode::StreamNotLive));
+    assert!(standin.seen("GET /videos").is_empty());
+    let lines = gdv_core::logging::tail(&profile, 500);
+    assert!(lines
+        .iter()
+        .any(|line| line.message.contains("step=broadcast_no_chat")));
+    assert!(lines
+        .iter()
+        .any(|line| line.message.contains("step=broadcast")
+            && line.message.contains("status=403")
+            && line.message.contains("http_status")));
+    for line in lines {
+        for secret in [
+            TOKEN,
+            "PrivateName",
+            "UCprivate",
+            "secret-reason",
+            "private-body",
+            "http://",
+            "viewer_one",
+            "video_one_1",
+            "chat_one",
+        ] {
+            assert!(!line.message.contains(secret));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&profile);
+}
+
+#[tokio::test]
 async fn a_failed_stream_falls_back_to_polling_at_the_asked_interval() {
     let standin = Standin::default();
     standin.owner_live();

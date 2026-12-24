@@ -55,7 +55,8 @@ fn signed_in_youtube_website_finds_its_channel_and_receives_chat() {
             }
         }
     });
-    let profile = gdv_core::temp_profile("youtube-website-chat");
+    let profile = gdv_core::temp_profile(&format!("youtube-website-chat-{}", std::process::id()));
+    gdv_core::logging::init(&profile).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -112,5 +113,25 @@ fn signed_in_youtube_website_finds_its_channel_and_receives_chat() {
         source.stop();
     });
     drop(runtime);
+    let trace = std::fs::read_to_string(profile.join("gdv-core.log")).unwrap();
+    for step in [
+        "page_opened",
+        "account",
+        "advanced",
+        "channel_live",
+        "player",
+        "chat_list",
+    ] {
+        assert!(trace.contains(&format!("step={step} ")), "{step}");
+    }
+    for private in [
+        "Fixture",
+        "Line 1",
+        "UCAAAAAAAAAAAAAAAAAAAAAA",
+        "aaaaaaaaaaa",
+        "127.0.0.1",
+    ] {
+        assert!(!trace.contains(private));
+    }
     let _ = std::fs::remove_dir_all(profile);
 }

@@ -195,7 +195,6 @@ impl Run {
         let live = match live {
             Ok(live) => live,
             Err(error) => {
-                log::warn!("code={} part=start", error.code.as_str());
                 self.sink.failed(error);
                 return;
             }
@@ -249,11 +248,17 @@ impl Run {
 
     /// Check the account, find the broadcast and its chat.
     async fn setup(&self, tokens: &Tokens, input: &SourceInput) -> Result<Live, CoreError> {
-        let (api, _) = tokens.api().await?;
+        self.sink.progress("credentials");
+        let (api, _) = tokens
+            .api()
+            .await
+            .inspect_err(|e| self.sink.step_failed("credentials", e))?;
+        self.sink.progress("channel");
         let own = api
             .own_channel()
-            .await?
-            .ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired))?;
+            .await
+            .and_then(|item| item.ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired)))
+            .inspect_err(|e| self.sink.step_failed("channel", e))?;
         self.handle
             .set_posting_account(Some(PostingAccount::new(&own.id, &own.title)));
         #[cfg(feature = "dev-read-other-channel")]
@@ -266,10 +271,12 @@ impl Run {
         if *input != name {
             self.sink.bound(name);
         }
+        self.sink.progress("broadcast");
         let video_id = api
-            .own_live_video()
-            .await?
-            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+            .own_live_video(&self.sink)
+            .await
+            .and_then(|item| item.ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive)))
+            .inspect_err(|e| self.sink.step_failed("broadcast", e))?;
         self.live(&api, video_id, &own.id, false).await
     }
 
@@ -296,15 +303,18 @@ impl Run {
         own_id: &str,
         read_only: bool,
     ) -> Result<Live, CoreError> {
+        self.sink.progress("video");
         let video = api
             .video(&video_id)
-            .await?
-            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?;
+            .await
+            .and_then(|item| item.ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive)))
+            .inspect_err(|e| self.sink.step_failed("video", e))?;
         let chat_id = video
             .pointer("/liveStreamingDetails/activeLiveChatId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))?
+            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))
+            .inspect_err(|e| self.sink.step_failed("active_chat", e))?
             .to_string();
         let owner = !read_only
             && video.pointer("/snippet/channelId").and_then(Value::as_str) == Some(own_id);
@@ -361,8 +371,15 @@ impl Reader {
     async fn run(mut self) {
         let mut poll_until: Option<Instant> = None;
         let mut lost = Backoff::new(RETRY_BASE, RETRY_MAX);
+        let mut previous = None;
+        let mut failure = None;
         loop {
             let polling = poll_until.is_some_and(|until| Instant::now() < until);
+            let step = if polling { "chat_poll" } else { "chat_stream" };
+            if previous != Some(step) {
+                self.sink.progress(step);
+                previous = Some(step);
+            }
             let result = if polling {
                 self.poll().await
             } else {
@@ -371,11 +388,16 @@ impl Reader {
             };
             let next = match result {
                 Ok(wait) => {
+                    failure = None;
                     lost.reset();
                     self.missing = 0;
                     Next::After(wait)
                 }
                 Err(error) => {
+                    if failure != Some((step, error.code)) {
+                        self.sink.step_failed(step, &error);
+                        failure = Some((step, error.code));
+                    }
                     self.failed(error, polling, &mut poll_until, &mut lost)
                         .await
                 }
@@ -383,7 +405,6 @@ impl Reader {
             match next {
                 Next::After(wait) => tokio::time::sleep(wait).await,
                 Next::Stop(error) => {
-                    log::warn!("code={} part=chat", error.code.as_str());
                     if error.code == CoreErrorCode::LiveChatEnded {
                         self.sink.stream_state(StreamFields {
                             live: Some(false),
@@ -545,6 +566,9 @@ impl Reader {
         // Any answer ends the backlog, an empty one too (`youtube.html`
         // 4811-4813: an answer with fewer items than a full page).
         let backlog = std::mem::replace(&mut self.backlog, false);
+        if backlog {
+            self.sink.progress("first_response");
+        }
         if items.is_empty() {
             return 0;
         }

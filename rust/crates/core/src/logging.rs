@@ -1,13 +1,20 @@
 //! `log` facade with one file logger in the Rust profile folder.
 //!
-//! The logger writes codes, numbers and paths. It never writes tokens or
-//! message text from real users.
+//! Connection logs contain fixed codes and numbers only.
 
 use log::{LevelFilter, Log, Metadata, Record};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
+
+/// Zero means no HTTP response status was available.
+pub(crate) fn http_status(error: &crate::CoreError) -> u64 {
+    error.data["status"]
+        .as_u64()
+        .filter(|s| (100..=599).contains(s))
+        .unwrap_or(0)
+}
 
 struct FileLogger {
     file: Mutex<Option<std::fs::File>>,
@@ -16,7 +23,8 @@ struct FileLogger {
 
 impl Log for FileLogger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= self.min_level
+        // HTTP clients and browser dependencies can log request URLs.
+        metadata.level() <= self.min_level && metadata.target().starts_with("gdv_")
     }
 
     fn log(&self, record: &Record<'_>) {
@@ -118,11 +126,20 @@ mod tests {
         };
         logger.log(
             &Record::builder()
+                .target("gdv_core::runtime")
                 .level(log::Level::Error)
                 .args(format_args!("code=port_in_use data={{\"port\":3003}}"))
                 .build(),
         );
+        logger.log(
+            &Record::builder()
+                .target("external_http_client")
+                .level(log::Level::Warn)
+                .args(format_args!("https://example.invalid/private"))
+                .build(),
+        );
         let text = fs::read_to_string(profile.join("gdv-core.log")).unwrap();
+        assert!(!text.contains("private"));
         assert!(text.contains("port_in_use"));
         assert!(text.contains("3003"));
         let _ = fs::remove_dir_all(&profile);

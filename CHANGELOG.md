@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The local connection log shows sign-in, the saved mode, source startup, the first chat payload and stream metadata availability. YouTube reports separate API and Website steps. These records exclude account details, message text, URLs and credentials.
+
 ## 0.3.0-rc2 - 2026-12-23
 
 - Fixed overlapping chat rows in Stream. Messages start at the top and scroll in arrival order.

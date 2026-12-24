@@ -245,7 +245,16 @@ impl Credentials {
         let client = self
             .oauth_client(adapter_id)?
             .ok_or_else(|| CoreError::new(CoreErrorCode::ClientIdMissing))?;
-        let renewed = oauth::refresh(signin, &client, &token).await?;
+        let renewed = oauth::refresh(signin, &client, &token)
+            .await
+            .inspect_err(|error| {
+                log::warn!(
+                    "code=token_refresh adapter={adapter_id} role={} reason={} status={}",
+                    role.as_str(),
+                    error.code.as_str(),
+                    crate::logging::http_status(error)
+                );
+            })?;
         let stored = self
             .vault
             .update(&api_namespace(adapter_id, role), |stored| {
@@ -257,7 +266,13 @@ impl Credentials {
                     .map_err(|_| CoreError::new(CoreErrorCode::CredentialIo))
             });
         match stored {
-            Ok(()) => Ok(Some(renewed)),
+            Ok(()) => {
+                log::info!(
+                    "code=token_refresh adapter={adapter_id} role={} result=stored",
+                    role.as_str()
+                );
+                Ok(Some(renewed))
+            }
             Err(error) if error.code == CoreErrorCode::SessionMissing => {
                 self.api_token(adapter_id, role)
             }

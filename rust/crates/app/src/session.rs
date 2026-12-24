@@ -43,7 +43,7 @@ pub fn toggle(core: &CoreHandle, runtime: &tokio::runtime::Runtime) {
                 );
             }
         }
-        Err(error) => log::error!("code={} data={}", error.code.as_str(), error.data),
+        Err(error) => log::error!("code={} part=session_toggle", error.code.as_str()),
     }
 }
 
@@ -103,7 +103,7 @@ pub fn follow(core: CoreHandle, show: impl Fn(SessionButton) + Send + 'static) {
             let runtime = match tokio::runtime::Builder::new_current_thread().build() {
                 Ok(runtime) => runtime,
                 Err(error) => {
-                    log::error!("code=session_button_start data={error}");
+                    log::error!("code=session_button_start reason={:?}", error.kind());
                     return;
                 }
             };
@@ -142,7 +142,7 @@ pub fn follow(core: CoreHandle, show: impl Fn(SessionButton) + Send + 'static) {
             }
         });
     if let Err(error) = spawned {
-        log::error!("code=session_button_start data={error}");
+        log::error!("code=session_button_start reason={:?}", error.kind());
     }
 }
 

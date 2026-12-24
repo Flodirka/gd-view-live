@@ -65,6 +65,38 @@ fn provider_refusal(error: &str) -> CoreError {
     })
 }
 
+// Never copy an OAuth response or its free-form description into the log.
+fn provider_code(body: &Value) -> &'static str {
+    if body["error"] == "invalid_request"
+        && matches!(
+            body["error_description"].as_str(),
+            Some("client_secret is missing." | "client_secret is missing")
+        )
+    {
+        return "missing_client_secret";
+    }
+    match body["error"].as_str() {
+        Some("invalid_client") => "invalid_client",
+        Some("invalid_grant") => "invalid_grant",
+        Some("invalid_request") => "invalid_request",
+        Some("unauthorized_client") => "unauthorized_client",
+        Some("invalid_scope") => "invalid_scope",
+        Some("access_denied") => "access_denied",
+        _ => "other",
+    }
+}
+
+fn log_refusal(step: &'static str, response: &http::HttpResponse) {
+    if !(200..300).contains(&response.status) {
+        let body = response.json().unwrap_or(Value::Null);
+        log::warn!(
+            "code=oauth_refused step={step} status={} reason={}",
+            response.status,
+            provider_code(&body)
+        );
+    }
+}
+
 /// A sign-in that waits for the browser to come back to the loopback port.
 pub struct PendingSignin {
     signin: ApiSignin,
@@ -163,11 +195,15 @@ impl PendingSignin {
     /// answers `signin_timeout`; an error the provider sends back answers
     /// `signin_refused`. The browser shows the done or the failed text.
     pub async fn finish(self) -> Result<ApiToken, CoreError> {
+        log::info!("code=signin mode=api step=wait_callback");
         let (answer, socket) = tokio::time::timeout(self.limit, self.receive())
             .await
             .map_err(|_| CoreError::new(CoreErrorCode::SigninTimeout))??;
         let result = match answer {
-            Ok(Answer::Code(code)) => self.trade(&code).await,
+            Ok(Answer::Code(code)) => {
+                log::info!("code=signin mode=api step=exchange");
+                self.trade(&code).await
+            }
             Ok(Answer::Token(fields)) => token_from(&fields, None),
             Err(error) => Err(error),
         };
@@ -202,9 +238,9 @@ impl PendingSignin {
             .signin
             .token_address
             .ok_or_else(|| CoreError::new(CoreErrorCode::InvalidAddress))?;
-        let response = http::request(HttpRequest::form(token_address, &fields))
-            .await?
-            .success()?;
+        let response = http::request(HttpRequest::form(token_address, &fields)).await?;
+        log_refusal("exchange", &response);
+        let response = response.success()?;
         token_from(&response.json()?, None)
     }
 
@@ -421,9 +457,13 @@ pub async fn refresh(
         fields.push(("client_secret", secret));
     }
     let response = http::request(HttpRequest::form(token_address, &fields)).await?;
+    log_refusal("refresh", &response);
     // RFC 6749, 5.2: a refused refresh token answers 400 (`invalid_grant`).
     if response.status == 400 {
-        return Err(CoreError::new(CoreErrorCode::SessionExpired));
+        return Err(CoreError::with_data(
+            CoreErrorCode::SessionExpired,
+            serde_json::json!({"status": 400}),
+        ));
     }
     let response = response.success()?;
     let mut renewed = token_from(&response.json()?, Some(token))?;
@@ -893,6 +933,32 @@ content-length: 21
         let request = token_server.await.unwrap();
         assert!(request.contains("grant_type=refresh_token"));
         assert!(request.contains("client_secret=test-secret"));
+    }
+
+    #[test]
+    fn only_known_oauth_error_codes_are_logged() {
+        assert_eq!(
+            provider_code(
+                &serde_json::json!({"error":"invalid_request","error_description":"client_secret is missing."})
+            ),
+            "missing_client_secret"
+        );
+        assert_eq!(
+            provider_code(
+                &serde_json::json!({"error":"invalid_request","error_description":"private"})
+            ),
+            "invalid_request"
+        );
+        for (error, expected) in [
+            ("invalid_client", "invalid_client"),
+            ("invalid_grant", "invalid_grant"),
+            ("private text", "other"),
+        ] {
+            assert_eq!(
+                provider_code(&serde_json::json!({"error":error,"error_description":"private"})),
+                expected
+            );
+        }
     }
 
     #[test]

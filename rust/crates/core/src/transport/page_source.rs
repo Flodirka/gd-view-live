@@ -50,6 +50,7 @@ impl WebsiteData {
         signin: WebsiteSignin,
         sink: SourceSink,
     ) -> Result<Box<dyn Source>, CoreError> {
+        sink.progress("website_session");
         let host = kit
             .page_host
             .clone()
@@ -104,15 +105,19 @@ impl WebsiteData {
         let insert = self.insert;
         tokio::spawn(async move {
             let (events, mut rx) = mpsc::unbounded_channel();
+            sink.progress("page_open");
             let page = match host.open(spec, events).await {
                 Ok(page) => page,
                 Err(error) => {
-                    log::warn!("code={} part=page_open", error.code.as_str());
+                    sink.step_failed("page_open", &error);
                     return sink.failed(error);
                 }
             };
             let run = async {
                 let mut ready = false;
+                let mut step = "page_opened";
+                sink.progress(step);
+                let mut reported = 0;
                 let mut loads = 0u32;
                 let mut bound_channel = String::new();
                 let mut restarted = false;
@@ -121,7 +126,7 @@ impl WebsiteData {
                 loop {
                     tokio::select! {
                         _ = &mut deadline, if !ready => {
-                            log::warn!("code=connect_failed part=page_ready_timeout loads={loads}");
+                            log::warn!("code=connect_failed source={} part=page_ready_timeout loads={loads} step={step}", sink.source_id().0);
                             return Err(CoreError::new(Code::ConnectFailed));
                         }
                         Some((text, flags, reply)) = sends.recv() => {
@@ -151,6 +156,9 @@ impl WebsiteData {
                                 if restarted {return Err(CoreError::new(Code::ConnectionLost));}
                                 restarted = true;
                                 ready = false;
+                                step = "page_restart";
+                                sink.progress(step);
+                                reported = 0;
                                 sink.lost(CoreError::new(Code::ConnectionLost));
                                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(60));
                                 host.restart(page).await?;
@@ -162,6 +170,13 @@ impl WebsiteData {
                             }
                             Some(PageEvent::Loaded {..}) => loads += 1,
                             Some(PageEvent::Message {data, ..}) => match data["event"].as_str() {
+                                Some("progress") if !ready && reported < 16 => {
+                                    if let Some(next) = page_step(&data) {
+                                        step = next;
+                                        sink.progress(step);
+                                        reported += 1;
+                                    }
+                                }
                                 Some("ready") if !ready => {
                                     let name = data["channel"].as_str().unwrap_or("");
                                     if !channel(name) || (!account.is_empty() && account != name) {
@@ -193,6 +208,38 @@ impl WebsiteData {
         });
         Ok(Box::new(source))
     }
+}
+
+// A page can post arbitrary data. Only fixed diagnostic codes may reach the log.
+fn page_step(data: &Value) -> Option<&'static str> {
+    let step = data["step"].as_str()?;
+    [
+        "account",
+        "advanced",
+        "advanced_failed",
+        "ambiguous",
+        "missing",
+        "channel_live",
+        "player",
+        "chat_list",
+        "redirect",
+        "unbound",
+    ]
+    .into_iter()
+    .find(|&code| code == step)
+}
+
+#[test]
+fn page_diagnostics_never_forward_free_text() {
+    assert_eq!(
+        page_step(&json!({"step":"account","name":"private"})),
+        Some("account")
+    );
+    assert_eq!(page_step(&json!({"step":"account\nprivate"})), None);
+    assert_eq!(
+        page_step(&json!({"step":"https://example.invalid/private"})),
+        None
+    );
 }
 
 fn metadata_text(value: String) -> Option<String> {

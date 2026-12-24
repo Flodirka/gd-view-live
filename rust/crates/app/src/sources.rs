@@ -310,7 +310,21 @@ fn run(window: &AppWindow, core: CoreHandle, locale: Arc<Locale>, action: Action
     ui.set_show_app_link(false);
     let weak = window.as_weak();
     let _ = slint::spawn_local(async move {
+        let operation = match &action {
+            Action::Save { .. } => "save",
+            Action::Retry(..) => "retry",
+            Action::Remove(..) => "remove",
+            Action::SignIn(..) => "signin",
+            Action::SignOut(..) => "signout",
+            Action::Cancel(..) => "cancel",
+        };
         let result = action.execute(&core).await;
+        if let Err(error) | Ok(Some(error)) = &result {
+            log::warn!(
+                "code=source_action_failed step={operation} reason={}",
+                error.code.as_str()
+            );
+        }
         if let Some(window) = weak.upgrade() {
             let ui = window.global::<SourceUi>();
             if sign_in {

@@ -37,7 +37,7 @@ fn main() {
     let handle = match start(config) {
         Ok(handle) => handle,
         Err(error) => {
-            log::error!("code={} data={}", error.code.as_str(), error.data);
+            log::error!("code={} part=core_start", error.code.as_str());
             eprintln!("core start failed: {error}");
             std::process::exit(1);
         }
@@ -48,16 +48,12 @@ fn main() {
         .build()
         .expect("runtime");
 
-    log::info!("code=core_started profile={}", profile.display());
+    log::info!("code=core_started");
 
     let relay = match runtime.block_on(handle.relay_status()) {
         Ok(status) => status,
         Err(error) => {
-            log::error!(
-                "relay status code={} data={}",
-                error.code.as_str(),
-                error.data
-            );
+            log::error!("relay status code={}", error.code.as_str());
             if error.code == gdv_core::CoreErrorCode::PortInUse {
                 let port = error
                     .data

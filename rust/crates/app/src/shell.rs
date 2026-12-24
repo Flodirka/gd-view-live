@@ -232,7 +232,7 @@ impl Screen for TestScreen {
                 let runtime = match tokio::runtime::Builder::new_current_thread().build() {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        log::error!("code=screen_start data={error}");
+                        log::error!("code=screen_start reason={:?}", error.kind());
                         return;
                     }
                 };
@@ -264,7 +264,7 @@ impl Screen for TestScreen {
                 }
             });
         if let Err(error) = spawned {
-            log::error!("code=screen_start data={error}");
+            log::error!("code=screen_start reason={:?}", error.kind());
         }
     }
 }

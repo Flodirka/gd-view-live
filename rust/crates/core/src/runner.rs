@@ -275,11 +275,13 @@ struct Entry {
     broadcast_live: Option<bool>,
     /// When the current connection loss began; `None` while connected.
     lost_at: Option<Instant>,
+    first_payload_since: Option<Instant>,
 }
 
 #[derive(Default)]
 struct StreamRun {
     fields: StreamFields,
+    reported: bool,
     poll: Option<(u64, tokio::task::JoinHandle<()>)>,
 }
 
@@ -411,6 +413,7 @@ impl SourceRunner {
                     stream: StreamRun::default(),
                     broadcast_live: None,
                     lost_at: None,
+                    first_payload_since: None,
                     launch: 0,
                     switched_from: 0,
                 },
@@ -468,6 +471,7 @@ impl SourceRunner {
         failures: Option<watch::Sender<()>>,
     ) -> Result<SessionStatus, CoreError> {
         if self.session_running() {
+            log::info!("code=session_start result=already_running");
             return Ok(self.session_state());
         }
         let mut enabled: Vec<_> = self
@@ -475,8 +479,10 @@ impl SourceRunner {
             .map(|entry| entry.info.id)
             .collect();
         if enabled.is_empty() {
+            log::warn!("code=session_start result=no_source");
             return Err(CoreError::new(CoreErrorCode::SessionNoSource));
         }
+        log::info!("code=session_start enabled={}", enabled.len());
         enabled.sort_by_key(|id| id.0);
         for id in enabled {
             if self.sources[&id].source.is_none() {
@@ -492,6 +498,7 @@ impl SourceRunner {
     /// one started with `source_restart`. Ad hoc sources keep running.
     /// Return the stopped ids so the hub also clears their reply tracking.
     pub(crate) fn stop_session(&mut self) -> Vec<SourceId> {
+        log::info!("code=session_stop");
         self.session_failures = None;
         let ids: Vec<SourceId> = self
             .running_ids()
@@ -605,6 +612,7 @@ impl SourceRunner {
                 stream: StreamRun::default(),
                 broadcast_live: None,
                 lost_at: None,
+                first_payload_since: Some(Instant::now()),
                 launch,
                 switched_from: 0,
             },
@@ -632,6 +640,12 @@ impl SourceRunner {
         let adapter = match self.adapter_for(&info.adapter_id, info.mode) {
             Ok(adapter) => adapter,
             Err(error) => {
+                log::warn!(
+                    "code=connection source={} mode={} step=adapter reason={}",
+                    id.0,
+                    info.mode.as_str(),
+                    error.code.as_str()
+                );
                 let entry = self
                     .sources
                     .get_mut(&id)
@@ -653,6 +667,7 @@ impl SourceRunner {
         let (source, launch) = result?;
         entry.source = Some(source);
         entry.launch = launch;
+        entry.first_payload_since = Some(Instant::now());
         Ok(())
     }
 
@@ -722,6 +737,12 @@ impl SourceRunner {
             send,
         };
         self.store.put(saved.clone())?;
+        log::info!(
+            "code=source_saved source={} adapter={} mode={} enabled={enabled}",
+            saved.id.0,
+            adapter.id(),
+            mode.as_str()
+        );
         self.next_id += 1;
         let info = self.stopped_info(&saved);
         self.sources.insert(
@@ -734,6 +755,7 @@ impl SourceRunner {
                 stream: StreamRun::default(),
                 broadcast_live: None,
                 lost_at: None,
+                first_payload_since: None,
                 launch: 0,
                 switched_from: 0,
             },
@@ -794,6 +816,7 @@ impl SourceRunner {
             ..saved
         };
         self.store.put(saved.clone())?;
+        log::info!("code=source_saved source={} adapter={} mode={} enabled={enabled} changed={new_connection}", id.0, adapter.id(), mode.as_str());
         let running = self
             .sources
             .get(&id)
@@ -1069,10 +1092,17 @@ impl SourceRunner {
         }
         match signal {
             SourceSignal::Payload(payload) => match self.sources.get_mut(&source_id) {
-                Some(entry) => entry
-                    .seen
-                    .accept(engine, &payload)
-                    .then_some(Delivery::Payload(payload)),
+                Some(entry) => {
+                    if !entry.seen.accept(engine, &payload) {
+                        return None;
+                    }
+                    if launch != 0 && launch == entry.launch {
+                        if let Some(started) = entry.first_payload_since.take() {
+                            log::info!("code=connection source={} launch={launch} step=first_payload elapsed_ms={}", source_id.0, started.elapsed().as_millis());
+                        }
+                    }
+                    Some(Delivery::Payload(payload))
+                }
                 // A payload of a source the runner does not know is passed on,
                 // never lost.
                 None => Some(Delivery::Payload(payload)),
@@ -1082,6 +1112,12 @@ impl SourceRunner {
                 let entry = self.sources.get_mut(&source_id)?;
                 if entry.source.is_none() || entry.info.engine != Some(engine) {
                     return None;
+                }
+                if entry.info.state != SourceState::Connected {
+                    log::info!(
+                        "code=connection source={} launch={launch} step=connected",
+                        source_id.0
+                    );
                 }
                 entry.info.state = SourceState::Connected;
                 Self::update_can_send(&self.registry, &mut entry.info);
@@ -1130,6 +1166,11 @@ impl SourceRunner {
                 }
                 let read = Self::stream_capabilities(&self.registry, entry).read;
                 fields.retain_declared(&read);
+                if !entry.stream.reported {
+                    entry.stream.reported = true;
+                    log::info!("code=connection source={} launch={launch} step=stream_snapshot live_known={} title_present={} viewers_known={}",
+                        source_id.0, fields.live.is_some(), fields.title.is_some(), fields.viewers.is_some());
+                }
                 if let Some(live) = fields.live {
                     let event = match (entry.broadcast_live, live) {
                         (Some(true), true) | (Some(false) | None, false) => None,
@@ -1203,6 +1244,7 @@ impl SourceRunner {
         if let Ok((source, launch)) = result {
             entry.source = Some(source);
             entry.launch = launch;
+            entry.first_payload_since = Some(Instant::now());
         }
     }
 
@@ -1257,6 +1299,13 @@ impl SourceRunner {
             info.engine = Some(engine);
             self.emit_state(info);
             let launch = self.launches.fetch_add(1, Ordering::Relaxed) + 1;
+            log::info!(
+                "code=connection source={} launch={launch} adapter={} mode={} engine={} step=start",
+                id.0,
+                adapter.id(),
+                mode.as_str(),
+                engine.as_str()
+            );
             let sink = SourceSink::new(id, engine, launch, self.ingest_tx.clone());
             #[cfg(feature = "diagnostics")]
             let sink = sink.measured(self.measurements.clone());
@@ -1286,10 +1335,12 @@ impl SourceRunner {
         error: CoreError,
     ) -> CoreError {
         log::error!(
-            "code=source_stopped source={} engine={} reason={}",
+            "code=source_stopped source={} engine={} reason={} adapter={} mode={}",
             info.id.0,
             engine.map_or("none", Engine::as_str),
-            error.code.as_str()
+            error.code.as_str(),
+            info.adapter_id,
+            info.mode.as_str()
         );
         info.engine = engine;
         info.state = SourceState::Error { code: error.code };
@@ -1821,6 +1872,7 @@ mod tests {
     #[tokio::test]
     async fn one_engine_repeating_a_message_is_not_dropped() {
         let mut bench = bench("runner-repeat");
+        logged("");
         bench
             .runner
             .start(
@@ -1836,6 +1888,18 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(bench.drain(), vec!["gg", "gg", "gg"]);
+        let trace = logged("code=connection");
+        assert!(trace
+            .iter()
+            .any(|line| line.contains("adapter=test mode=website engine=site_protocol")));
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|line| line.contains("step=first_payload"))
+                .count(),
+            1
+        );
+        assert!(!trace.join(" ").contains("gg"));
     }
 
     /// The last engine fails: the source stops with the code, in its mode.
@@ -1875,6 +1939,7 @@ mod tests {
             "the switch to the last engine, then the stop"
         );
         assert!(lines[1].contains("code=source_stopped"));
+        assert!(lines[1].contains("adapter=test mode=website"));
 
         // API mode has one engine and never falls back to Website mode.
         let api = bench
