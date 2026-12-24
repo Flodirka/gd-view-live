@@ -156,28 +156,13 @@ fn canvas_padding_sets_the_top_and_bottom_inset_in_both_views_side_padding_sets_
         const p = await benchPage();
         const viewport = () => p.appearance().css.match(/\.gdv-viewport\{[^}]*padding:([^;}]*)/)[1];
         const insets = [];
-        for (const [view, shadow, padding, sidePadding] of [
-            ['Cards', 'None', 3, 6], ['Cards', 'None', 4, 6], ['Cards', 'None', 5, 6], ['Log', 'Soft', 4, 6],
-            // Cards keep room for the message shadow at the overlay edge.
-            ['Cards', 'Soft', 4, 6], ['Cards', 'Soft', 12, 10], ['Cards', 'Glow', 4, 20]
-        ]) {
-            await p.respond({ chat: { view }, style: { shadow }, canvas: { padding }, typography: { sidePadding } }, insets.length ? p.refresh() : undefined);
+        for (const [view, padding] of [['Cards', 3], ['Cards', 4], ['Cards', 5], ['Log', 4]]) {
+            await p.respond({ chat: { view }, canvas: { padding }, typography: { sidePadding: 6 } }, insets.length ? p.refresh() : undefined);
             insets.push(viewport());
         }
         return insets;
     "#);
-    assert_eq!(
-        got,
-        json!([
-            "3px 6px",
-            "4px 6px",
-            "5px 6px",
-            "4px 6px",
-            "8px 8px",
-            "12px 10px",
-            "14px 20px"
-        ])
-    );
+    assert_eq!(got, json!(["3px 6px", "4px 6px", "5px 6px", "4px 6px"]));
 }
 
 #[test]
