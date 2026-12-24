@@ -2,7 +2,7 @@
 
 ## 0.3.0-rc3 - 2026-12-24
 
-- YouTube API sign-in works on a clean installation. A GD View Live service adds the client secret that Google requires; the app still ships only the public client ID. Your own client in Platform apps keeps the direct exchange. Until Google verifies the app, only accounts added as test users can sign in, and their access ends after 7 days.
+- YouTube API sign-in works on a clean installation. A GD View Live service adds the client secret that Google requires; the app still ships only the public client ID. Your own client in Platform apps keeps the direct exchange. Until Google verifies the app's permissions, its sign-in page shows a warning and up to 100 people can sign in.
 - YouTube Website asks for a new sign-in at once when YouTube no longer accepts the saved session. Before, the source waited 60 seconds and showed Connection failed.
 - YouTube API reads the video details when the broadcast list has no chat field. Before, it stopped and reported that the stream was not live.
 - The local connection log shows sign-in, the saved mode, source startup, the first chat payload and stream metadata availability. YouTube reports separate API and Website steps. These records exclude account details, message text, URLs and credentials.
