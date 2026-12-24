@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="assets/readme/hero.svg" alt="GD View Live. Весь стрим в одном окне. Мультичат, оверлеи для OBS, боты и автоматизация." width="1200">
+  <img src="assets/readme/hero.svg" alt="GD View Live. Весь стрим в одном окне. Чат Twitch и YouTube, оверлей чата для OBS." width="1200">
 </p>
 
 <p align="center">
-  <strong>Одно окно для чата, оверлеев и автоматизации стрима.</strong><br>
+  <strong>Одно окно для чата стрима и его оверлея в OBS.</strong><br>
   Читайте чаты Twitch и YouTube в одной ленте, отвечайте в оба и выводите оформленный чат в OBS.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.3.0"><img src="assets/readme/download.svg" alt="Скачать GD View Live для Windows" height="36"></a>
+  <a href="https://github.com/Flodirka/gd-view-live/releases"><img src="assets/readme/download.svg" alt="Скачать GD View Live для Windows" height="36"></a>
   <a href="#начало-работы"><img src="assets/readme/documentation.svg" alt="Документация" height="36"></a>
   <a href="#поддержать-проект"><img src="assets/readme/support.svg" alt="Поддержать проект" height="36"></a>
 </p>
@@ -24,11 +24,11 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-x64-23074B?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/Rust-native-23074B?style=flat-square" alt="Нативное приложение на Rust">
-  <a href="https://github.com/Flodirka/gd-view-live/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/Release-0.3.0-EE9A3A?style=flat-square" alt="Релиз 0.3.0"></a>
+  <a href="https://github.com/Flodirka/gd-view-live/releases"><img src="https://img.shields.io/badge/Release-0.3.0%20RC-EE9A3A?style=flat-square" alt="Релиз 0.3.0 RC"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-EE9A3A?style=flat-square" alt="Лицензия GPL-3.0"></a>
 </p>
 
-GD View Live 0.3.0 — нативное приложение для Windows. Оно в активной разработке и ещё не достигло версии 1.0.
+GD View Live 0.3.0 — нативное приложение для Windows на Rust. Оно заменяет приложение на Electron версий 0.2.x. Сейчас это релиз-кандидат: он проходит проверку на живых стримах и ещё не достиг версии 1.0.
 
 ## Возможности
 
@@ -42,7 +42,7 @@ GD View Live 0.3.0 — нативное приложение для Windows. О�
 
 ## Начало работы
 
-1. Скачайте `GDViewLive-setup-0.3.0-x64.exe` со [страницы релиза](https://github.com/Flodirka/gd-view-live/releases/tag/v0.3.0) и запустите. Установщик ставит приложение для текущего пользователя Windows. Microsoft WebView2 он ставит, только если его нет в системе.
+1. Скачайте самый новый `GDViewLive-setup-0.3.0-…-x64.exe` со [страницы релизов](https://github.com/Flodirka/gd-view-live/releases) и запустите. Установщик ставит приложение для текущего пользователя Windows. Microsoft WebView2 он ставит, только если его нет в системе.
 2. Откройте **Setup** и нажмите **Add platform**. Выберите Twitch или YouTube и режим. Рекомендуется режим Website. Вход открывается в браузере, никогда внутри приложения.
 3. Нажмите **Start session**. Чат появится в **Stream**.
 4. Откройте **Overlays**, настройте оверлей чата и скопируйте его адрес в источник «Браузер» в OBS.
