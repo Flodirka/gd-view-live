@@ -1798,6 +1798,7 @@ mod tests {
         events: broadcast::Receiver<HubEvent>,
         settings: Arc<SettingsStore>,
         dir: std::path::PathBuf,
+        relay: RelayHandle,
     }
 
     impl Drop for TestHub {
@@ -1828,7 +1829,7 @@ mod tests {
         let hub = start_hub(HubConfig {
             registry,
             settings: Arc::clone(&settings),
-            relay,
+            relay: relay.clone(),
             core_events,
             stream_id: "test-room".into(),
             first_source_id: 71,
@@ -1842,6 +1843,7 @@ mod tests {
             events,
             settings,
             dir,
+            relay,
         }
     }
 
@@ -2415,6 +2417,60 @@ mod tests {
         )
         .await;
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn stream_filters_keep_messages_from_overlays_but_not_from_stream() {
+        use futures_util::StreamExt;
+        let mut test = test_hub("hub-stream-filters", make_test_registry(), json!({})).await;
+        let port = test.relay.status().await.port;
+        let (mut overlay, _) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/join/test-room/4/3"))
+                .await
+                .unwrap();
+        while test.relay.status().await.clients == 0 {
+            tokio::task::yield_now().await;
+        }
+        let rule = |condition: Value, overlay: bool| json!([{ "condition": condition, "chat": true, "overlay": overlay }]);
+        // Each step: the rules, then one message. Lifting a rule never sends
+        // a message that it held back.
+        let steps = [
+            (Value::Null, "no rules"),
+            (rule(json!("bots"), false), "held bot"),
+            (rule(json!("bots"), true), "allowed bot"),
+            (rule(json!({ "source": 71 }), false), "held source"),
+            (rule(json!({ "source": 72 }), false), "other source"),
+            (json!([]), "last"),
+        ];
+        let mut in_stream = Vec::new();
+        for (rules, text) in &steps {
+            test.settings
+                .set(crate::stream_filters::KEY, rules.clone())
+                .unwrap();
+            let mut message = chat("viewer", text);
+            message["bot"] = json!(true);
+            message["tid"] = json!(71);
+            test.hub.inject_capture(message).unwrap();
+            for payload in published(&mut test.events).await {
+                in_stream.push(payload["chatmessage"].clone());
+            }
+        }
+        assert_eq!(json!(in_stream), json!(steps.each_ref().map(|step| step.1)));
+
+        let mut on_overlay = Vec::new();
+        while on_overlay.last() != Some(&json!("last")) {
+            let frame = tokio::time::timeout(Duration::from_secs(5), overlay.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            on_overlay.push(frame["chatmessage"].clone());
+        }
+        assert_eq!(
+            json!(on_overlay),
+            json!(["no rules", "allowed bot", "other source", "last"])
+        );
     }
 
     #[tokio::test]
