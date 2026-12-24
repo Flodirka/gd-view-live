@@ -54,16 +54,16 @@ GD View Live 0.3.0 — нативное приложение для Windows на
 
 Настройки, журналы и входы на платформы хранятся на вашем компьютере, в `%APPDATA%\GD View Live`. Токены и сессии сайтов зашифрованы Windows DPAPI для вашего пользователя Windows. При удалении приложения эта папка остаётся. Данные аккаунта приложение отправляет только той платформе, к которой они относятся. Единственное исключение - вход в YouTube через API, он описан ниже.
 
-Twitch API и YouTube API по умолчанию используют приложения GD View Live, настраивать ничего не нужно. Для YouTube Google выдаёт доступ только с секретом клиента. Небольшой [сервис GD View Live](services/google-auth/README.md) добавляет его к запросам входа и продления и ничего не хранит. Приложение Google пока в режиме тестирования: войти могут только аккаунты, добавленные в тестовые пользователи, а доступ заканчивается через 7 дней. Чтобы входить в Google напрямую, укажите client ID и client secret своего приложения Google для компьютера в разделе **Настройки > Приложения площадок**. У режима Website отдельный вход.
+Twitch API и YouTube API по умолчанию используют приложения GD View Live, настраивать ничего не нужно. Для YouTube Google выдаёт доступ только с секретом клиента. Небольшой [сервис GD View Live](https://github.com/Flodirka/gd-view-live/blob/develop/services/google-auth/README.md) добавляет его к запросам входа и продления и ничего не хранит. Приложение Google пока в режиме тестирования: войти могут только аккаунты, добавленные в тестовые пользователи, а доступ заканчивается через 7 дней. Чтобы входить в Google напрямую, укажите client ID и client secret своего приложения Google для компьютера в разделе **Настройки > Приложения площадок**. У режима Website отдельный вход.
 
 Нет в 0.3.0: автоматизации, виджетов оверлея кроме оверлея чата, платформ кроме Twitch и YouTube.
 
 ## Сборка из исходников
 
-Установите Rust и Git. В PowerShell выполните:
+До финального релиза 0.3.0 его исходный код лежит в ветке [`develop`](https://github.com/Flodirka/gd-view-live/tree/develop). Установите Rust и Git. В PowerShell выполните:
 
 ```powershell
-git clone https://github.com/Flodirka/gd-view-live.git
+git clone -b develop https://github.com/Flodirka/gd-view-live.git
 cd gd-view-live\rust
 cargo build --release -p gdv-app
 cargo test --workspace
@@ -71,7 +71,7 @@ cargo test --workspace
 
 Сборка создаёт `gdv-live.exe`. Скрипт установщика — `tools/package/build-installer.ps1`.
 
-### Структура репозитория
+### Структура репозитория (`develop`)
 
 | Папка | Содержимое |
 |---|---|
