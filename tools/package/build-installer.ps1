@@ -144,13 +144,26 @@ try {
             }
             $featureEvidence[$package] = $resolved
         }
-        $artifacts = & cargo build @cargoArguments --release --bin gdv-live --message-format json-render-diagnostics |
-            ForEach-Object {
-                $message = ConvertFrom-Json -InputObject $_
-                if ($message.reason -eq 'compiler-artifact' -and $message.target.name -eq 'gdv-live' -and $message.executable) {
-                    $message.executable
+        # Panic messages keep the source path of every library. Neutral names replace this PC's folders.
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+        $metadata = & cargo metadata --locked --manifest-path $rustManifest --no-deps --format-version 1 | ConvertFrom-Json
+        $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+        try {
+            $env:CARGO_ENCODED_RUSTFLAGS = @(
+                "--remap-path-prefix=$cargoHome=cargo"
+                "--remap-path-prefix=$($metadata.target_directory)=target"
+                "--remap-path-prefix=$repo=gd-view-live"
+            ) -join [char]0x1F
+            $artifacts = & cargo build @cargoArguments --release --bin gdv-live --message-format json-render-diagnostics |
+                ForEach-Object {
+                    $message = ConvertFrom-Json -InputObject $_
+                    if ($message.reason -eq 'compiler-artifact' -and $message.target.name -eq 'gdv-live' -and $message.executable) {
+                        $message.executable
+                    }
                 }
-            }
+        } finally {
+            $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+        }
         if ($LASTEXITCODE -ne 0 -or @($artifacts).Count -ne 1) {
             throw 'Cargo did not produce the release executable.'
         }
@@ -235,6 +248,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'NSIS failed to process the installer script.' }
     } finally {
         Pop-Location
+    }
+
+    # A public file must not name the account or the folders of the build PC.
+    if (-not $CheckOnly) {
+        $private = @($env:USERPROFILE, $repo, $metadata.target_directory) | ForEach-Object {
+            [regex]::Escape($_.Replace('\', '/')).Replace('/', '[\\/]+')
+        }
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $stage 'payload') -Recurse -File) {
+            $bytes = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($file.FullName)).Replace("`0", '')
+            if ($bytes -match "(?i)$($private -join '|')") { throw "$($file.Name) contains a local path: $($Matches[0])" }
+        }
     }
 
     $manifest = [ordered]@{
