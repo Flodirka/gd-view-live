@@ -28,6 +28,7 @@ use gdv_core::{CoreError, Kit};
 use helix::Endpoints;
 
 const WEBSITE: WebsiteData = WebsiteData {
+    retry_chat: false,
     chat: WebsiteChat {
         address: "https://www.twitch.tv/popout/{channel}/chat?popout=",
         capture_script: include_str!("website.js"),

@@ -189,6 +189,8 @@ pub struct InsertInto {
 /// Everything a Website-mode page engine needs from the platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebsiteData {
+    /// Reopen the account page after a temporary failure or an offline channel.
+    pub retry_chat: bool,
     pub chat: WebsiteChat,
     pub insert: InsertInto,
     /// Optional async expression taking the bound channel and returning a
@@ -534,6 +536,34 @@ impl SourceSink {
 
     pub fn source_id(&self) -> SourceId {
         self.source_id
+    }
+
+    /// Count a valid chat response even when it contains no new messages.
+    #[inline]
+    pub fn chat_response(&self) {
+        #[cfg(feature = "diagnostics")]
+        if let Some(measurements) = &self.measurements {
+            measurements.response(self.source_id.0);
+        }
+    }
+
+    /// Keep the scheduled delay and the recorded retry in sync.
+    pub async fn wait_to_retry(&self, delay: std::time::Duration) {
+        #[cfg(feature = "diagnostics")]
+        if let Some(measurements) = &self.measurements {
+            let mut retry = 0;
+            measurements.update(self.source_id.0, |row| {
+                row.retries += 1;
+                retry = row.retries;
+            });
+            log::info!(
+                "code=connection source={} launch={} step=retry retry={retry} delay_ms={}",
+                self.source_id.0,
+                self.launch,
+                delay.as_millis()
+            );
+        }
+        tokio::time::sleep(delay).await;
     }
 
     /// Connection milestones only. Never format a payload or provider text.

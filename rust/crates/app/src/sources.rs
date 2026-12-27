@@ -3,8 +3,8 @@
 use crate::locale::Locale;
 use crate::shell::{Screen, ScreenContext, ScreenView};
 use crate::{
-    AppWindow, IconName, PlatformMark, SetupStrings, SourceAdapterView, SourceModeView,
-    SourcePickerView, SourceRowView, SourceStrings, SourceUi,
+    AppWindow, ChatStatus, ChatTone, IconName, PlatformMark, SetupStrings, SourceAdapterView,
+    SourceModeView, SourcePickerView, SourceRowView, SourceStrings, SourceUi,
 };
 use gdv_core::adapter::AccountRole;
 use gdv_core::{
@@ -414,9 +414,7 @@ async fn load(core: &CoreHandle, locale: &Locale) -> Result<SourcesView, CoreErr
         for mode in &mut modes {
             if let Some(account) = main_account(&accounts, &adapter.id, &mode.id) {
                 mode.signed_in = true;
-                mode.account = if account.name.is_empty() && account.id.is_empty() {
-                    locale.t("sources.signed_in").into()
-                } else if account.name.is_empty() {
+                mode.account = if account.name.is_empty() {
                     account.id.as_str().into()
                 } else {
                     account.name.as_str().into()
@@ -561,7 +559,7 @@ fn source_view(
         mark,
         label: source.label.as_str().into(),
         channel: channel.into(),
-        status: locale.t(status_key(source.enabled, state)).into(),
+        chat: chat_status(source.enabled, state, locale),
         mode: locale
             .t(match source.mode {
                 SourceMode::Api => "sources.api_short",
@@ -569,7 +567,6 @@ fn source_view(
             })
             .into(),
         limited: adapter.is_some_and(|(_, adapter)| adapter.support == Support::Limited),
-        connected: source.enabled && matches!(state, SourceState::Connected | SourceState::Stopped),
         adapter_index: adapter
             .zip(mode_index)
             .map_or(-1, |((index, _), _)| index as i32),
@@ -580,25 +577,94 @@ fn source_view(
     }
 }
 
-pub(crate) fn status_key(enabled: bool, state: &SourceState) -> &'static str {
-    if !enabled {
-        return "id.status.disabled";
-    }
-    match state {
-        SourceState::Connecting | SourceState::Switched { .. } => "id.status.connecting",
-        SourceState::Connected => "id.status.listening",
-        SourceState::Stopped => "id.status.ready",
-        SourceState::Reconnecting {
-            code: CoreErrorCode::StreamNotLive,
-        } => "id.status.waiting_for_stream",
-        SourceState::Reconnecting { .. } => "id.status.reconnecting",
-        SourceState::Error {
-            code: CoreErrorCode::SessionMissing | CoreErrorCode::SessionExpired,
-        } => "id.status.sign_in_required",
-        SourceState::Error {
-            code: CoreErrorCode::StreamNotLive,
-        } => "id.status.stream_not_live",
-        SourceState::Error { .. } => "id.status.connection_failed",
+pub(crate) fn chat_status(enabled: bool, state: &SourceState, locale: &Locale) -> ChatStatus {
+    use CoreErrorCode as Code;
+    use SourceState as State;
+    let (tone, key, hint) = match state {
+        _ if !enabled => (ChatTone::Inactive, "id.status.disabled", ""),
+        State::Stopped => (
+            ChatTone::Inactive,
+            "id.status.chat_stopped",
+            "shell.start_collection_when_you_are_ready",
+        ),
+        State::Connecting | State::Switched { .. } => (
+            ChatTone::Pending,
+            "id.status.connecting",
+            "sources.checking_chat",
+        ),
+        State::Connected => (
+            ChatTone::Connected,
+            "id.status.chat_connected",
+            "shell.incoming_messages_will_appear_here",
+        ),
+        State::Reconnecting {
+            code: Code::StreamNotLive,
+        } => (
+            ChatTone::Pending,
+            "id.status.waiting_for_stream",
+            "sources.await_stream",
+        ),
+        State::Reconnecting {
+            code: Code::ChatNotReady,
+        } => (
+            ChatTone::Pending,
+            "id.status.waiting_for_chat",
+            "sources.await_chat",
+        ),
+        State::Reconnecting {
+            code: Code::QuotaExceeded,
+        } => (
+            ChatTone::Pending,
+            "id.status.quota_wait",
+            "sources.retry_auto",
+        ),
+        State::Reconnecting {
+            code: Code::RateLimited,
+        } => (
+            ChatTone::Pending,
+            "id.status.rate_wait",
+            "sources.retry_auto",
+        ),
+        State::Reconnecting { .. } => (
+            ChatTone::Pending,
+            "id.status.reconnecting",
+            "sources.retry_auto",
+        ),
+        State::Error {
+            code: Code::SessionMissing | Code::SessionExpired,
+        } => (
+            ChatTone::Login,
+            "id.status.sign_in_required",
+            "sources.login_chat",
+        ),
+        State::Error {
+            code: Code::StreamNotLive,
+        } => (
+            ChatTone::Failed,
+            "id.status.stream_not_live",
+            "sources.check_chat",
+        ),
+        State::Error {
+            code: Code::LiveChatEnded,
+        } => (
+            ChatTone::Inactive,
+            "id.status.chat_ended",
+            "sources.chat_ended_help",
+        ),
+        State::Error { .. } => (
+            ChatTone::Failed,
+            "id.status.connection_failed",
+            "sources.check_chat",
+        ),
+    };
+    ChatStatus {
+        tone,
+        label: locale.t(key).into(),
+        hint: if hint.is_empty() {
+            SharedString::new()
+        } else {
+            locale.t(hint).into()
+        },
     }
 }
 
@@ -709,13 +775,15 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_mode(t("apps.connection"));
     strings.set_sign_in(t("engine.sign_in"));
     strings.set_signed_in(t("sources.signed_in"));
+    strings.set_chat(t("shell.kind.chat"));
+    strings.set_account(t("shell.account"));
     strings.set_in_use(t("sources.in_use"));
     strings.set_sign_out(t("sources.sign_out"));
     strings.set_waiting_sign_in(t("sources.waiting_sign_in"));
     strings.set_sign_in_required(t("id.status.sign_in_required"));
     strings.set_row_name(t("sources.row_name"));
     strings.set_enabled(t("engine.collect_messages_from_this_source"));
-    strings.set_sending(t("engine.allow_sending_messages_from_this_app"));
+    strings.set_sending(t("sources.allow_send"));
     strings.set_confirm_remove(t("sources.remove_platform"));
     let template = locale.t("sources.remove_platform_help");
     strings.on_remove_description(move |name| template.replace("{name}", &name).into());

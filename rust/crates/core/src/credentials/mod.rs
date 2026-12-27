@@ -353,23 +353,31 @@ impl Credentials {
     }
 
     pub fn oauth_client(&self, adapter_id: &str) -> Result<Option<OAuthClient>, CoreError> {
-        if let Some(client) = self.custom_client(adapter_id)? {
-            return Ok(Some(client));
-        }
-        if let Some(client) = read(&self.defaults, &client_namespace(adapter_id))? {
-            return Ok(Some(client));
-        }
-        Ok(self
+        let public = self
             .public_clients
             .iter()
-            .find(|client| client.adapter_id == adapter_id)
-            .and_then(|client| {
-                Some(OAuthClient {
-                    client_id: client.client_id.filter(|id| !id.is_empty())?.into(),
-                    client_secret: None,
-                    token_service: client.token_service.filter(|address| !address.is_empty()),
-                })
-            }))
+            .find(|client| client.adapter_id == adapter_id);
+        let saved = match self.custom_client(adapter_id)? {
+            Some(client) => Some(client),
+            None => read(&self.defaults, &client_namespace(adapter_id))?,
+        };
+        let Some(public) = public else {
+            return Ok(saved);
+        };
+        let Some(id) = public.client_id.filter(|id| !id.is_empty()) else {
+            return Ok(saved);
+        };
+        if let Some(client) = saved {
+            // Only a secretless copy of our own ID may use the built-in exchange.
+            if client.client_id != id || client.secret().is_some() {
+                return Ok(Some(client));
+            }
+        }
+        Ok(Some(OAuthClient {
+            client_id: id.into(),
+            client_secret: None,
+            token_service: public.token_service.filter(|address| !address.is_empty()),
+        }))
     }
 
     pub(crate) fn custom_client(&self, adapter_id: &str) -> Result<Option<OAuthClient>, CoreError> {
@@ -526,10 +534,11 @@ mod tests {
             public.token_service,
             Some("https://auth.test.invalid/token")
         );
-        // The user's own client talks to the provider directly.
+        // A pre-upgrade copy of the official ID lacks the service address.
         shipped.set_oauth_client("test", &public).unwrap();
-        let own = shipped.oauth_client("test").unwrap().unwrap();
-        assert_eq!(own.token_service, None);
+        assert_eq!(shipped.oauth_client("test").unwrap(), Some(public.clone()));
+        shipped.set_oauth_client("test", &custom).unwrap();
+        assert_eq!(shipped.oauth_client("test").unwrap(), Some(custom));
         assert!(!format!("{standard:?}").contains("example"));
         let _ = std::fs::remove_dir_all(dir);
     }

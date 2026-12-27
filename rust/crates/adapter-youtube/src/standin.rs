@@ -23,7 +23,7 @@ pub enum Answer {
     },
     /// A chunked stream that stays open: an array of the answers given to
     /// `Standin::push` while it is open.
-    Live,
+    Live(Value),
 }
 
 /// One request the stand-in read.
@@ -222,12 +222,13 @@ impl Standin {
                 }
                 let _ = socket.write_all(b"0\r\n\r\n").await;
             }
-            Answer::Live => {
+            Answer::Live(backlog) => {
                 let _ = socket.write_all(CHUNKED).await;
-                let mut first = true;
+                let _ = socket
+                    .write_all(chunk(&format!("[{backlog}")).as_bytes())
+                    .await;
                 while let Ok(answer) = live.recv().await {
-                    let part = format!("{}{answer}", if first { "[" } else { "," });
-                    first = false;
+                    let part = format!(",{answer}");
                     if socket.write_all(chunk(&part).as_bytes()).await.is_err() {
                         return;
                     }

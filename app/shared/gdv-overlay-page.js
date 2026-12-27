@@ -45,7 +45,8 @@
 		}
 		var layout = root.GDVRender.layout(legacy ? 'chat' : params.get('layout') || 'chat');
 		if (!layout) return;
-		var overlay = layout.create(container, visual);
+		var samples = !legacy && !room && root.parent !== root && params.get('samples') === '1';
+		var overlay = layout.create(container, visual, samples);
 		var pending = 0;
 		var ready = !scoped;
 		var hasSettings = false;
@@ -121,7 +122,17 @@
 		var retry = 1;
 		function connect() {
 			if (!room) return;
-			var socket = new WebSocket(root.SocialStreamLocalServer.getWebSocketUrl(params));
+			var port = params.get('localserverport');
+			var url;
+			if (legacy) {
+				url = root.SocialStreamLocalServer.getWebSocketUrl(params);
+			} else {
+				// GD View Live links always carry the active relay port.
+				if (!/^\d+$/.test(port) || +port < 1024 || +port > 65535 ||
+					+port === 3000 || +port === 3001 || +port === 3003) return;
+				url = 'ws://127.0.0.1:' + Number(port);
+			}
+			var socket = new WebSocket(url);
 			socket.onopen = function () {
 				retry = 1;
 				var join = { join: room, out: 3, in: 4 };

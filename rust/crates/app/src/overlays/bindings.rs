@@ -88,13 +88,15 @@ fn shown(editor: &Editor, group: &str, key: &str) -> bool {
     }
 }
 
+fn has_header(editor: &Editor) -> bool {
+    editor.value("chat", "view") != "Log" && editor.value("images", "layout") != "Line"
+}
+
 /// Whether a setting applies with the current values: a setting that changes
 /// nothing on screen is left out, so the panel shows only what works.
 fn applies(editor: &Editor, group: &str, key: &str) -> bool {
     let is = |k: &str, v: &str| editor.value(group, k) == v;
     let number = |g: &str, k: &str| editor.value(g, k).as_f64().unwrap_or_default();
-    let stacked =
-        editor.value("chat", "view") != "Log" && editor.value("images", "layout") != "Line";
     match key {
         "radius" if group != "canvas" => is("shape", "Rounded") || is("shape", "Speech bubble"),
         "cut" => is("shape", "Slanted") || is("shape", "Notched"),
@@ -107,8 +109,7 @@ fn applies(editor: &Editor, group: &str, key: &str) -> bool {
         "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft" => {
             editor.value(group, "paddingSides") == true
         }
-        "innerGap" => stacked,
-        "iconLine" | "badgesLine" | "timeLine" => stacked,
+        "innerGap" | "iconLine" | "badgesLine" | "timeLine" => has_header(editor),
         "nameColon" => editor.value("log", "nameFormat") != "Plain",
         _ if group == "iconBadge" => editor.value("parts", "iconStyle") == "Badge",
         "boxes" | "boxFit" | "boxScale" => editor.value("images", "boxRule") != "Off",
@@ -125,9 +126,12 @@ fn applies(editor: &Editor, group: &str, key: &str) -> bool {
             editor.value("images", "portraitRule").as_str(),
             Some("Off" | "Avatar")
         ),
-        "portraitSize" | "portraitShape" | "portraitPlace" => {
+        "portraitSize" | "portraitPlace" => {
             editor.value("images", "portraitRule") != "Off"
+                && editor.value("chat", "view") != "Log"
+                && (key == "portraitPlace" || has_header(editor) || is("portraitPlace", "Outside"))
         }
+        "portraitShape" => editor.value("images", "portraitRule") != "Off",
         "bgFit" | "bgPosition" | "bgImageOpacity" => !editor.value("canvas", "bgImage").is_null(),
         "bgSlice" => {
             !editor.value("canvas", "bgImage").is_null()
@@ -158,8 +162,10 @@ fn image_rule(key: &str) -> Option<&'static str> {
     }
 }
 
-fn options(group: &str, key: &str, field: &Value) -> Vec<String> {
+fn options(group: &str, key: &str, header: bool) -> Vec<String> {
+    let field = &FIELDS[group][key];
     let choices = match key {
+        "iconAlign" | "badgesAlign" | "nameAlign" | "timeAlign" if !header => "Left|Right",
         // A part font may stay empty: the part uses the message text font.
         "font" if group != "style" => {
             "|Inter / system|Serif|Monospace|Georgia|Trebuchet MS|Roboto|Courier Prime|Merriweather"
@@ -231,7 +237,7 @@ impl Panel {
         ui.set_view(i32::from(editor.value("chat", "view") == "Log"));
         let log = editor.value("chat", "view") == "Log";
         // Header and body are boxes of the Stacked and Dialog cards only.
-        let stacked = !log && editor.value("images", "layout") != "Line";
+        let stacked = has_header(editor);
         let elements: Vec<_> = [
             ("overlay", 0, IconName::Monitor),
             ("message", 1, IconName::MessageSquare),
@@ -290,7 +296,7 @@ impl Panel {
             let field = &FIELDS[group][key];
             let mut kind = field[0].as_str().unwrap_or("number");
             let value = editor.value(group, key);
-            let mut choices = options(group, key, field);
+            let mut choices = options(group, key, stacked);
             let mut current = choices
                 .iter()
                 .position(|v| value == v.as_str())
@@ -602,7 +608,7 @@ impl Panel {
             return editor.set("images", key, items);
         }
         let field = &FIELDS[group][key];
-        let choices = options(group, key, field);
+        let choices = options(group, key, has_header(editor));
         let index = || text.parse::<usize>().map_err(|_| invalid());
         let value = match field[0].as_str().ok_or_else(invalid)? {
             "list" => json!(text
@@ -1270,6 +1276,14 @@ mod tests {
     use super::*;
     use gdv_core::runtime::start_with_adapters;
     use gdv_core::{temp_profile, CoreConfig};
+
+    #[test]
+    fn inline_marks_only_offer_positions_the_renderer_can_draw() {
+        for key in ["iconAlign", "badgesAlign", "nameAlign", "timeAlign"] {
+            assert_eq!(options("parts", key, false), ["Left", "Right"]);
+            assert_eq!(options("parts", key, true), ["Left", "Center", "Right"]);
+        }
+    }
 
     #[tokio::test]
     async fn image_platform_choices_save_adapter_ids_and_keep_other_images() {

@@ -3,8 +3,10 @@
 
 	var draw = root.GDVRender;
 	// A chat list on one container: add() draws a payload, setVisual() restyles every row.
-	function createChat(container, initial) {
+	function createChat(container, initial, preview) {
 		var visual, style = document.createElement('style'), items = [];
+		// Only the editor can replay trimmed or expired samples when settings change.
+		var samples = preview ? [] : null;
 		var frame = document.createElement('div'), viewport = document.createElement('div'), list = document.createElement('div');
 		document.head.appendChild(style);
 		container.classList.add('gdv-chat-host');
@@ -52,9 +54,11 @@
 		function clear() {
 			items.forEach(function (item) { clearTimeout(item.timer); });
 			items = [];
+			if (samples) samples.length = 0;
 			setVisual({});
 		}
 		function setVisual(next) {
+			var animation = visual && visual.chat.animation;
 			visual = root.GDVOverlaySchema.normalize(next);
 			style.textContent = draw.css(visual);
 			draw.canvasFrame(frame, visual);
@@ -63,7 +67,13 @@
 			var bg = draw.background(visual);
 			if (bg) frame.appendChild(bg);
 			frame.appendChild(viewport);
-			items = items.filter(function (item) { clearTimeout(item.timer); return place(item); });
+			items.forEach(function (item) { clearTimeout(item.timer); });
+			if (samples) {
+				items = samples.slice(-limit());
+				var shown = animation === visual.chat.animation ? performance.now() : 0;
+				items.forEach(function (item) { item.shown = shown; });
+			}
+			items = items.filter(place);
 			trim();
 			follow(false);
 		}
@@ -73,6 +83,10 @@
 			add: function (payload) {
 				var item = { payload: payload, seed: Math.random() };
 				if (!place(item)) return;
+				if (samples) {
+					samples.push(item);
+					if (samples.length > fields.chat.limit[3]) samples.shift();
+				}
 				items.push(item);
 				trim();
 				follow(true);

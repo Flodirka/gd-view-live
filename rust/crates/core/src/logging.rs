@@ -8,6 +8,13 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+/// Package identity shared by the startup log and local diagnostic samples.
+pub const BUILD_VERSION: &str = match option_env!("GDV_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+pub const BUILD_ID: Option<&str> = option_env!("GDV_BUILD_ID");
+
 /// Zero means no HTTP response status was available.
 pub(crate) fn http_status(error: &crate::CoreError) -> u64 {
     error.data["status"]

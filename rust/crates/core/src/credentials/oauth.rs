@@ -82,11 +82,30 @@ fn provider_code(body: &Value) -> &'static str {
         Some("unauthorized_client") => "unauthorized_client",
         Some("invalid_scope") => "invalid_scope",
         Some("access_denied") => "access_denied",
+        Some("temporarily_unavailable") => "temporarily_unavailable",
+        Some("not_configured") => "not_configured",
         _ => "other",
     }
 }
 
-fn log_refusal(step: &'static str, response: &http::HttpResponse) {
+async fn token_request(
+    step: &'static str,
+    client: &OAuthClient,
+    request: HttpRequest,
+) -> Result<http::HttpResponse, CoreError> {
+    let route = if client.token_service.is_some() {
+        "service"
+    } else {
+        "direct"
+    };
+    let started = std::time::Instant::now();
+    let result = http::request(request).await;
+    let status = result.as_ref().map_or(0, |response| response.status);
+    log::info!(
+        "code=oauth_request step={step} route={route} status={status} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    let response = result?;
     if !(200..300).contains(&response.status) {
         let body = response.json().unwrap_or(Value::Null);
         log::warn!(
@@ -95,6 +114,7 @@ fn log_refusal(step: &'static str, response: &http::HttpResponse) {
             provider_code(&body)
         );
     }
+    Ok(response)
 }
 
 /// A sign-in that waits for the browser to come back to the loopback port.
@@ -239,8 +259,12 @@ impl PendingSignin {
             .token_service
             .or(self.signin.token_address)
             .ok_or_else(|| CoreError::new(CoreErrorCode::InvalidAddress))?;
-        let response = http::request(HttpRequest::form(token_address, &fields)).await?;
-        log_refusal("exchange", &response);
+        let response = token_request(
+            "exchange",
+            &self.client,
+            HttpRequest::form(token_address, &fields),
+        )
+        .await?;
         let response = response.success()?;
         token_from(&response.json()?, None)
     }
@@ -458,8 +482,8 @@ pub async fn refresh(
     if let Some(secret) = client.secret() {
         fields.push(("client_secret", secret));
     }
-    let response = http::request(HttpRequest::form(token_address, &fields)).await?;
-    log_refusal("refresh", &response);
+    let response =
+        token_request("refresh", client, HttpRequest::form(token_address, &fields)).await?;
     // RFC 6749, 5.2: a refused refresh token answers 400 (`invalid_grant`).
     if response.status == 400 {
         return Err(CoreError::with_data(
@@ -956,6 +980,8 @@ content-length: 21
         for (error, expected) in [
             ("invalid_client", "invalid_client"),
             ("invalid_grant", "invalid_grant"),
+            ("not_configured", "not_configured"),
+            ("temporarily_unavailable", "temporarily_unavailable"),
             ("private text", "other"),
         ] {
             assert_eq!(

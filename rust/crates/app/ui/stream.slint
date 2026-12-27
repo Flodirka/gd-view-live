@@ -1,7 +1,7 @@
 import { Theme, Tokens } from "tokens.slint";
 import { IconName } from "icons.slint";
-import { Avatar, Button, ButtonKind, Dialog, Divider, EscapeScope, Group, ImageFrame, List, ListRow, MessageFrame, SettingsInput, SidePanel, Tag, TextArea, TextLink, Heading, Label, TextRole, Icon, Note, PlatformIcon, ScrollArea, ScrollThumb, Segment, Select, StatusMark, Switch } from "parts.slint";
-import { PlatformMark } from "sources.slint";
+import { Avatar, Button, ButtonKind, Dialog, Divider, EscapeScope, Group, ImageFrame, List, ListRow, MessageFrame, SettingsInput, SidePanel, Tag, TextArea, TextLink, Heading, Label, TextRole, Icon, Note, PlatformIcon, ScrollArea, ScrollThumb, Segment, Select, StatusMark, ChatMark, Switch } from "parts.slint";
+import { PlatformMark, ChatTone, ChatStatus } from "sources.slint";
 import { PreferencesUi } from "preferences.slint";
 
 // A word or an image of a rich message, or one badge. An image that is
@@ -49,10 +49,10 @@ export struct StreamSourceView {
     id: string,
     name: string,
     channel-name: string,
-    pending: bool,
-    failed: bool,
+    enabled: bool,
+    platform-name: string,
     mark: PlatformMark,
-    connection: string,
+    chat: ChatStatus,
     live-state: string,
     live: bool,
     stream-title: string,
@@ -101,6 +101,11 @@ export global StreamStrings {
     in property <string> stopped;
     in property <string> start;
     in property <string> waiting;
+    in property <string> summary;
+    in property <string> no-chat;
+    in property <string> open-setup;
+    in property <string> login-title;
+    in property <string> login-help;
     in property <string> change;
     in property <string> all;
     in property <string> all-writable;
@@ -172,6 +177,9 @@ export global StreamUi {
     in property <[StreamChatView]> events;
     in property <[FilterView]> rules;
     in property <int> connected;
+    in property <int> enabled-count;
+    in property <bool> all-need-login;
+    in property <StreamSourceView> issue;
     in property <string> footer-title;
     in property <int> writable-count;
     in property <bool> filtered;
@@ -455,17 +463,16 @@ component ChannelSummary inherits HorizontalLayout {
     padding-left: root.action ? Tokens.space-2 : 0;
     padding-right: root.action ? Tokens.space-2 : 0;
     if root.named: VerticalLayout { alignment: center; PlatformIcon { mark: root.channel.mark; } }
-    if root.named: Heading { role: TextRole.ui;
-        text: root.channel.channel-name;
-        vertical-alignment: center;
+    if root.named: VerticalLayout {
+        alignment: center;
         horizontal-stretch: 1;
-        overflow: elide;
+        Heading { role: TextRole.ui; text: root.channel.channel-name; overflow: elide; }
+        if root.channel.live-state != "": Note { role: TextRole.caption; text: root.channel.live-state; }
     }
-    StatusMark {
-        label: root.channel.live-state == "" ? root.channel.connection : root.channel.live-state;
-        connected: root.channel.live;
-        dot-color: root.channel.failed ? Tokens.color-error : root.channel.pending ? Tokens.color-warning
-            : root.channel.live ? Tokens.color-success : Tokens.text-faint;
+    ChatMark { chat: root.channel.chat; }
+    if !root.named && root.channel.live-state != "": Note {
+        text: root.channel.live-state;
+        vertical-alignment: center;
     }
     Rectangle { width: Tokens.icon-ui; Icon { name: IconName.eye; color: Tokens.text-muted; } }
     Note {
@@ -672,7 +679,7 @@ component StreamDialog inherits Dialog {
                     show-icon: false;
                     focusable: true;
                     kind: ButtonKind.ghost;
-                    height: Tokens.space-7;
+                    height: Tokens.space-7 + Tokens.space-2;
                     clicked => { StreamUi.open-channel(row.id); }
                     ChannelSummary { channel: row; action: true; }
                 }
@@ -866,6 +873,10 @@ component EventsPanel inherits SidePanel {
 }
 
 export component StreamPage inherits Rectangle {
+    callback open-platforms(string);
+    private property <bool> disconnected: root.running && !root.empty && StreamUi.connected == 0 && !root.searching;
+    private property <bool> needs-settings: StreamUi.enabled-count == 0
+        || StreamUi.issue.chat.tone == ChatTone.login || StreamUi.issue.chat.tone == ChatTone.failed;
     in property <bool> running;
     private property <bool> compact: self.width < 8 * Tokens.space-9;
     private property <bool> events-open;
@@ -949,6 +960,48 @@ export component StreamPage inherits Rectangle {
                     }
                 }
                 Divider {}
+                if root.running && StreamUi.enabled-count > 0: HorizontalLayout {
+                    height: Tokens.control-height + 2 * Tokens.space-1;
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    Flickable {
+                        content-width: max(self.width, connections.preferred-width);
+                        content-height: self.height;
+                        connections := HorizontalLayout {
+                            height: parent.height;
+                            spacing: Tokens.space-2;
+                            alignment: start;
+                            for source in StreamUi.sources: HorizontalLayout {
+                                if source.enabled: Button {
+                                    text: source.platform-name + " · " + source.chat.label;
+                                    icon-only: true;
+                                    show-icon: false;
+                                    focusable: true;
+                                    kind: ButtonKind.ghost;
+                                    width: content.preferred-width;
+                                    clicked => { root.open-platforms(source.id); }
+                                    content := HorizontalLayout {
+                                        padding-left: Tokens.space-2;
+                                        padding-right: Tokens.space-2;
+                                        spacing: Tokens.space-2;
+                                        PlatformIcon { mark: source.mark; monochrome: true; y: (parent.height - self.height) / 2; }
+                                        Heading { role: TextRole.label-strong; text: source.platform-name; vertical-alignment: center; }
+                                        ChatMark { chat: source.chat; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        text: StreamStrings.summary;
+                        icon: IconName.chevron-right;
+                        horizontal-stretch: 0;
+                        kind: ButtonKind.ghost;
+                        focusable: true;
+                        clicked => { StreamUi.open-details(); }
+                    }
+                }
+                if root.running && StreamUi.enabled-count > 0: Divider {}
                 if root.clear-open: HorizontalLayout {
                     padding: Tokens.space-2;
                     Note { text: StreamStrings.clear-ask; horizontal-stretch: 1; vertical-alignment: center; }
@@ -978,15 +1031,36 @@ export component StreamPage inherits Rectangle {
                         spacing: Tokens.space-2;
                         HorizontalLayout {
                             alignment: center;
-                            Icon { name: IconName.message-square; size: Tokens.space-5; color: Tokens.text-accent; }
+                            Icon {
+                                name: !root.disconnected ? IconName.message-square : root.needs-settings ? IconName.triangle-alert : IconName.clock;
+                                size: Tokens.space-5;
+                                color: Tokens.text-accent;
+                            }
                         }
                         Heading { role: TextRole.ui;
-                            text: root.searching ? StreamStrings.empty-search : root.empty ? StreamStrings.first : root.idle ? StreamStrings.stopped : StreamStrings.empty;
+                            text: root.searching ? StreamStrings.empty-search : root.empty ? StreamStrings.first : root.idle ? StreamStrings.stopped
+                                : !root.disconnected ? StreamStrings.empty : StreamUi.enabled-count == 0 ? StreamStrings.no-chat
+                                : StreamUi.all-need-login && StreamUi.enabled-count > 1 ? StreamStrings.login-title
+                                : StreamUi.issue.platform-name + " · " + StreamUi.issue.chat.label;
                             horizontal-alignment: center;
                         }
                         Note { role: TextRole.ui;
-                            text: root.searching ? StreamStrings.change : root.empty ? StreamStrings.setup : root.idle ? StreamStrings.start : StreamStrings.waiting;
+                            text: root.searching ? StreamStrings.change : root.empty || StreamUi.enabled-count == 0 ? StreamStrings.setup : root.idle ? StreamStrings.start
+                                : !root.disconnected ? StreamStrings.waiting
+                                : StreamUi.all-need-login && StreamUi.enabled-count > 1 ? StreamStrings.login-help : StreamUi.issue.chat.hint;
                             horizontal-alignment: center;
+                        }
+                        if root.disconnected: HorizontalLayout {
+                            alignment: center;
+                            Button {
+                                text: root.needs-settings ? StreamStrings.open-setup : StreamStrings.summary;
+                                show-icon: false;
+                                focusable: true;
+                                clicked => {
+                                    if root.needs-settings { root.open-platforms(StreamUi.enabled-count == 1 ? StreamUi.issue.id : ""); }
+                                    else { StreamUi.open-details(); }
+                                }
+                            }
                         }
                     }
                     if !StreamUi.following: Button {
@@ -1030,7 +1104,7 @@ export component StreamPage inherits Rectangle {
                         clicked => { destinations.show(); }
                     }
                     composer := SettingsInput {
-                        label: root.writable ? StreamStrings.write : StreamStrings.sign-in;
+                        label: root.writable ? StreamStrings.write : root.running && StreamUi.connected == 0 ? StreamStrings.no-chat : StreamStrings.sign-in;
                         placeholder: self.label;
                         text <=> StreamUi.draft;
                         plain: true;
@@ -1056,7 +1130,7 @@ export component StreamPage inherits Rectangle {
                     // An empty stream has no overview; the bar stays at full strength.
                     clicked => { if !root.empty { StreamUi.open-details(); } }
                     Rectangle { width: Tokens.icon-ui; Icon { name: IconName.plug; color: Tokens.text-muted; } }
-                    Note { text: StreamUi.connected + "/" + StreamUi.sources.length; vertical-alignment: center; }
+                    Note { text: StreamUi.connected + "/" + StreamUi.enabled-count; vertical-alignment: center; }
                     Rectangle { width: Tokens.icon-ui; Icon { name: IconName.eye; color: Tokens.text-muted; } }
                     Note { text: StreamUi.viewers-total; vertical-alignment: center; }
                     if StreamUi.viewers-partial: Tool {

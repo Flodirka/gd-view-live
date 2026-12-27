@@ -19,6 +19,7 @@ path = "src/bin/gdv-diagnostics-report.rs"
 
 [features]
 default = []
+live-diagnostics = ["diagnostics"]
 diagnostics = [
     "windows-sys/Win32_System_ProcessStatus",
     "windows-sys/Win32_System_SystemInformation",

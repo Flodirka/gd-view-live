@@ -27,7 +27,7 @@ window.benchInstall = function (win) {
 	};
 };
 
-window.benchPage = async function (search = '?widget=w1&session=fixture', before) {
+window.benchPage = async function (search = '?widget=w1&session=fixture&localserverport=17833', before) {
 	const state = { requests: [], timers: new Map(), timerId: 0, clock: { now: 1000 }, counts: { draws: 0, appended: 0 } };
 	installing = state;
 	const frame = document.createElement('iframe');

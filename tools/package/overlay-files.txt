@@ -1,6 +1,5 @@
 overlay.html
 preview.html
-js/local-server-url.js
 shared/platforms.generated.js
 shared/platform-look.js
 shared/gdv-schema.js

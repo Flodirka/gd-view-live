@@ -186,7 +186,7 @@ async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
-            parts: vec!["[".into()],
+            parts: vec![json!([{"items":[]}]).to_string()],
         },
     );
     standin.answer(
@@ -221,7 +221,7 @@ async fn a_reply_posts_to_the_chat_and_read_only_access_refuses_it() {
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
-            parts: vec!["[".into()],
+            parts: vec![json!([{"items":[]}]).to_string()],
         },
     );
     let mut running = Running::start(
@@ -252,7 +252,7 @@ async fn the_stream_state_reads_and_the_title_edit_keeps_other_fields() {
     standin.answer(
         "GET /liveChat/messages/stream",
         Answer::Stream {
-            parts: vec!["[".into()],
+            parts: vec![json!([{"items":[]}]).to_string()],
         },
     );
     standin.answer(
@@ -549,7 +549,42 @@ async fn a_development_build_reads_another_channel_only() {
 }
 
 #[tokio::test]
-async fn the_signed_in_channel_with_no_broadcast_fails_with_a_code() {
+async fn a_disappearing_chat_causes_fresh_discovery_without_a_false_connection() {
+    let standin = Standin::default();
+    standin.owner_live();
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![
+                json!([{"error":{"code":404,"errors":[{"reason":"liveChatNotFound"}]}}])
+                    .to_string(),
+            ],
+        },
+    );
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![json!([{"items":[]}]).to_string()],
+        },
+    );
+    let mut running = Running::start(
+        "gone",
+        &standin,
+        &[WRITE_SCOPE],
+        SourceInput::Username(String::new()),
+    )
+    .await;
+    let (before, _) = running
+        .until(|s| matches!(s, SourceSignal::Connected))
+        .await;
+    assert!(before
+        .iter()
+        .any(|s| matches!(s, SourceSignal::Lost(e) if e.code == CoreErrorCode::ChatNotReady)));
+    assert_eq!(standin.seen("GET /liveBroadcasts").len(), 2);
+}
+
+#[tokio::test]
+async fn an_offline_start_recovers_and_delivers_a_new_message() {
     let standin = Standin::default();
     standin.answer(
         "GET /channels",
@@ -562,6 +597,14 @@ async fn the_signed_in_channel_with_no_broadcast_fails_with_a_code() {
         "GET /liveBroadcasts",
         Answer::Json(200, json!({ "items": [] })),
     );
+    standin.owner_live();
+    let live = item("late", "2026-01-01T10:02:00Z", "after start");
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![json!([{"items":[]},{"items":[live]}]).to_string()],
+        },
+    );
     let mut running = Running::start(
         "offline",
         &standin,
@@ -569,13 +612,106 @@ async fn the_signed_in_channel_with_no_broadcast_fails_with_a_code() {
         SourceInput::Username("own_channel".into()),
     )
     .await;
-    let (_, failed) = running
-        .until(|signal| matches!(signal, SourceSignal::Failed(_)))
+    let (_, waiting) = running
+        .until(|s| matches!(s, SourceSignal::Lost(_) | SourceSignal::Failed(_)))
         .await;
-    let SourceSignal::Failed(error) = failed else {
-        unreachable!()
+    assert!(
+        matches!(waiting, SourceSignal::Lost(error) if error.code == CoreErrorCode::StreamNotLive)
+    );
+    let (before, received) = running
+        .until(|s| matches!(s, SourceSignal::Payload(_)))
+        .await;
+    assert!(before.iter().any(|s| matches!(s, SourceSignal::Connected)));
+    assert!(
+        matches!(received, SourceSignal::Payload(item) if item["chatmessage"] == "after start")
+    );
+    assert_eq!(standin.seen("GET /liveBroadcasts").len(), 2);
+}
+
+#[tokio::test]
+async fn temporary_setup_failures_and_late_chat_recover_without_a_new_session() {
+    for (name, path, answer) in [
+        (
+            "channel-unavailable",
+            "GET /channels",
+            Answer::Json(503, json!({})),
+        ),
+        (
+            "broadcast-unavailable",
+            "GET /liveBroadcasts",
+            Answer::Json(503, json!({})),
+        ),
+        (
+            "video-unavailable",
+            "GET /videos",
+            Answer::Json(503, json!({})),
+        ),
+        (
+            "waiting-chat",
+            "GET /videos",
+            Answer::Json(200, json!({"items":[{"snippet":{"channelId":"UCown"}}]})),
+        ),
+    ] {
+        let standin = Standin::default();
+        standin.answer(path, answer);
+        standin.owner_live();
+        standin.answer(
+            "GET /liveChat/messages/stream",
+            Answer::Stream {
+                parts: vec![json!([{"items":[]}]).to_string()],
+            },
+        );
+        let mut running = Running::start(
+            name,
+            &standin,
+            &[WRITE_SCOPE],
+            SourceInput::Username(String::new()),
+        )
+        .await;
+        let (before, result) = running
+            .until(|s| matches!(s, SourceSignal::Failed(_) | SourceSignal::Connected))
+            .await;
+        assert!(matches!(result, SourceSignal::Connected), "{name}");
+        assert!(
+            before.iter().any(|s| matches!(s, SourceSignal::Lost(_))),
+            "{name}"
+        );
+        assert_eq!(standin.seen(path).len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn stopping_cancels_pending_discovery_and_restart_uses_the_current_broadcast() {
+    let standin = Standin::default();
+    standin.answer(
+        "GET /liveBroadcasts",
+        Answer::Json(200, json!({"items":[]})),
+    );
+    standin.owner_live();
+    standin.answer(
+        "GET /liveChat/messages/stream",
+        Answer::Stream {
+            parts: vec![json!([{"items":[]}]).to_string()],
+        },
+    );
+    let start = || {
+        Running::start(
+            "cancel-discovery",
+            &standin,
+            &[WRITE_SCOPE],
+            SourceInput::Username(String::new()),
+        )
     };
-    assert_eq!(error.code, CoreErrorCode::StreamNotLive);
+    let mut first = start().await;
+    first.until(|s| matches!(s, SourceSignal::Lost(_))).await;
+    first.source.stop();
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(standin.seen("GET /liveBroadcasts").len(), 1);
+    let mut second = start().await;
+    second.until(|s| matches!(s, SourceSignal::Connected)).await;
+    assert_eq!(standin.seen("GET /channels").len(), 2);
+    assert_eq!(standin.seen("GET /liveChat/messages/stream").len(), 1);
 }
 
 #[tokio::test]

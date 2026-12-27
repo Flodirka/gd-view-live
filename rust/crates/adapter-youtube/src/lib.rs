@@ -24,6 +24,7 @@ use gdv_core::stream::{StreamCapabilities, StreamField};
 use gdv_core::{CoreError, Kit};
 
 const WEBSITE: WebsiteData = WebsiteData {
+    retry_chat: true,
     chat: WebsiteChat {
         address: "https://www.youtube.com/account",
         capture_script: include_str!("website.js"),

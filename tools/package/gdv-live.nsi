@@ -91,6 +91,9 @@ Section "GD View Live"
   ; The first payload file is the executable. Stop before changing assets if
   ; Windows cannot replace that file while the app is running.
   !include "install-files.nsh"
+  ; RC3 installed a generic relay helper that the widget page no longer uses.
+  Delete "$INSTDIR\overlays\js\local-server-url.js"
+  RMDir "$INSTDIR\overlays\js"
   SetOutPath "$INSTDIR"
   ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"

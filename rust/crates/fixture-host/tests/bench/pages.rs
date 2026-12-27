@@ -31,11 +31,16 @@ fn overlay_frame() -> String {
     )
 }
 
-fn port() -> u16 {
+fn port(path: &str) -> u16 {
     static PORT: OnceLock<u16> = OnceLock::new();
-    *PORT.get_or_init(|| {
+    static LEGACY_PORT: OnceLock<u16> = OnceLock::new();
+    // The Rust installer ships the current renderer only. Legacy listeners
+    // and their dependencies belong to the Electron sources in app/.
+    let legacy = path == "/bench-legacy-frames.html";
+    let port = if legacy { &LEGACY_PORT } else { &PORT };
+    *port.get_or_init(|| {
         serve::start(
-            overlays(),
+            if legacy { super::repo().join("app") } else { overlays() },
             Arc::new(|path: &str| {
                 if path == "/bench-frame.html" {
                     return Some(overlay_frame());
@@ -50,7 +55,7 @@ fn port() -> u16 {
 
 /// Open a test page and wait until its script ran.
 pub fn open(path: &str, ready: &str) -> Page {
-    let mut page = edge().open(&format!("http://127.0.0.1:{}{path}", port()));
+    let mut page = edge().open(&format!("http://127.0.0.1:{}{path}", port(path)));
     page.wait(path, ready, Duration::from_secs(10)).unwrap();
     page
 }

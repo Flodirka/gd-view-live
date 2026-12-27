@@ -13,6 +13,7 @@ fn signed_in_youtube_website_finds_its_channel_and_receives_chat() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/account", listener.local_addr().unwrap());
     std::thread::spawn(move || {
+        let mut offline = true;
         for incoming in listener.incoming() {
             let mut socket = incoming.unwrap();
             socket
@@ -32,6 +33,10 @@ fn signed_in_youtube_website_finds_its_channel_and_receives_chat() {
                 }
                 "/account_advanced" if signed_in => {
                     r#"{"url":"/channel/UCAAAAAAAAAAAAAAAAAAAAAA"}"#
+                }
+                "/channel/UCAAAAAAAAAAAAAAAAAAAAAA/live" if offline => {
+                    offline = false;
+                    "<p>No current broadcast</p>"
                 }
                 "/channel/UCAAAAAAAAAAAAAAAAAAAAAA/live" => {
                     r#"<script>location.replace('/watch?v=aaaaaaaaaaa')</script>"#
@@ -92,11 +97,18 @@ fn signed_in_youtube_website_finds_its_channel_and_receives_chat() {
         let sink = SourceSink::new(SourceId(123), Engine::Page, 1, tx);
         let source = data.start(&kit, "youtube", signin, sink).unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
+            let mut waiting = false;
             let mut connected = false;
             let mut received = 0;
             while received < 5 {
                 match rx.recv().await.unwrap().signal {
-                    SourceSignal::Connected => connected = true,
+                    SourceSignal::Lost(e) if e.code == gdv_core::CoreErrorCode::StreamNotLive => {
+                        waiting = true
+                    }
+                    SourceSignal::Connected => {
+                        assert!(waiting);
+                        connected = true;
+                    }
                     SourceSignal::Payload(value) => {
                         assert!(connected);
                         received += 1;

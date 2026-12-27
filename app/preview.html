@@ -21,6 +21,7 @@ iframe{display:block;border:0;transform-origin:top left}
     var height = Math.min(8192, Math.max(1, Number(params.get('height')) || 720));
     var live = params.get('live') === '1', fit = params.get('fit') !== '0';
     var url = new URL('overlay.html', location.href);
+    if (!live) url.searchParams.set('samples', '1');
     ['widget', 'localserverport', 'session'].forEach(function (key) {
         if (params.has(key) && (key !== 'session' || live)) url.searchParams.set(key, params.get(key));
     });
@@ -30,7 +31,13 @@ iframe{display:block;border:0;transform-origin:top left}
         board.style.height = height * scale + 'px';
         frame.style.transform = 'scale(' + scale + ')';
     }
-    // Sample and test messages get a drawn avatar, so a portrait template shows in the preview.
+    // Sample art stays local to the editor. Live chat goes straight to the overlay.
+    function badge(color, path) {
+        return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' +
+            '<rect width="24" height="24" rx="5" fill="' + color + '"/><path fill="white" d="' + path + '"/></svg>');
+    }
+    var star = badge('#b66a09', 'M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z');
+    var check = badge('#078460', 'M3 12l3-3 4 4 8-8 3 3-11 11z');
     var tints = ['#6e8bef', '#3fa37a', '#ee9a3a', '#b07bd1', '#ee8389', '#d9784f'];
     function avatar(name) {
         var code = 0;
@@ -40,7 +47,11 @@ iframe{display:block;border:0;transform-origin:top left}
             'font-family="sans-serif" font-weight="700" text-anchor="middle" fill="#fff">' + (name.charAt(0) || '?').toUpperCase() + '</text></svg>');
     }
     function send(message) {
-        if (!message.chatimg) message.chatimg = avatar(String(message.chatname || ''));
+        if (message.chatname) {
+            if (!message.chatimg) message.chatimg = avatar(String(message.chatname));
+            if (message.chatbadges === undefined) message.chatbadges = [check, star];
+            if (!message.timestamp) message.timestamp = Date.now();
+        }
         frame.contentWindow.postMessage({gdvPreview:message}, location.origin);
     }
     window.gdvTestMessage = send;
@@ -86,8 +97,11 @@ iframe{display:block;border:0;transform-origin:top left}
         var platforms = params.getAll('adapter');
         var names = ['Juniper','Ember','Robin','Sky','Kai'];
         var text = params.getAll('sample');
+        var badges = [[check], [{type:'text', text:'🛡️'}], [], [], [check, star]];
+        var now = Date.now();
         text.forEach(function (line, i) {
-            send({type:platforms[i % platforms.length] || '', chatname:names[i], chatmessage:line, textonly:true});
+            send({type:platforms[i % platforms.length] || '', chatname:names[i], chatbadges:badges[i],
+                chatmessage:line + (i === 4 ? ' 🚀' : ''), textonly:true, timestamp:now - (text.length - 1 - i) * 60000});
         });
     };
     frame.src = url.href;

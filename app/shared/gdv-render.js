@@ -155,7 +155,7 @@
 			'.gdv-item{flex:none;display:flex;align-items:flex-start;max-width:100%}',
 			'.gdv-item>.gdv-line{min-width:0;flex:0 1 auto}',
 			'.gdv-item>.gdv-dialog{width:auto;flex:1 1 auto}',
-			'.gdv-item>.gdv-portrait{width:' + images.portraitSize + 'px;height:' + images.portraitSize + 'px;margin-right:' + gap + 'px}',
+			'.gdv-item>.gdv-portrait,.gdv-head>.gdv-portrait{width:' + images.portraitSize + 'px;height:' + images.portraitSize + 'px;margin-right:' + gap + 'px}',
 			'.gdv-line,.gdv-log-line{position:relative;flex:none;display:block;box-sizing:border-box;width:fit-content;max-width:100%;overflow-wrap:anywhere;text-shadow:' + ((outline(ty.strokeWidth, ty.strokeColor) + (ty.textShadow === 'None' ? '' : '0 1px 3px #000')).replace(/,$/, '') || 'none') + ';font-size:' + size + 'px;opacity:' + cv.opacity / 100 +
 				';font-family:' + st.fontFamily + ';font-weight:' + ty.fontWeight + ';color:' + st.foreground + ';line-height:' + visual.log.lineHeight / 100 +
 				';text-transform:' + (st.textCase === 'Uppercase' ? 'uppercase' : 'none') + ';font-style:' + (st.italic ? 'italic' : 'normal') + '}',

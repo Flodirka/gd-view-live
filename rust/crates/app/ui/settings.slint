@@ -2,7 +2,7 @@ import { Tokens, Theme } from "tokens.slint";
 import { PortsUi, PortsStrings, PortView } from "ports.slint";
 import { PreferencePage, PreferencesStrings, PreferencesUi } from "preferences.slint";
 import { IconName, Icons } from "icons.slint";
-import { Badge, BadgeTone, Button, ButtonKind, ColorSwatch, ResetButton, Card, CardKind, Dialog, Divider, Icon, EmptyState, Group, Label, Switch, TextRole, Heading, Note, PlatformIcon, ScrollArea, ScrollThumb, Segment, Select, SettingsButton, SettingsInput, StatusMark } from "parts.slint";
+import { Badge, BadgeTone, Button, ButtonKind, ColorSwatch, ResetButton, Card, CardKind, Dialog, Divider, Icon, EmptyState, Group, Label, Switch, TextRole, Heading, Note, PlatformIcon, ScrollArea, ScrollThumb, Segment, Select, SettingsButton, SettingsInput, StatusMark, ChatMark } from "parts.slint";
 import { ObsStrings, ObsUi, PlatformMark, SetupStrings, SetupUi, SourceUi, SourceStrings, SourceAdapterView, SourceModeView, SourcePickerView, SourceRowView } from "sources.slint";
 
 export struct PlatformAppView {
@@ -239,10 +239,9 @@ component SourceSummary inherits VerticalLayout {
             color: Tokens.text-muted;
             vertical-alignment: center;
         }
-        StatusMark {
-            label: root.source.status;
-            connected: root.source.connected;
-            max-width: Tokens.space-9 + Tokens.space-5;
+        ChatMark {
+            chat: root.source.chat;
+            max-width: 2 * Tokens.space-9;
         }
         if root.source.adapter-index >= 0: SummaryIconButton {
             y: (parent.height - self.height) / 2;
@@ -646,44 +645,19 @@ component SourcesPage inherits Rectangle {
                         monochrome: true;
                         y: (parent.height - self.height) / 2;
                     }
-                    if root.mode.signed-in && root.mode.account != "": Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center;
+                    Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center;
+                        text: SourceStrings.chat + " " + root.adapter.title;
                         overflow: elide;
-                        text: root.mode.channel-from-signin && root.mode-index == root.original-mode-index && root.channel != ""
-                            ? root.channel : root.mode.account;
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    if root.mode.sign-in: StatusMark {
-                        label: root.mode.signed-in ? SourceStrings.signed-in : SourceStrings.sign-in-required;
-                        connected: root.mode.signed-in;
+                    if root.source-id != "" && root.original-mode-index == root.mode-index: ChatMark {
+                        chat: root.requested-source.chat;
                     }
                 }
-                Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.row-name; }
-                SettingsInput {
-                    text <=> root.row-name;
-                    height: Tokens.control-height + Tokens.space-1;
-                    border-color: Tokens.line-control;
-                    label: SourceStrings.row-name;
-                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                if root.source-id != "" && root.original-mode-index == root.mode-index && root.requested-source.chat.hint != "": Note {
+                    text: root.requested-source.chat.hint;
                 }
-                if !root.mode.channel-from-signin: Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: root.adapter.input-label; }
-                if !root.mode.channel-from-signin: SettingsInput {
-                    text <=> root.channel;
-                    label: root.adapter.input-label;
-                    placeholder: root.adapter.input-label;
-                    enabled: !SourceUi.busy && !SourceUi.signing-in;
-                }
-                Switch {
-                    text: SourceStrings.enabled;
-                    checked: root.collect;
-                    enabled: !SourceUi.busy && !SourceUi.signing-in;
-                    toggle => { root.collect = !root.collect; }
-                }
-                if root.mode.send: Switch {
-                    text: SourceStrings.sending;
-                    checked: root.send;
-                    enabled: !SourceUi.busy && !SourceUi.signing-in;
-                    toggle => { root.send = !root.send; }
-                }
+                Divider {}
                 Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.mode; }
                 HorizontalLayout {
                     alignment: start;
@@ -709,7 +683,7 @@ component SourcesPage inherits Rectangle {
                             }
                             if root.original-mode-index == index: StatusMark {
                                 label: SourceStrings.in-use;
-                                connected: true;
+                                connected: false;
                             }
                         }
                         if index == root.mode-index: Rectangle {
@@ -720,6 +694,18 @@ component SourcesPage inherits Rectangle {
                     }
                 }
                 if root.mode.hint != "": Note { text: root.mode.hint; }
+                if root.mode.sign-in: HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    Note { text: SourceStrings.account; }
+                    Label {
+                        role: TextRole.ui;
+                        color: Tokens.text-strong;
+                        text: !root.mode.signed-in ? SourceStrings.sign-in-required
+                            : root.mode.account != "" ? root.mode.account : SourceStrings.signed-in;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
                 if root.mode.sign-in: HorizontalLayout {
                     spacing: Tokens.space-2;
                     SettingsButton {
@@ -754,6 +740,34 @@ component SourcesPage inherits Rectangle {
                 }
                 if SourceUi.accounts-error != "": Note { text: SourceUi.accounts-error; }
                 if SourceUi.signing-in: Note { text: SourceStrings.waiting-sign-in; }
+                Divider {}
+                Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: SourceStrings.row-name; }
+                SettingsInput {
+                    text <=> root.row-name;
+                    height: Tokens.control-height + Tokens.space-1;
+                    border-color: Tokens.line-control;
+                    label: SourceStrings.row-name;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                }
+                if !root.mode.channel-from-signin: Label { role: TextRole.label-strong; color: Tokens.text-strong; vertical-alignment: center; text: root.adapter.input-label; }
+                if !root.mode.channel-from-signin: SettingsInput {
+                    text <=> root.channel;
+                    label: root.adapter.input-label;
+                    placeholder: root.adapter.input-label;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                }
+                Switch {
+                    text: SourceStrings.enabled;
+                    checked: root.collect;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                    toggle => { root.collect = !root.collect; }
+                }
+                if root.mode.send: Switch {
+                    text: SourceStrings.sending;
+                    checked: root.send;
+                    enabled: !SourceUi.busy && !SourceUi.signing-in;
+                    toggle => { root.send = !root.send; }
+                }
                 if root.source-id == "" && root.mode.id == "api" && root.adapter.choice-key != "": Switch {
                     text: root.adapter.choice-label;
                     checked: root.choice;

@@ -250,6 +250,8 @@ fn violations(window: &AppWindow, state: &str) -> Vec<String> {
         .filter(|&i| !child[i])
         .map(|i| (i, false))
         .collect();
+    // A modal and the page behind it can share a y coordinate without sharing a row.
+    let mut layer = vec![None; nodes.len()];
     while let Some((i, scrolled)) = stack.pop() {
         let n = &nodes[i];
         if !n.shown {
@@ -311,7 +313,10 @@ fn violations(window: &AppWindow, state: &str) -> Vec<String> {
             }
         }
         let inner = scrolled || n.is("Flickable");
-        stack.extend(n.children.iter().map(|&c| (c, inner)));
+        for &c in &n.children {
+            layer[c] = if n.is("Dialog") { Some(i) } else { layer[i] };
+            stack.push((c, inner));
+        }
     }
     // A summary row keeps its design height (control height plus tab gap).
     for n in &nodes {
@@ -324,17 +329,17 @@ fn violations(window: &AppWindow, state: &str) -> Vec<String> {
     }
     // One kind of item starting on one line has one height (rows of a summary,
     // segments of a group, fields of a form row).
-    let mut lines: std::collections::BTreeMap<(String, i32), Vec<usize>> = Default::default();
+    let mut lines = std::collections::BTreeMap::new();
     for (i, n) in nodes.iter().enumerate() {
         let kind = n.name();
         if n.shown && !n.layout() && n.component() {
             lines
-                .entry((kind, n.rect.y.round() as i32))
-                .or_default()
+                .entry((layer[i], kind, n.rect.y.round() as i32))
+                .or_insert_with(Vec::new)
                 .push(i);
         }
     }
-    for ((kind, _), items) in lines {
+    for ((_, kind, _), items) in lines {
         let heights: Vec<f32> = items.iter().map(|&i| nodes[i].rect.h).collect();
         let (low, high) = heights
             .iter()
@@ -400,6 +405,43 @@ async fn check_every_screen(window: &AppWindow, language: &str, found: &mut Vec<
         }
         let stream = window.global::<StreamUi>();
         window.invoke_place_selected(Place::Stream);
+        let saved = stream.get_sources();
+        let locale = gdv_app::locale::Locale::new(language);
+        let mut rows = vec![];
+        for (name, tone, key) in [
+            (
+                "YouTube",
+                gdv_app::ChatTone::Pending,
+                "id.status.waiting_for_stream",
+            ),
+            (
+                "Twitch",
+                gdv_app::ChatTone::Connected,
+                "id.status.chat_connected",
+            ),
+        ] {
+            rows.push(gdv_app::StreamSourceView {
+                platform_name: name.into(),
+                channel_name: name.into(),
+                enabled: true,
+                chat: gdv_app::ChatStatus {
+                    tone,
+                    label: locale.t(key).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        stream.set_sources(slint::ModelRc::new(slint::VecModel::from(rows)));
+        stream.set_enabled_count(2);
+        stream.set_connected(1);
+        window.set_session_running(true);
+        settle().await;
+        check(format!("{at} Stream waiting and connected"));
+        stream.set_sources(saved);
+        stream.set_enabled_count(0);
+        stream.set_connected(0);
+        window.set_session_running(false);
         for count in 1..=3 {
             stream.invoke_test_message();
             eventually("a test message", || stream.get_rows().row_count() == count).await;
@@ -443,8 +485,11 @@ async fn check_every_screen(window: &AppWindow, language: &str, found: &mut Vec<
                 vec![SourceRowView {
                     title: "Channel".into(),
                     mode: "Website".into(),
-                    status: "Connected".into(),
-                    connected: true,
+                    chat: gdv_app::ChatStatus {
+                        label: "Chat connected".into(),
+                        tone: gdv_app::ChatTone::Connected,
+                        ..Default::default()
+                    },
                     enabled: true,
                     ..Default::default()
                 }]

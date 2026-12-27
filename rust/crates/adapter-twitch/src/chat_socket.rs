@@ -78,7 +78,7 @@ impl ChatSocket {
             );
             tokio::select! {
                 _ = stop.changed() => return,
-                _ = backoff.wait() => {}
+                _ = self.sink.wait_to_retry(backoff.next_delay()) => {}
             }
         }
     }
@@ -127,6 +127,7 @@ impl ChatSocket {
                 let Some(message) = irc::parse(line) else {
                     continue;
                 };
+                self.sink.chat_response();
                 self.line(&mut socket, message, &nick, backoff).await?;
             }
         }

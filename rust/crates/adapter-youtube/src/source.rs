@@ -14,7 +14,7 @@
 //! the interval the API asks for. The first answer is the chat's backlog:
 //! it sets the start point and sends nothing but deletions.
 
-use crate::api::{camel_keys, Api, Endpoints};
+use crate::api::{camel_keys, Api, Endpoints, OwnChannel};
 use crate::chat::{self, ChatSettings, Context, NewItems, Out};
 #[cfg(feature = "dev-read-other-channel")]
 use crate::input;
@@ -30,7 +30,7 @@ use gdv_core::stream::{StreamEdit, StreamEditField, StreamFields, StreamOperatio
 use gdv_core::transport::backoff::Backoff;
 use gdv_core::{CoreError, CoreErrorCode, Kit};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
@@ -173,7 +173,7 @@ impl Tokens {
 /// The broadcast a start found.
 struct Live {
     video_id: String,
-    chat_id: Arc<Mutex<String>>,
+    chat_id: String,
     /// Another channel's chat, read in a development build: no sending.
     read_only: bool,
 }
@@ -187,19 +187,6 @@ impl Run {
             endpoints: self.endpoints.clone(),
             signin: self.signin,
         };
-        let live = tokio::select! {
-            biased;
-            _ = &mut stopped => return,
-            live = self.setup(&tokens, &input) => live,
-        };
-        let live = match live {
-            Ok(live) => live,
-            Err(error) => {
-                self.sink.failed(error);
-                return;
-            }
-        };
-        let (chat_id, read_only) = (Arc::clone(&live.chat_id), live.read_only);
         let sticker_list = Arc::new(OnceLock::new());
         let download = self.kit.settings.flag(stickers::SETTING).then(|| {
             let (url, list) = (self.endpoints.stickers.clone(), Arc::clone(&sticker_list));
@@ -209,75 +196,151 @@ impl Run {
                 }
             })
         });
-        let reader = Reader {
-            tokens: tokens.clone(),
-            kit: self.kit.clone(),
-            sink: self.sink.clone(),
-            live,
-            page: None,
-            backlog: true,
-            last: NewItems::default(),
-            empty_polls: 0,
-            missing: 0,
-            stickers: sticker_list,
-        };
-        let reader = tokio::spawn(reader.run());
-        loop {
-            tokio::select! {
+        let mut missing = Backoff::new(RETRY_BASE, RETRY_MAX);
+        'session: loop {
+            let live = tokio::select! {
                 biased;
                 _ = &mut stopped => break,
-                request = send_rx.recv() => match request {
-                    Some((_, _, reply)) if read_only => {
-                        let _ = reply.send(Err(CoreError::new(CoreErrorCode::ChannelMismatch)));
+                live = self.wait_for_live(&tokens, &input) => match live {
+                    Ok(live) => live,
+                    Err(error) => {
+                        self.sink.failed(error);
+                        break;
                     }
-                    Some((text, _flags, reply)) => {
-                        let (tokens, chat_id) = (tokens.clone(), Arc::clone(&chat_id));
-                        tokio::spawn(async move {
-                            let _ = reply.send(send(&tokens, &chat_id, &text).await);
-                        });
-                    }
-                    None => break,
                 },
+            };
+            let (chat_id, read_only) = (live.chat_id.clone(), live.read_only);
+            let reader = Reader {
+                tokens: tokens.clone(),
+                kit: self.kit.clone(),
+                sink: self.sink.clone(),
+                live,
+                page: None,
+                backlog: true,
+                last: NewItems::default(),
+                empty_polls: 0,
+                stickers: Arc::clone(&sticker_list),
+            };
+            let reader = reader.run();
+            tokio::pin!(reader);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break 'session,
+                    error = &mut reader => {
+                        if error.code != CoreErrorCode::StreamNotLive {
+                            self.sink.failed(error);
+                            break 'session;
+                        }
+                        // A stale chat id requires a new broadcast lookup and fresh page cursor.
+                        self.sink.lost(CoreError::new(CoreErrorCode::ChatNotReady));
+                        tokio::select! {
+                            _ = &mut stopped => break 'session,
+                            _ = self.sink.wait_to_retry(missing.next_delay()) => break,
+                        }
+                    }
+                    request = send_rx.recv() => match request {
+                        Some((_, _, reply)) if read_only => {
+                            let _ = reply.send(Err(CoreError::new(CoreErrorCode::ChannelMismatch)));
+                        }
+                        Some((text, _flags, reply)) => {
+                            let (tokens, chat_id) = (tokens.clone(), chat_id.clone());
+                            tokio::spawn(async move {
+                                let _ = reply.send(send(&tokens, &chat_id, &text).await);
+                            });
+                        }
+                        None => break 'session,
+                    },
+                }
             }
         }
-        reader.abort();
         if let Some(download) = download {
             download.abort();
         }
     }
 
-    /// Check the account, find the broadcast and its chat.
-    async fn setup(&self, tokens: &Tokens, input: &SourceInput) -> Result<Live, CoreError> {
+    /// A session owns its channel lookup. Never carry a video or chat into a new start.
+    async fn wait_for_live(&self, tokens: &Tokens, input: &SourceInput) -> Result<Live, CoreError> {
+        let mut retry = Backoff::new(RETRY_BASE, RETRY_MAX);
+        let mut channel = None;
+        loop {
+            let error = match self.setup(tokens, input, &mut channel).await {
+                Ok(live) => return Ok(live),
+                Err(error) => error,
+            };
+            let wait = match error.code {
+                CoreErrorCode::StreamNotLive
+                | CoreErrorCode::ChatNotReady
+                | CoreErrorCode::ConnectFailed
+                | CoreErrorCode::ConnectionLost
+                | CoreErrorCode::RateLimited => retry.next_delay(),
+                CoreErrorCode::QuotaExceeded => QUOTA_RETRY,
+                CoreErrorCode::HttpStatus
+                    if matches!(error.data["status"].as_u64(), Some(408 | 429 | 500..=599)) =>
+                {
+                    retry.next_delay()
+                }
+                _ => return Err(error),
+            };
+            self.sink.lost(error);
+            self.sink.wait_to_retry(wait).await;
+        }
+    }
+
+    async fn setup(
+        &self,
+        tokens: &Tokens,
+        input: &SourceInput,
+        channel: &mut Option<OwnChannel>,
+    ) -> Result<Live, CoreError> {
         self.sink.progress("credentials");
         let (api, _) = tokens
             .api()
             .await
             .inspect_err(|e| self.sink.step_failed("credentials", e))?;
-        self.sink.progress("channel");
-        let own = api
-            .own_channel()
-            .await
-            .and_then(|item| item.ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired)))
-            .inspect_err(|e| self.sink.step_failed("channel", e))?;
-        self.handle
-            .set_posting_account(Some(PostingAccount::new(&own.id, &own.title)));
+        let own = if let Some(own) = channel.as_ref() {
+            own
+        } else {
+            self.sink.progress("channel");
+            let own = api
+                .own_channel()
+                .await
+                .and_then(|item| item.ok_or_else(|| CoreError::new(CoreErrorCode::SessionExpired)))
+                .inspect_err(|e| self.sink.step_failed("channel", e))?;
+            self.handle
+                .set_posting_account(Some(PostingAccount::new(&own.id, &own.title)));
+            let name = SourceInput::Username(own.name());
+            if *input != name && !cfg!(feature = "dev-read-other-channel") {
+                self.sink.bound(name);
+            }
+            channel.insert(own)
+        };
         #[cfg(feature = "dev-read-other-channel")]
         if let Some(other) = input::channel(input).ok().filter(|name| !own.is(name)) {
             return self.read_other(&api, &other, &own.id).await;
         }
-        // The source is the channel the user gave the app access to; the
-        // saved field takes its name from the API.
-        let name = SourceInput::Username(own.name());
-        if *input != name {
-            self.sink.bound(name);
-        }
         self.sink.progress("broadcast");
-        let video_id = api
-            .own_live_video(&self.sink)
+        let videos = api
+            .own_live_videos(&self.sink)
             .await
-            .and_then(|item| item.ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive)))
             .inspect_err(|e| self.sink.step_failed("broadcast", e))?;
-        self.live(&api, video_id, &own.id, false).await
+        if videos.is_empty() {
+            return Err(CoreError::new(CoreErrorCode::StreamNotLive));
+        }
+        for video_id in videos {
+            match self.live(&api, video_id, &own.id, false).await {
+                Err(error)
+                    if matches!(
+                        error.code,
+                        CoreErrorCode::StreamNotLive | CoreErrorCode::ChatNotReady
+                    ) =>
+                {
+                    continue
+                }
+                result => return result,
+            }
+        }
+        Err(CoreError::new(CoreErrorCode::ChatNotReady))
     }
 
     /// Development builds only: read the live chat of another channel than
@@ -313,15 +376,18 @@ impl Run {
             .pointer("/liveStreamingDetails/activeLiveChatId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| CoreError::new(CoreErrorCode::StreamNotLive))
+            .ok_or_else(|| CoreError::new(CoreErrorCode::ChatNotReady))
             .inspect_err(|e| self.sink.step_failed("active_chat", e))?
             .to_string();
         let owner = !read_only
             && video.pointer("/snippet/channelId").and_then(Value::as_str) == Some(own_id);
+        if !owner && !read_only {
+            return Err(CoreError::new(CoreErrorCode::ChannelMismatch));
+        }
         self.stream.set_access(video_id.clone(), owner);
         Ok(Live {
             video_id,
-            chat_id: Arc::new(Mutex::new(chat_id)),
+            chat_id,
             read_only,
         })
     }
@@ -329,7 +395,7 @@ impl Run {
 
 /// Post one message to the broadcast's chat. A token without the write
 /// scope answers `session_expired` with the scope it lacks.
-async fn send(tokens: &Tokens, chat_id: &Mutex<String>, text: &str) -> Result<(), CoreError> {
+async fn send(tokens: &Tokens, chat_id: &str, text: &str) -> Result<(), CoreError> {
     let (api, scopes) = tokens.api().await?;
     if !scopes.iter().any(|scope| scope == WRITE_SCOPE) {
         return Err(CoreError::with_data(
@@ -337,8 +403,7 @@ async fn send(tokens: &Tokens, chat_id: &Mutex<String>, text: &str) -> Result<()
             json!({ "missing_scope": WRITE_SCOPE }),
         ));
     }
-    let chat_id = chat_id.lock().map(|id| id.clone()).unwrap_or_default();
-    api.insert(&chat_id, text).await
+    api.insert(chat_id, text).await
 }
 
 /// What a chat read ended with.
@@ -361,14 +426,12 @@ struct Reader {
     /// The items taken so far.
     last: NewItems,
     empty_polls: u32,
-    /// Consecutive answers that did not find the chat.
-    missing: u32,
     /// Super Sticker images, once the download ends.
     stickers: Arc<OnceLock<Stickers>>,
 }
 
 impl Reader {
-    async fn run(mut self) {
+    async fn run(mut self) -> CoreError {
         let mut poll_until: Option<Instant> = None;
         let mut lost = Backoff::new(RETRY_BASE, RETRY_MAX);
         let mut previous = None;
@@ -390,7 +453,6 @@ impl Reader {
                 Ok(wait) => {
                     failure = None;
                     lost.reset();
-                    self.missing = 0;
                     Next::After(wait)
                 }
                 Err(error) => {
@@ -399,10 +461,10 @@ impl Reader {
                         failure = Some((step, error.code));
                     }
                     self.failed(error, polling, &mut poll_until, &mut lost)
-                        .await
                 }
             };
             match next {
+                Next::After(wait) if failure.is_some() => self.sink.wait_to_retry(wait).await,
                 Next::After(wait) => tokio::time::sleep(wait).await,
                 Next::Stop(error) => {
                     if error.code == CoreErrorCode::LiveChatEnded {
@@ -411,15 +473,14 @@ impl Reader {
                             ..StreamFields::default()
                         });
                     }
-                    self.sink.failed(error);
-                    return;
+                    return error;
                 }
             }
         }
     }
 
     /// What to do after a failed read.
-    async fn failed(
+    fn failed(
         &mut self,
         error: CoreError,
         polling: bool,
@@ -431,7 +492,7 @@ impl Reader {
             | CoreErrorCode::SessionExpired
             | CoreErrorCode::SessionMissing
             | CoreErrorCode::ClientIdMissing => Next::Stop(error),
-            CoreErrorCode::StreamNotLive => self.recover_chat(error).await,
+            CoreErrorCode::StreamNotLive => Next::Stop(error),
             CoreErrorCode::QuotaExceeded => {
                 self.sink.lost(error);
                 Next::After(QUOTA_RETRY)
@@ -455,60 +516,13 @@ impl Reader {
         }
     }
 
-    /// The chat was not found: on the second answer in a row, look the
-    /// broadcast's chat up again (`recoverMissingLiveChat`, `youtube.html`
-    /// 3699-3738). A new chat id replaces the old; none stops the source.
-    async fn recover_chat(&mut self, error: CoreError) -> Next {
-        self.missing += 1;
-        if self.missing < 2 {
-            return Next::After(RETRY_BASE);
-        }
-        let found = match self.tokens.api().await {
-            Ok((api, _)) => api.video(&self.live.video_id).await,
-            Err(error) => Err(error),
-        };
-        let current = self.chat_id();
-        match found {
-            Ok(video) => match video
-                .as_ref()
-                .and_then(|video| video.pointer("/liveStreamingDetails/activeLiveChatId"))
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty() && *id != current)
-            {
-                Some(id) => {
-                    if let Ok(mut chat_id) = self.live.chat_id.lock() {
-                        *chat_id = id.to_string();
-                    }
-                    self.page = None;
-                    self.backlog = true;
-                    self.missing = 0;
-                    Next::After(RETRY_BASE)
-                }
-                None => Next::Stop(error),
-            },
-            // A failed lookup does not prove the chat is gone.
-            Err(lookup) => {
-                self.sink.lost(lookup);
-                Next::After(RETRY_MAX)
-            }
-        }
-    }
-
-    fn chat_id(&self) -> String {
-        self.live
-            .chat_id
-            .lock()
-            .map(|id| id.clone())
-            .unwrap_or_default()
-    }
-
     /// Read the chat stream until it ends.
     async fn stream(&mut self) -> Result<Duration, CoreError> {
         let (api, _) = self.tokens.api().await?;
         let mut body = api
-            .chat_stream(&self.chat_id(), self.page.as_deref())
+            .chat_stream(&self.live.chat_id, self.page.as_deref())
             .await?;
-        self.sink.connected();
+        let mut answered = false;
         let mut parts = JsonStream::default();
         while let Some(part) = body.chunk(STREAM_IDLE).await? {
             let answers = parts
@@ -520,11 +534,18 @@ impl Reader {
                     return Err(crate::api::error_of(status as u16, &answer));
                 }
                 let answer = camel_keys(answer);
+                if !answered && answer.get("offlineAt").is_none() {
+                    self.sink.connected();
+                    answered = true;
+                }
                 self.take(&answer);
                 if answer.get("offlineAt").is_some() {
                     return Err(CoreError::new(CoreErrorCode::LiveChatEnded));
                 }
             }
+        }
+        if !answered {
+            return Err(CoreError::new(CoreErrorCode::ConnectionLost));
         }
         Ok(STREAM_REOPEN)
     }
@@ -532,8 +553,12 @@ impl Reader {
     /// One poll; the wait before the next.
     async fn poll(&mut self) -> Result<Duration, CoreError> {
         let (api, _) = self.tokens.api().await?;
-        let answer = api.chat_page(&self.chat_id(), self.page.as_deref()).await?;
-        self.sink.connected();
+        let answer = api
+            .chat_page(&self.live.chat_id, self.page.as_deref())
+            .await?;
+        if answer.get("offlineAt").is_none() {
+            self.sink.connected();
+        }
         let count = self.take(&answer);
         if answer.get("offlineAt").is_some() {
             return Err(CoreError::new(CoreErrorCode::LiveChatEnded));
@@ -555,6 +580,7 @@ impl Reader {
 
     /// Map the new items of one answer; the count of items it held.
     fn take(&mut self, answer: &Value) -> usize {
+        self.sink.chat_response();
         if let Some(page) = answer.get("nextPageToken").and_then(Value::as_str) {
             self.page = Some(page.to_string());
         }

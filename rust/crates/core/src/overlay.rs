@@ -1,7 +1,7 @@
 //! Overlay file server (boundary B6).
 //!
 //! URL shape stays byte-compatible with `widgetUrl` (`desktop/app.js:834`):
-//! `http://127.0.0.1:3001/<token>/<page>?...`. Files are read from `app/` in
+//! `http://127.0.0.1:17831/<token>/<page>?...`. Files are read from `app/` in
 //! development and from `overlays/` beside the executable in a build. Nothing
 //! is embedded in the binary.
 
@@ -31,7 +31,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 
-pub const DEFAULT_PORT: u16 = 3001;
+pub const DEFAULT_PORT: u16 = 17831;
 pub const DEFAULT_HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const TOKEN_BYTES: usize = 32;
 const TOKEN_KEY: &str = "localMediaLibrary.token";
@@ -90,7 +90,7 @@ impl Default for OverlayConfig {
 }
 
 /// `normalizePort` in `electron-local-media-server.js:61-64`: parse a leading
-/// decimal integer, keep it only in 1024..=65535, otherwise use 3001.
+/// decimal integer and keep it only for an available service port.
 pub fn normalize_port(value: &Value) -> u16 {
     let parsed = match value {
         Value::Number(number) => number.as_f64().map(f64::trunc),
@@ -98,7 +98,11 @@ pub fn normalize_port(value: &Value) -> u16 {
         _ => None,
     };
     match parsed {
-        Some(port) if (1024.0..=65535.0).contains(&port) => port as u16,
+        Some(port)
+            if (1024.0..=65535.0).contains(&port) && !crate::relay::reserved_port(port as u16) =>
+        {
+            port as u16
+        }
         _ => DEFAULT_PORT,
     }
 }

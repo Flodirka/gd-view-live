@@ -299,6 +299,10 @@ impl Latency {
 pub(crate) struct HubSourceCounts {
     /// Payloads a source's sink queued for the hub (producer side).
     pub(crate) enqueued_payloads: u64,
+    pub(crate) last_payload_unix_ms: Option<u128>,
+    pub(crate) last_response_unix_ms: Option<u128>,
+    pub(crate) window_rows: u64,
+    pub(crate) retries: u64,
     /// The most payloads of the source waiting in the hub queue at once.
     pub(crate) peak_queued_payloads: u64,
     #[serde(skip)]
@@ -338,10 +342,21 @@ impl HubSourceCounts {
 }
 
 fn enabled() -> bool {
-    std::env::var("GDV_DIAGNOSTICS").as_deref() == Ok("1")
+    cfg!(feature = "live-diagnostics") || std::env::var("GDV_DIAGNOSTICS").as_deref() == Ok("1")
+}
+
+fn timestamp_ms() -> Option<u128> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis())
 }
 
 impl HubMeasurements {
+    pub(crate) fn response(&self, id: u64) {
+        self.update(id, |row| row.last_response_unix_ms = timestamp_ms());
+    }
+
     pub(crate) fn enabled() -> Option<Self> {
         enabled().then(Self::default)
     }
@@ -363,6 +378,7 @@ impl HubMeasurements {
     pub(crate) fn enqueued(&self, id: u64) {
         self.update(id, |row| {
             row.enqueued_payloads += 1;
+            row.last_payload_unix_ms = timestamp_ms();
             row.queued_payloads += 1;
             row.peak_queued_payloads = row.peak_queued_payloads.max(row.queued_payloads);
         });
@@ -415,6 +431,10 @@ impl Counts {
             self.source_limit_events += 1;
             return None;
         }
+        log::info!(
+            "code=diagnostic_source source={id} number={}",
+            self.sources.len() + 1
+        );
         self.sources.push(Source {
             id,
             number: self.sources.len() + 1,
@@ -578,6 +598,7 @@ pub(super) fn start(
         .map_err(|e| log::warn!("code=diagnostics_open reason={:?}", e.kind()))
         .ok()?;
     let (stop, done) = oneshot::channel();
+    log::info!("code=diagnostics_start");
     let core = events.subscribe();
     let messages = hub.map(HubHandle::subscribe);
     let task = tokio::spawn(async move {
@@ -670,31 +691,39 @@ async fn record_with_measurements(
     let mut limited = false;
     let hub_available = hub.is_some();
     loop {
-        let result = tokio::select! {
-            _ = &mut done => Err(RecvError::Closed),
-            _ = timer.tick() => Ok(false),
-            event = core.recv() => match event {
-                Ok(event) => { counts.core(event); Ok(true) }
-                Err(RecvError::Lagged(n)) => { counts.core_lagged(n); Ok(true) }
-                Err(RecvError::Closed) => Err(RecvError::Closed),
-            },
-            event = async {
-                match &mut hub {
-                    Some(receiver) => receiver.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => match event {
-                Ok(event) => { counts.hub(event, &measurements); Ok(true) }
-                Err(RecvError::Lagged(n)) => { counts.hub_lagged(n); Ok(true) }
-                Err(RecvError::Closed) => Err(RecvError::Closed),
-            },
+        let previous_session = counts.session;
+        // If shutdown is already pending, drain source states before refusals.
+        // Keep fair scheduling between the two feeds during normal operation.
+        let result = if matches!(done.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            tokio::select! {
+                _ = &mut done => Err(RecvError::Closed),
+                _ = timer.tick() => Ok(false),
+                event = core.recv() => match event {
+                    Ok(event) => { counts.core(event); Ok(true) }
+                    Err(RecvError::Lagged(n)) => { counts.core_lagged(n); Ok(true) }
+                    Err(RecvError::Closed) => Err(RecvError::Closed),
+                },
+                event = async {
+                    match &mut hub {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => match event {
+                    Ok(event) => { counts.hub(event, &measurements); Ok(true) }
+                    Err(RecvError::Lagged(n)) => { counts.hub_lagged(n); Ok(true) }
+                    Err(RecvError::Closed) => Err(RecvError::Closed),
+                },
+            }
+        } else {
+            Err(RecvError::Closed)
         };
         let line_phase = periodic_lines / limits.lines_per_period;
         let remaining = (limits.file_bytes - written_bytes).max(1);
         let byte_phase = u64::from((limits.file_bytes / remaining).max(1).ilog2());
         let stride = 1u64 << line_phase.max(byte_phase).min(32);
         let finish = match result {
-            Ok(true) => continue,
+            Ok(true) if counts.session == previous_session => continue,
+            Ok(true) => false,
             Ok(false) => {
                 ticks += 1;
                 if !(ticks - 1).is_multiple_of(stride) {
@@ -722,7 +751,8 @@ async fn record_with_measurements(
         #[cfg(not(windows))]
         let current_process: Option<()> = None;
         let sample = serde_json::json!({
-            "version": 2, "build": env!("CARGO_PKG_VERSION"), "revision": revision,
+            "version": 2, "build": crate::logging::BUILD_VERSION,
+            "build_id": crate::logging::BUILD_ID, "revision": revision,
             "elapsed_ms": start.elapsed().as_millis(), "finished": finish,
             "limit": limited,
             "sample_period_ms": limits.period.as_millis() * u128::from(stride),
@@ -930,6 +960,49 @@ mod tests {
         assert_eq!(second["mode_attribution"], "mixed");
         assert_eq!(second["mode_changes"], 1);
         assert_eq!(second["connected_events"], 1);
+    }
+
+    #[test]
+    fn chat_delivery_distinguishes_ingress_from_window_and_relay() {
+        let measurements = HubMeasurements::default();
+        measurements.enqueued(91);
+        let mut counts = Counts::default();
+        counts.merge_hub_sources(measurements.snapshot().sources);
+        let row = serde_json::to_value(&counts.sources[0]).unwrap();
+        assert_eq!(row["hub"]["enqueued_payloads"], 1);
+        assert!(row["hub"]["last_payload_unix_ms"].is_u64());
+        assert_eq!(row["hub"]["window_rows"], 0);
+        assert_eq!(row["hub"]["relay_enqueued"], 0);
+        assert!(row["hub"]["last_response_unix_ms"].is_null());
+        assert_eq!(row["hub"]["retries"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_response_retry_and_window_delivery_are_per_source() {
+        let measurements = HubMeasurements::default();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let id = crate::SourceId(91);
+        let sink = crate::SourceSink::new(id, crate::Engine::Api, 1, tx)
+            .measured(Some(measurements.clone()));
+        let (events, _) = broadcast::channel(16);
+        let (core, _commands) = crate::CoreHandle::new(events);
+        assert!(core.measurements.set(measurements.clone()).is_ok());
+        sink.wait_to_retry(Duration::ZERO).await;
+        sink.chat_response();
+        let quiet = measurements.snapshot();
+        assert_eq!(quiet.sources[0].1.retries, 1);
+        assert!(quiet.sources[0].1.last_response_unix_ms.is_some());
+        assert_eq!(quiet.sources[0].1.enqueued_payloads, 0);
+        sink.push(json!({"chatmessage": "fixture_private_text"}));
+        core.chat_row_added(id);
+        measurements.enqueued(92);
+        let mut counts = Counts::default();
+        counts.merge_hub_sources(measurements.snapshot().sources);
+        let data = serde_json::to_value(counts).unwrap();
+        assert_eq!(data["sources"][0]["hub"]["window_rows"], 1);
+        assert_eq!(data["sources"][1]["hub"]["window_rows"], 0);
+        assert_eq!(data["sources"][1]["hub"]["retries"], 0);
+        assert!(!data.to_string().contains("fixture_private_text"));
     }
 
     #[tokio::test]

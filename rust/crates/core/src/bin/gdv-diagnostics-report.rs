@@ -81,6 +81,10 @@ fn duration(label: &str, sample: &Value) -> String {
 
 fn source_details(source: &Value) -> Vec<String> {
     let mut lines = Vec::new();
+    let hub = &source["hub"];
+    if let (Some(rows), Some(retries)) = (hub["window_rows"].as_u64(), hub["retries"].as_u64()) {
+        lines.push(format!("  Window rows {rows}, retries {retries}"));
+    }
     let startup = duration("startup", &source["startup"]);
     if finite(&source["starts"]).is_some() {
         let startup = if startup.is_empty() {
@@ -185,7 +189,9 @@ fn report(samples: &[Value]) -> Result<String, String> {
         });
         status += &format!(", periodic samples stopped at the file limit after {stopped} ms");
     }
-    let revision = if truthy(&last["revision"]) {
+    let revision = if truthy(&last["build_id"]) {
+        text(&last["build_id"])
+    } else if truthy(&last["revision"]) {
         text(&last["revision"])
     } else {
         "unknown revision".into()
@@ -648,6 +654,7 @@ mod tests {
             "errors_by_code": { "source_missing": 2, "connection_lost": 1, "fixture_private_error_code": 3 }, "other_errors": 1,
             "hub": {
                 "ingress_payloads": 13, "unpublished_payloads": 1, "relay_enqueued": 12,
+                "window_rows": 11, "retries": 4,
                 "attempted_sends": 4, "completed_sends": 2, "failed_sends": 2, "accepted_parts": 3, "attempted_parts": 5
             },
             "channel": "fixture-private-channel", "chat_text": "fixture-private-message",
@@ -660,6 +667,7 @@ mod tests {
         assert!(!output.contains("fixture-private-"), "{output}");
         assert!(!output.contains("fixture_private_error_code"), "{output}");
         assert!(output.contains("Starts 3"), "{output}");
+        assert!(output.contains("Window rows 11, retries 4"), "{output}");
         assert!(output.contains("startup count 2, ms total 88"), "{output}");
         assert!(
             output.contains(
@@ -707,6 +715,23 @@ mod tests {
             lines[0].contains("lost 4,") && lines[1].contains("p50 unavailable"),
             "{empty}"
         );
+    }
+
+    #[test]
+    fn report_identifies_the_packaged_candidate_and_reads_older_recordings() {
+        let mut sample = json!({
+            "version": 2, "build": "0.3.0-rc4-diagnostic",
+            "build_id": "abcdef123456-modified-20261227T110000Z",
+            "revision": "abcdef123456"
+        });
+        let summary = report(&[sample.clone()]).unwrap();
+        assert!(summary.starts_with(
+            "GD View Live 0.3.0-rc4-diagnostic (abcdef123456-modified-20261227T110000Z)"
+        ));
+        sample.as_object_mut().unwrap().remove("build_id");
+        assert!(report(&[sample])
+            .unwrap()
+            .starts_with("GD View Live 0.3.0-rc4-diagnostic (abcdef123456)"));
     }
 
     #[test]

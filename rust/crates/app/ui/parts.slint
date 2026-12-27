@@ -2,7 +2,7 @@
 // and the caption buttons of the title bar overlay.
 
 import { Tokens, Theme, DashedOutline } from "tokens.slint";
-import { PlatformMark } from "sources.slint";
+import { PlatformMark, ChatTone, ChatStatus } from "sources.slint";
 import { Icons, IconName } from "icons.slint";
 
 // Every icon of the window: a Lucide path from `icons.slint`, stroked with the
@@ -1178,6 +1178,7 @@ export component StatusMark inherits HorizontalLayout {
     in property <bool> connected;
     in property <bool> small: true;
     in property <color> dot-color: root.connected ? Tokens.color-success : Tokens.text-faint;
+    in property <color> label-color: root.connected ? Tokens.badge-success-fg : Tokens.text-muted;
 
     alignment: start;
     spacing: Tokens.space-1;
@@ -1193,12 +1194,25 @@ export component StatusMark inherits HorizontalLayout {
     }
     Text {
         text: root.label;
-        color: root.connected ? Tokens.badge-success-fg : Tokens.text-muted;
+        color: root.label-color;
         font-size: root.small ? Tokens.font-size-caption : Tokens.font-size-small;
         overflow: elide;
         vertical-alignment: center;
         accessible-role: none;
     }
+}
+
+export component ChatMark inherits StatusMark {
+    in property <ChatStatus> chat;
+    label: root.chat.label;
+    connected: root.chat.tone == ChatTone.connected;
+    private property <bool> error: root.chat.tone == ChatTone.login || root.chat.tone == ChatTone.failed;
+    label-color: root.connected ? Tokens.badge-success-fg
+        : root.chat.tone == ChatTone.pending ? Tokens.badge-active-fg
+        : root.error ? Tokens.color-error.mix(Tokens.text-strong, 0.6) : Tokens.text-muted;
+    dot-color: root.connected ? Tokens.color-success
+        : root.chat.tone == ChatTone.pending ? Tokens.color-warning
+        : root.error ? Tokens.color-error : Tokens.text-faint;
 }
 
 // A multi-line Input (DESIGN.md Input): three to six lines, then it scrolls.

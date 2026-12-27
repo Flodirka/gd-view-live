@@ -64,6 +64,8 @@ string_enum! {
         QuotaExceeded = "quota_exceeded",
         /// The channel has no live broadcast with a chat now.
         StreamNotLive = "stream_not_live",
+        /// An active broadcast has no usable chat yet.
+        ChatNotReady = "chat_not_ready",
         /// The source reads another channel than the one of the signed-in
         /// account (development builds only), so it cannot send.
         ChannelMismatch = "channel_mismatch",

@@ -217,14 +217,11 @@ impl Api {
         }))
     }
 
-    /// The video id of the signed-in channel's active broadcast
-    /// (`liveBroadcasts.list broadcastStatus=active`, 1 unit). A listing can
-    /// leave out the chat, so without one the first broadcast is used and
-    /// its video details tell whether it has a chat.
-    pub async fn own_live_video(
+    /// Some broadcasts omit the chat in the listing. Verify candidates against video details.
+    pub async fn own_live_videos(
         &self,
         sink: &gdv_core::SourceSink,
-    ) -> Result<Option<String>, CoreError> {
+    ) -> Result<Vec<String>, CoreError> {
         let answer = self
             .get(
                 "liveBroadcasts",
@@ -238,21 +235,17 @@ impl Api {
             .await?;
         let Some(items) = answer.get("items").and_then(Value::as_array) else {
             sink.progress("broadcast_invalid");
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let with_chat = items
+        if items.is_empty() {
+            sink.progress("broadcast_empty");
+        } else if items
             .iter()
-            .find(|item| item.pointer("/snippet/liveChatId").is_some());
-        if with_chat.is_none() {
-            sink.progress(if items.is_empty() {
-                "broadcast_empty"
-            } else {
-                "broadcast_no_chat"
-            });
+            .all(|item| item.pointer("/snippet/liveChatId").is_none())
+        {
+            sink.progress("broadcast_no_chat");
         }
-        Ok(with_chat
-            .or(items.first())
-            .and_then(|item| item.get("id")?.as_str().map(str::to_string)))
+        Ok(ordered_broadcasts(items))
     }
 
     /// A channel id from an id, a handle or a legacy name, in the order of
@@ -471,9 +464,40 @@ impl Api {
     }
 }
 
+// API result order can change. Prefer an advertised chat, then the newest start.
+fn ordered_broadcasts(items: &[Value]) -> Vec<String> {
+    let mut ranked: Vec<_> = items
+        .iter()
+        .filter_map(|item| {
+            let id = item["id"].as_str().filter(|id| !id.is_empty())?;
+            let snippet = &item["snippet"];
+            let chat = snippet["liveChatId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty());
+            let started = snippet["actualStartTime"].as_str().unwrap_or_default();
+            Some((!chat, std::cmp::Reverse(started), id))
+        })
+        .collect();
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, _, id)| id.to_owned()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_broadcast_order_is_stable() {
+        let mut items = [
+            json!({"id":"missing"}),
+            json!({"id":"old","snippet":{"liveChatId":"a","actualStartTime":"2026-01-01T10:00:00Z"}}),
+            json!({"id":"new","snippet":{"liveChatId":"b","actualStartTime":"2026-01-01T11:00:00Z"}}),
+        ];
+        for _ in 0..2 {
+            assert_eq!(ordered_broadcasts(&items), ["new", "old", "missing"]);
+            items.reverse();
+        }
+    }
 
     #[test]
     fn google_reasons_pick_the_code() {

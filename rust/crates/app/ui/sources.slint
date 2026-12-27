@@ -39,16 +39,22 @@ export struct SourcePickerView {
     limited: bool,
 }
 
+export enum ChatTone { inactive, pending, connected, login, failed }
+export struct ChatStatus {
+    label: string,
+    hint: string,
+    tone: ChatTone,
+}
+
 export struct SourceRowView {
     mark: PlatformMark,
     id: string,
     title: string,
     channel: string,
     label: string,
-    status: string,
+    chat: ChatStatus,
     mode: string,
     limited: bool,
-    connected: bool,
     adapter-index: int,
     mode-index: int,
     enabled: bool,
@@ -167,6 +173,8 @@ export global SourceStrings {
     in property <string> mode;
     in property <string> sign-in;
     in property <string> signed-in;
+    in property <string> account;
+    in property <string> chat;
     in property <string> in-use;
     in property <string> sign-out;
     in property <string> waiting-sign-in;

@@ -2,11 +2,11 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Test', 'Public')]
+    [ValidateSet('Test', 'Diagnostic', 'Public')]
     [string] $Variant,
 
     [Parameter(Mandatory)]
-    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$')]
+    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-rc[1-9][0-9]*)?$')]
     [string] $Version,
 
     [Parameter(Mandatory)]
@@ -23,7 +23,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-if ($Version.Split('.') | Where-Object { [int]$_ -gt 65535 }) {
+$numericVersion = $Version.Split('-')[0]
+if ($numericVersion.Split('.') | Where-Object { [int]$_ -gt 65535 }) {
     throw 'Each version field must fit in the Windows version resource.'
 }
 if ($CheckOnly -xor [bool]$AppExecutable) {
@@ -33,6 +34,7 @@ if ($CheckOnly -xor [bool]$AppExecutable) {
 $repo = (Resolve-Path -LiteralPath $Repository).Path
 $compiler = (Get-Command $Makensis -CommandType Application).Source
 $isTestBuild = $Variant -eq 'Test'
+$isDiagnostic = $Variant -eq 'Diagnostic'
 # The build ships the official OAuth client IDs (docs/PLATFORMS.md, API sign-in).
 $officialClients = [ordered]@{
     GDV_TWITCH_CLIENT_ID = -not [string]::IsNullOrWhiteSpace($env:GDV_TWITCH_CLIENT_ID)
@@ -42,12 +44,19 @@ $officialClients = [ordered]@{
 if (-not $isTestBuild -and -not $CheckOnly -and ($officialClients.Values -contains $false)) {
     throw 'A public build needs GDV_TWITCH_CLIENT_ID, GDV_GOOGLE_CLIENT_ID and GDV_GOOGLE_TOKEN_SERVICE.'
 }
-$displayVersion = if ($isTestBuild) { "$Version-test" } else { $Version }
+$displayVersion = if ($isTestBuild) { "$Version-test" } elseif ($isDiagnostic) { "$Version-diagnostic" } else { $Version }
 $baseName = "GDViewLive-setup-$displayVersion-x64"
 if ($CheckOnly) { $baseName += '-check' }
 $installerName = "$baseName.exe"
 $manifestName = "$baseName.manifest.json"
 $manifestPath = Join-Path $OutputDirectory $manifestName
+$buildId = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'")
+$revision = git -C $repo rev-parse --short=12 HEAD
+if ($LASTEXITCODE -eq 0) {
+    git -C $repo diff --quiet HEAD --
+    if ($LASTEXITCODE -ne 0) { $revision += '-modified' }
+    $buildId = "$revision-$buildId"
+}
 $installerPath = Join-Path $OutputDirectory $installerName
 if ((Test-Path -LiteralPath $manifestPath) -or (Test-Path -LiteralPath $installerPath)) {
     throw 'The output already exists. Choose a new output directory.'
@@ -95,6 +104,8 @@ $cargoArguments = @('--locked', '--manifest-path', $rustManifest, '-p', 'gdv-app
 if ($isTestBuild) {
     $cargoArguments += '--features'
     $cargoArguments += ($features.Keys | ForEach-Object { "$_/$($features[$_])" }) -join ','
+} elseif ($isDiagnostic) {
+    $cargoArguments += @('--features', 'gdv-core/live-diagnostics')
 }
 
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) "gdv-package-$([guid]::NewGuid().ToString('N'))"
@@ -135,8 +146,10 @@ try {
             $resolved = @($tree | Where-Object { $_ -clike "$package v*|*" } | ForEach-Object {
                 (($_ -split '\|', 2)[1] -replace ' \(\*\)$', '').Split(',')
             } | Where-Object { $_ } | Sort-Object -Unique)
+            $expected = $isTestBuild -or ($isDiagnostic -and $package -eq 'gdv-core')
             if (-not ($tree -clike "$package v*|*") -or
-                ($resolved -ccontains $features[$package]) -ne $isTestBuild) {
+                ($resolved -ccontains $features[$package]) -ne $expected -or
+                ($package -eq 'gdv-core' -and ($resolved -ccontains 'live-diagnostics') -ne $isDiagnostic)) {
                 throw "Unexpected feature resolution for $package."
             }
             if ($resolved -match '^(testkit|test-control|standin)$') {
@@ -148,7 +161,11 @@ try {
         $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
         $metadata = & cargo metadata --locked --manifest-path $rustManifest --no-deps --format-version 1 | ConvertFrom-Json
         $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+        $previousBuild = $env:GDV_BUILD_ID
+        $previousVersion = $env:GDV_BUILD_VERSION
         try {
+            $env:GDV_BUILD_ID = $buildId
+            $env:GDV_BUILD_VERSION = $displayVersion
             $env:CARGO_ENCODED_RUSTFLAGS = @(
                 "--remap-path-prefix=$cargoHome=cargo"
                 "--remap-path-prefix=$($metadata.target_directory)=target"
@@ -162,6 +179,8 @@ try {
                     }
                 }
         } finally {
+            $env:GDV_BUILD_ID = $previousBuild
+            $env:GDV_BUILD_VERSION = $previousVersion
             $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
         }
         if ($LASTEXITCODE -ne 0 -or @($artifacts).Count -ne 1) {
@@ -238,7 +257,7 @@ try {
     Push-Location -LiteralPath $stage
     try {
         $defines = @("/DOUTPUT_FILE=$installerName", "/DDISPLAY_VERSION=$displayVersion",
-            "/DFILE_VERSION=$Version.0", "/DESTIMATED_KIB=$estimatedKiB",
+            "/DFILE_VERSION=$numericVersion.0", "/DESTIMATED_KIB=$estimatedKiB",
             '/DBOOTSTRAPPER=MicrosoftEdgeWebview2Setup.exe')
         if ($CheckOnly -and -not $bootstrapperRecord) {
             & $compiler /PPO @defines gdv-live.nsi | Out-Null
@@ -263,6 +282,7 @@ try {
 
     $manifest = [ordered]@{
         version = $displayVersion
+        build_id = if ($CheckOnly) { $null } else { $buildId }
         variant = $Variant
         check_only = [bool]$CheckOnly
         nsis_check = if ($CheckOnly -and -not $bootstrapperRecord) { 'preprocess' } else { 'compile' }

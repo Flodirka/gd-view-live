@@ -79,7 +79,7 @@ impl WebsiteData {
         if address.contains("{channel}") && !channel(&account) {
             return Err(CoreError::new(Code::SessionExpired));
         }
-        let spec = PageSpec {
+        let mut spec = PageSpec {
             address: address.replace("{channel}", &account),
             document_start: vec![
                 include_str!("chat.js").into(),
@@ -106,118 +106,153 @@ impl WebsiteData {
         let signin_host = url::Url::parse(signin.signin_address)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned));
+        let retry_chat = self.retry_chat;
         tokio::spawn(async move {
-            let (events, mut rx) = mpsc::unbounded_channel();
-            sink.progress("page_open");
-            let page = match host.open(spec, events).await {
-                Ok(page) => page,
-                Err(error) => {
-                    sink.step_failed("page_open", &error);
+            tokio::pin!(stopped);
+            let mut retry = super::backoff::Backoff::default();
+            loop {
+                let (events, mut rx) = mpsc::unbounded_channel();
+                sink.progress("page_open");
+                spec.cookies.clone_from(&session.cookies);
+                let result = match host.open(spec.clone(), events).await {
+                    Err(error) => {
+                        sink.step_failed("page_open", &error);
+                        Err(error)
+                    }
+                    Ok(page) => {
+                        let run = async {
+                            let mut ready = false;
+                            let mut step = "page_opened";
+                            sink.progress(step);
+                            let mut reported = 0;
+                            let mut loads = 0u32;
+                            let mut bound_channel = String::new();
+                            let mut restarted = false;
+                            let deadline = sleep(Duration::from_secs(60));
+                            tokio::pin!(deadline);
+                            loop {
+                                tokio::select! {
+                                    _ = &mut deadline, if !ready => {
+                                        log::warn!("code=connect_failed source={} part=page_ready_timeout loads={loads} step={step}", sink.source_id().0);
+                                        let code = if step == "chat_list" {Code::ChatNotReady} else {Code::ConnectFailed};
+                                        return Err(CoreError::new(code));
+                                    }
+                                    Some((text, flags, reply)) = sends.recv() => {
+                                        let outcome = if !ready || flags.bot {
+                                            Err(CoreError::new(Code::SendNotDeclared))
+                                        } else {
+                                            timeout(Duration::from_secs(8), post(&*host, page, insert, text)).await
+                                                .unwrap_or_else(|_| Err(CoreError::new(Code::ConnectionLost)))
+                                        };
+                                        let _ = reply.send(outcome);
+                                    }
+                                    Some(reply) = reads.recv() => {
+                                        if !reply.is_closed() {
+                                            let outcome = match stream_script {
+                                                Some(script) if ready => {
+                                                    timeout(Duration::from_secs(8), read_stream(&*host, page, script, &bound_channel)).await
+                                                        .unwrap_or_else(|_| Err(CoreError::new(Code::ConnectionLost)))
+                                                }
+                                                _ => Err(CoreError::new(Code::NotRunning)),
+                                            };
+                                            let _ = reply.send(outcome);
+                                        }
+                                    }
+                                    event = rx.recv() => match event {
+                                        None => return Err(CoreError::new(Code::ConnectionLost)),
+                                        Some(PageEvent::Crashed {..}) => {
+                                            if restarted {return Err(CoreError::new(Code::ConnectionLost));}
+                                            restarted = true;
+                                            ready = false;
+                                            step = "page_restart";
+                                            sink.progress(step);
+                                            reported = 0;
+                                            sink.lost(CoreError::new(Code::ConnectionLost));
+                                            deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(60));
+                                            host.restart(page).await?;
+                                        }
+                                        Some(PageEvent::CookiesChanged {cookies, ..}) => {
+                                            let active = valid(&cookies);
+                                            vault.replace_snapshot(id, &mut session, cookies)?;
+                                            if !active {return Err(CoreError::new(Code::SessionExpired));}
+                                        }
+                                        Some(PageEvent::Loaded {..}) => loads += 1,
+                                        Some(PageEvent::Blocked {host, ..}) if !ready => {
+                                            // The website sends a refused session to its sign-in page.
+                                            if signin_host.as_ref() == Some(&host) {
+                                                sink.progress("signin_page");
+                                                return Err(CoreError::new(Code::SessionExpired));
+                                            }
+                                            step = "other_site";
+                                            sink.progress(step);
+                                        }
+                                        Some(PageEvent::Blocked {..}) => {}
+                                        Some(PageEvent::Message {data, ..}) => match data["event"].as_str() {
+                                            Some("progress") if !ready && reported < 16 => {
+                                                if let Some(next) = page_step(&data) {
+                                                    if retry_chat && step != next {
+                                                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(60));
+                                                    }
+                                                    step = next;
+                                                    sink.progress(step);
+                                                    reported += 1;
+                                                }
+                                            }
+                                            Some("ready") if !ready => {
+                                                let name = data["channel"].as_str().unwrap_or("");
+                                                if !channel(name) || (!account.is_empty() && account != name) {
+                                                    return Err(CoreError::new(Code::InputNotAChannel));
+                                                }
+                                                bound_channel = name.to_owned();
+                                                sink.bound(SourceInput::Username(bound_channel.clone()));
+                                                retry.reset();
+                                                sink.chat_response();
+                                                sink.connected();
+                                                ready = true;
+                                            }
+                                            Some("offline") => return Err(CoreError::new(Code::StreamNotLive)),
+                                            Some("signedOut") => return Err(CoreError::new(Code::SessionExpired)),
+                                            Some("lost") => return Err(CoreError::new(Code::ConnectionLost)),
+                                            Some("chat") if ready => {
+                                                if let Some(message) = message(id, &data) {
+                                                    sink.chat_response();
+                                                    sink.push(message);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        let outcome: Result<(), CoreError> = tokio::select! {
+                            biased;
+                            _ = &mut stopped => Ok(()),
+                            result = run => result,
+                        };
+                        let _ = host.close(page).await;
+                        outcome
+                    }
+                };
+                let Err(error) = result else { return };
+                if !retry_chat
+                    || !matches!(
+                        error.code,
+                        Code::StreamNotLive
+                            | Code::ChatNotReady
+                            | Code::ConnectFailed
+                            | Code::ConnectionLost
+                    )
+                {
                     return sink.failed(error);
                 }
-            };
-            let run = async {
-                let mut ready = false;
-                let mut step = "page_opened";
-                sink.progress(step);
-                let mut reported = 0;
-                let mut loads = 0u32;
-                let mut bound_channel = String::new();
-                let mut restarted = false;
-                let deadline = sleep(Duration::from_secs(60));
-                tokio::pin!(deadline);
-                loop {
-                    tokio::select! {
-                        _ = &mut deadline, if !ready => {
-                            log::warn!("code=connect_failed source={} part=page_ready_timeout loads={loads} step={step}", sink.source_id().0);
-                            return Err(CoreError::new(Code::ConnectFailed));
-                        }
-                        Some((text, flags, reply)) = sends.recv() => {
-                            let outcome = if !ready || flags.bot {
-                                Err(CoreError::new(Code::SendNotDeclared))
-                            } else {
-                                timeout(Duration::from_secs(8), post(&*host, page, insert, text)).await
-                                    .unwrap_or_else(|_| Err(CoreError::new(Code::ConnectionLost)))
-                            };
-                            let _ = reply.send(outcome);
-                        }
-                        Some(reply) = reads.recv() => {
-                            if !reply.is_closed() {
-                                let outcome = match stream_script {
-                                    Some(script) if ready => {
-                                        timeout(Duration::from_secs(8), read_stream(&*host, page, script, &bound_channel)).await
-                                            .unwrap_or_else(|_| Err(CoreError::new(Code::ConnectionLost)))
-                                    }
-                                    _ => Err(CoreError::new(Code::NotRunning)),
-                                };
-                                let _ = reply.send(outcome);
-                            }
-                        }
-                        event = rx.recv() => match event {
-                            None => return Err(CoreError::new(Code::ConnectionLost)),
-                            Some(PageEvent::Crashed {..}) => {
-                                if restarted {return Err(CoreError::new(Code::ConnectionLost));}
-                                restarted = true;
-                                ready = false;
-                                step = "page_restart";
-                                sink.progress(step);
-                                reported = 0;
-                                sink.lost(CoreError::new(Code::ConnectionLost));
-                                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(60));
-                                host.restart(page).await?;
-                            }
-                            Some(PageEvent::CookiesChanged {cookies, ..}) => {
-                                let active = valid(&cookies);
-                                vault.replace_snapshot(id, &mut session, cookies)?;
-                                if !active {return Err(CoreError::new(Code::SessionExpired));}
-                            }
-                            Some(PageEvent::Loaded {..}) => loads += 1,
-                            Some(PageEvent::Blocked {host, ..}) if !ready => {
-                                // The website sends a refused session to its sign-in page.
-                                if signin_host.as_ref() == Some(&host) {
-                                    sink.progress("signin_page");
-                                    return Err(CoreError::new(Code::SessionExpired));
-                                }
-                                step = "other_site";
-                                sink.progress(step);
-                            }
-                            Some(PageEvent::Blocked {..}) => {}
-                            Some(PageEvent::Message {data, ..}) => match data["event"].as_str() {
-                                Some("progress") if !ready && reported < 16 => {
-                                    if let Some(next) = page_step(&data) {
-                                        step = next;
-                                        sink.progress(step);
-                                        reported += 1;
-                                    }
-                                }
-                                Some("ready") if !ready => {
-                                    let name = data["channel"].as_str().unwrap_or("");
-                                    if !channel(name) || (!account.is_empty() && account != name) {
-                                        return Err(CoreError::new(Code::InputNotAChannel));
-                                    }
-                                    bound_channel = name.to_owned();
-                                    sink.bound(SourceInput::Username(bound_channel.clone()));
-                                    sink.connected();
-                                    ready = true;
-                                }
-                                Some("offline") => return Err(CoreError::new(Code::StreamNotLive)),
-                                Some("signedOut") => return Err(CoreError::new(Code::SessionExpired)),
-                                Some("lost") => return Err(CoreError::new(Code::ConnectionLost)),
-                                Some("chat") if ready => {
-                                    if let Some(message) = message(id, &data) { sink.push(message); }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
+                sink.lost(error);
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => return,
+                    _ = sink.wait_to_retry(retry.next_delay()) => {}
                 }
-            };
-            tokio::select! {
-                biased;
-                _ = stopped => {}
-                result = run => {let result: Result<(), CoreError> = result; if let Err(error) = result {sink.failed(error);}},
             }
-            let _ = host.close(page).await;
         });
         Ok(Box::new(source))
     }

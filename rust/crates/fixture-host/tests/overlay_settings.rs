@@ -31,6 +31,90 @@ fn run(script: &str) -> Value {
 
 #[test]
 #[ignore = "needs Edge"]
+fn preview_samples_show_what_the_element_controls_change() {
+    let mut page = bench::pages::open(
+        "/preview.html?width=500&height=720&adapter=twitch&adapter=youtube&sample=A&sample=B&sample=C&sample=LongTextForWrappingAcrossSeveralLinesInANarrowWidget&sample=E",
+        "document.querySelector('iframe').contentDocument.querySelectorAll('.gdv-list > *').length === 5",
+    );
+    let got = page.value(r#"(async () => {
+        const frame = document.querySelector('iframe').contentWindow;
+        const list = frame.document.querySelector('.gdv-list');
+        const count = part => list.querySelectorAll('[data-part="' + part + '"]').length;
+        const counts = () => ['badges', 'portrait', 'icon', 'name', 'time'].map(count);
+        const update = send => new Promise(resolve => {
+            frame.addEventListener('message', () => resolve(), {once:true});
+            send();
+        });
+        await update(() => gdvTry({chat:{showBadges:false, showPlatform:false, showAuthor:false},
+            images:{portraitRule:'Off'}, parts:{showTime:false}}));
+        const hidden = counts();
+        await update(() => gdvTry({chat:{showBadges:true, showPlatform:true, showAuthor:true},
+            images:{layout:'Stacked', portraitRule:'Avatar', portraitSize:36}, parts:{showTime:true, badgesAlign:'Right'}}));
+        const visible = counts();
+        const textBadge = list.querySelector('span.gdv-badge')?.textContent;
+        const right = list.querySelectorAll('.gdv-right .gdv-badges').length;
+        const images = [...list.querySelectorAll('img')];
+        await Promise.all(images.map(img => img.decode()));
+        const loaded = images.every(img => img.naturalWidth && img.clientWidth);
+        const size = list.querySelector('.gdv-portrait').clientWidth;
+        const last = list.lastElementChild.querySelectorAll('img.gdv-badge').length;
+        const emoji = list.lastElementChild.textContent.includes('🚀');
+        await update(() => gdvTry({images:{layout:'Dialog'}, parts:{badgesAlign:'Center', badgesLine:'Own line'}}));
+        const center = list.querySelectorAll('.gdv-center .gdv-badges').length;
+        await update(() => gdvTry({chat:{view:'Log'}, parts:{badgesAlign:'Right'}}));
+        const log = list.querySelectorAll('.gdv-log-line .gdv-right .gdv-badges').length;
+        await update(() => gdvTry({chat:{limit:1}}));
+        const one = list.querySelectorAll('.gdv-list > :not(.gdv-out) .gdv-badge').length;
+        await update(() => gdvTry({chat:{limit:5}}));
+        const restored = list.childElementCount;
+        await update(() => gdvTry({chat:{showtime:10}}));
+        const deadline = performance.now() + 3000;
+        while (list.childElementCount && performance.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve, 50));
+        if (list.childElementCount) throw Error('Preview did not clear expired samples');
+        await update(() => gdvTry({chat:{showtime:0}}));
+        const afterTimer = list.childElementCount;
+        await update(() => gdvTestMessage({chatname:'Test', chatmessage:'Sample'}));
+        const test = !!list.lastElementChild.querySelector('.gdv-badge');
+        return {hidden, visible, textBadge, right, loaded, size, last, emoji, center, log, one, restored, afterTimer, test};
+    })()"#);
+    assert_eq!(
+        got,
+        json!({"hidden":[0,0,0,0,0], "visible":[3,5,5,5,5], "textBadge":"🛡️", "right":3, "loaded":true,
+            "size":36, "last":2, "emoji":true, "center":3, "log":3, "one":2,
+            "restored":5, "afterTimer":5, "test":true})
+    );
+}
+
+#[test]
+#[ignore = "needs Edge"]
+fn live_preview_does_not_inject_examples_or_replay_trimmed_messages() {
+    let mut page = bench::pages::open(
+        "/preview.html?live=1&sample=Example",
+        "document.readyState === 'complete' && !!document.querySelector('iframe').contentDocument.querySelector('.gdv-list')",
+    );
+    let got = page.value(
+        r#"(async () => {
+        const frame = document.querySelector('iframe').contentWindow;
+        const list = frame.document.querySelector('.gdv-list');
+        const send = data => new Promise(resolve => {
+            frame.addEventListener('message', () => resolve(), {once:true});
+            frame.postMessage(data, location.origin);
+        });
+        await send({gdvTry:{chat:{limit:1}}});
+        const initial = list.childElementCount;
+        for (const chatmessage of ['first', 'second'])
+            await send({gdvPreview:{chatname:'Guest', chatmessage}});
+        await send({gdvTry:{chat:{limit:5}}});
+        return [initial, list.childElementCount, list.querySelector('.gdv-text').textContent,
+            list.querySelectorAll('.gdv-badge').length];
+    })()"#,
+    );
+    assert_eq!(got, json!([0, 1, "second", 0]));
+}
+
+#[test]
+#[ignore = "needs Edge"]
 fn both_views_resolve_adapter_colors_and_apply_each_wildcard_field_independently() {
     let got = run(r#"
         const p = await benchPage();
@@ -283,7 +367,7 @@ fn an_invalid_widget_id_cannot_fall_back_to_an_unscoped_overlay() {
     let got = run(r#"
         const out = [];
         for (const query of ['&widget=', '&widget=bad%2Fid', '']) {
-            const p = await benchPage('?session=fixture' + query);
+            const p = await benchPage('?session=fixture&localserverport=17833' + query);
             p.message(true);
             out.push(p.counts.appended);
         }
@@ -334,7 +418,7 @@ fn a_later_refresh_keeps_messages_queued_before_its_notification() {
 fn messages_queued_over_two_refreshes_stay_within_the_pending_limit() {
     let got = run(r#"
         const added = [];
-        const p = await benchPage('?widget=w1&session=fixture&layout=probe', win => {
+        const p = await benchPage('?widget=w1&session=fixture&localserverport=17833&layout=probe', win => {
             win.GDVRender.layout('probe', { pendingLimit: 3, create() {
                 return {
                     add(payload) { added.push(payload.value); },
@@ -566,7 +650,7 @@ fn after_a_core_restart_the_page_shows_the_saved_look_once_the_overlay_server_an
 fn a_layout_without_chat_code_gets_live_settings_and_its_first_messages() {
     let got = run(r#"
         const seen = { visuals: [], added: [] };
-        const p = await benchPage('?widget=w1&session=fixture&layout=probe', win => {
+        const p = await benchPage('?widget=w1&session=fixture&localserverport=17833&layout=probe', win => {
             win.GDVRender.layout('probe', { create() {
                 return {
                     add(payload) { seen.added.push(payload.value); },
@@ -619,9 +703,9 @@ fn a_widget_id_outside_the_allowed_pattern_sends_no_settings_request() {
     let got = run(r#"
         const out = [];
         for (const query of ['&widget=bad%2Fid', '&widget=' + 'a'.repeat(65), '&widget=a.b']) {
-            out.push((await benchPage('?session=fixture' + query)).requests.length);
+            out.push((await benchPage('?session=fixture&localserverport=17833' + query)).requests.length);
         }
-        const allowed = (await benchPage('?session=fixture&widget=' + 'a'.repeat(64))).requests.length;
+        const allowed = (await benchPage('?session=fixture&localserverport=17833&widget=' + 'a'.repeat(64))).requests.length;
         return [out, allowed];
     "#);
     assert_eq!(got, json!([[0, 0, 0], 2]));

@@ -7,6 +7,64 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 #[test]
+fn chat_status_distinguishes_stopped_waiting_and_access_failures() {
+    let locale = Locale::new("ru");
+    for (state, tone, key) in [
+        (
+            SourceState::Stopped,
+            ChatTone::Inactive,
+            "id.status.chat_stopped",
+        ),
+        (
+            SourceState::Reconnecting {
+                code: CoreErrorCode::StreamNotLive,
+            },
+            ChatTone::Pending,
+            "id.status.waiting_for_stream",
+        ),
+        (
+            SourceState::Reconnecting {
+                code: CoreErrorCode::ChatNotReady,
+            },
+            ChatTone::Pending,
+            "id.status.waiting_for_chat",
+        ),
+        (
+            SourceState::Reconnecting {
+                code: CoreErrorCode::QuotaExceeded,
+            },
+            ChatTone::Pending,
+            "id.status.quota_wait",
+        ),
+        (
+            SourceState::Error {
+                code: CoreErrorCode::SessionExpired,
+            },
+            ChatTone::Login,
+            "id.status.sign_in_required",
+        ),
+        (
+            SourceState::Error {
+                code: CoreErrorCode::ConnectFailed,
+            },
+            ChatTone::Failed,
+            "id.status.connection_failed",
+        ),
+        (
+            SourceState::Connected,
+            ChatTone::Connected,
+            "id.status.chat_connected",
+        ),
+    ] {
+        let chat = chat_status(true, &state, &locale);
+        assert_eq!(chat.tone, tone);
+        assert_eq!(chat.label.as_str(), locale.t(key));
+        assert!(!chat.hint.is_empty());
+        assert_eq!(chat_status(false, &state, &locale).tone, ChatTone::Inactive);
+    }
+}
+
+#[test]
 fn catalog_provides_the_native_marks_and_preserves_unknown_sources() {
     let catalog: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../app/shared/platforms.json")).unwrap();
@@ -128,25 +186,31 @@ async fn source_actions_refresh_status_and_recover_after_a_failed_connection() {
         .is_none());
     let ready = row(&core, &locale).await;
     assert_eq!(ready.channel.as_str(), "test_channel");
-    assert_eq!(ready.status.as_str(), locale.t("id.status.ready"));
-    assert!(ready.enabled && ready.send && ready.connected && !ready.retry);
+    assert_eq!(
+        ready.chat.label.as_str(),
+        locale.t("id.status.chat_stopped")
+    );
+    assert!(ready.enabled && ready.send && ready.chat.tone != ChatTone::Connected && !ready.retry);
     let id = parse_id(ready.id.as_str()).unwrap();
     let mut events = core.subscribe();
     core.session_start().await.unwrap();
     wait_for_state(&mut events, id, SourceState::Connected).await;
     let connected = row(&core, &locale).await;
-    assert_eq!(connected.status.as_str(), locale.t("id.status.listening"));
-    assert!(connected.connected && !connected.retry);
+    assert_eq!(
+        connected.chat.label.as_str(),
+        locale.t("id.status.chat_connected")
+    );
+    assert!(connected.chat.tone == ChatTone::Connected && !connected.retry);
 
     let code = CoreErrorCode::ConnectionLost;
     adapter.fail(Engine::Api, code).unwrap();
     wait_for_state(&mut events, id, SourceState::Error { code }).await;
     let failed = row(&core, &locale).await;
     assert_eq!(
-        failed.status.as_str(),
+        failed.chat.label.as_str(),
         locale.t("id.status.connection_failed")
     );
-    assert!(failed.retry && !failed.connected);
+    assert!(failed.retry && failed.chat.tone != ChatTone::Connected);
 
     Action::Retry(ready.id.clone())
         .execute(&core)
@@ -158,10 +222,10 @@ async fn source_actions_refresh_status_and_recover_after_a_failed_connection() {
     wait_for_state(&mut events, id, SourceState::Error { code }).await;
     let offline = row(&core, &locale).await;
     assert_eq!(
-        offline.status.as_str(),
+        offline.chat.label.as_str(),
         locale.t("id.status.stream_not_live")
     );
-    assert!(offline.retry && !offline.connected);
+    assert!(offline.retry && offline.chat.tone != ChatTone::Connected);
 
     Action::Retry(ready.id.clone())
         .execute(&core)
@@ -176,8 +240,13 @@ async fn source_actions_refresh_status_and_recover_after_a_failed_connection() {
         .unwrap();
     wait_for_state(&mut events, id, SourceState::Stopped).await;
     let disabled = row(&core, &locale).await;
-    assert_eq!(disabled.status.as_str(), locale.t("id.status.disabled"));
-    assert!(!disabled.enabled && !disabled.send && !disabled.connected && !disabled.retry);
+    assert_eq!(disabled.chat.label.as_str(), locale.t("id.status.disabled"));
+    assert!(
+        !disabled.enabled
+            && !disabled.send
+            && disabled.chat.tone != ChatTone::Connected
+            && !disabled.retry
+    );
 
     Action::Remove(ready.id).execute(&core).await.unwrap();
     assert!(load(&core, &locale).await.unwrap().rows.is_empty());
@@ -211,7 +280,7 @@ async fn row_name_survives_restart_without_changing_the_channel() {
         .await
         .unwrap();
     let renamed = row(&core, &locale).await;
-    assert!(renamed.connected);
+    assert!(renamed.chat.tone == ChatTone::Connected);
     assert_eq!(renamed.title, "Основной эфир");
     assert_eq!(renamed.channel, first.channel);
     core.shutdown().await.unwrap();

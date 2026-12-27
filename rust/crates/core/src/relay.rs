@@ -22,10 +22,12 @@ use tokio_tungstenite::tungstenite::Message;
 /// Type alias for the hub handler to reduce type complexity.
 type HubHandler = Arc<Mutex<dyn Fn(&Value) -> bool + Send + Sync>>;
 
-/// New-install default from `desktop/resources/local-websocket-config.js:7`.
-pub const DEFAULT_PORT: u16 = 3003;
-/// Legacy port for profiles that already had the local server enabled (`:8`).
-pub const LEGACY_PORT: u16 = 3000;
+pub const DEFAULT_PORT: u16 = 17833;
+
+/// Leave the other desktop application's relay and media ports free.
+pub fn reserved_port(port: u16) -> bool {
+    matches!(port, 3000 | 3001 | 3003)
+}
 pub const DEFAULT_HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,24 +45,15 @@ impl Default for RelayConfig {
     }
 }
 
-/// Resolve the bind port. Explicit CLI/environment and stored settings win;
-/// otherwise a profile that had the local server enabled keeps 3000.
-/// Mirrors `migrateLegacyLocalServerPort` (`desktop/main.js:7850-7859`) and
-/// `resolveLocalWebSocketPort` (`local-websocket-config.js:41-61`).
+/// Ignore inherited ports without rewriting the saved profile.
 pub fn resolve_port(settings: &Value, env_port: Option<u16>) -> u16 {
-    if let Some(port) = env_port {
+    if let Some(port) = env_port.filter(|port| !reserved_port(*port)) {
         return port;
     }
     if let Some(port) = lookup(settings, "localWebSocket.port").and_then(Value::as_u64) {
-        if (1024..=65535).contains(&port) {
+        if (1024..=65535).contains(&port) && !reserved_port(port as u16) {
             return port as u16;
         }
-    }
-    if lookup(settings, "localWebSocket.legacyEnabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return LEGACY_PORT;
     }
     DEFAULT_PORT
 }
@@ -743,14 +736,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn port_resolution_follows_the_legacy_rule() {
-        assert_eq!(resolve_port(&serde_json::json!({}), None), 3003);
+    async fn gdv_ports_are_independent_of_old_server_defaults() {
+        assert_eq!(resolve_port(&serde_json::json!({}), None), 17833);
+        for port in [3000, 3001, 3003] {
+            let saved = serde_json::json!({"localWebSocket":{"port":port}});
+            assert_eq!(resolve_port(&saved, None), 17833);
+            assert_eq!(
+                crate::overlay::normalize_port(&serde_json::json!(port)),
+                17831
+            );
+        }
         assert_eq!(
             resolve_port(
                 &serde_json::json!({ "localWebSocket": { "legacyEnabled": true } }),
                 None
             ),
-            3000
+            17833
         );
         assert_eq!(
             resolve_port(

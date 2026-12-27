@@ -23,6 +23,36 @@ use std::sync::Arc;
 /// The 0.2.7 first-start size, in logical units.
 const DEFAULT_SIZE: (f64, f64) = (1280.0, 800.0);
 
+#[cfg(windows)]
+fn setup_window_events() {
+    use slint::winit_030::SlintEvent;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameA, MSG, WM_CLOSE};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let mut builder = winit::event_loop::EventLoop::<SlintEvent>::with_user_event();
+    builder.with_msg_hook(|message| {
+        // SAFETY: winit passes the current Win32 MSG for the duration of this hook.
+        let msg = unsafe { &*message.cast::<MSG>() };
+        if msg.message != WM_CLOSE {
+            return false;
+        }
+        // When minimized, CloseMainWindow can pick winit's visible event target.
+        // Destroying it would discard the queued quit and leave the recorder running.
+        let mut class = [0; 64];
+        // SAFETY: the writable buffer holds the supplied number of bytes.
+        let len = unsafe { GetClassNameA(msg.hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if &class[..len as usize] != b"Winit Thread Event Target" {
+            return false;
+        }
+        let _ = slint::quit_event_loop();
+        true
+    });
+    slint::BackendSelector::new()
+        .with_winit_event_loop_builder(builder)
+        .select()
+        .expect("window backend");
+}
+
 fn main() {
     let autostart =
         cfg!(windows) && std::env::args_os().any(|arg| arg == gdv_core::os::AUTOSTART_ARG);
@@ -48,7 +78,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    log::info!("code=app_start version={}", env!("CARGO_PKG_VERSION"));
+    log::info!(
+        "code=app_start version={} build={}",
+        gdv_core::logging::BUILD_VERSION,
+        gdv_core::logging::BUILD_ID.unwrap_or("local")
+    );
     let mut kit = Kit::open(&profile);
     kit.credentials.set_public_clients(&[
         PublicClient {
@@ -100,6 +134,8 @@ fn main() {
     });
     let dark = theme::dark_theme(read("app_theme").as_str(), theme::system_dark());
 
+    #[cfg(windows)]
+    setup_window_events();
     let window = AppWindow::new().expect("window");
     window.global::<Theme>().set_dark(dark);
     gdv_app::set_strings(&window, &locale);

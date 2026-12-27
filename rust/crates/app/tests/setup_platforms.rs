@@ -721,8 +721,8 @@ fn setup_routes_and_models_follow_core_state() {
             .unwrap();
         assert_eq!(disabled.title.as_str(), "Backup chat");
         assert_eq!(disabled.channel.as_str(), "fixture_second");
-        assert_eq!(disabled.status.as_str(), "Disabled");
-        assert!(!disabled.enabled && !disabled.connected);
+        assert_eq!(disabled.chat.label.as_str(), "Disabled");
+        assert!(!disabled.enabled && disabled.chat.tone == gdv_app::ChatTone::Inactive);
 
         click(&window, "Add platform");
         assert_eq!(window.get_place(), Place::Settings);
@@ -801,6 +801,20 @@ fn setup_routes_and_models_follow_core_state() {
         core.session_start().await.unwrap();
         let stream = window.global::<gdv_app::StreamUi>();
         eventually("the writable stream", || stream.get_can_send()).await;
+        window.set_session_running(true);
+        assert_eq!(stream.get_enabled_count(), 1);
+        assert_eq!(stream.get_connected(), 1);
+        let chat = stream.get_sources().iter().find(|row| row.enabled).unwrap();
+        assert_eq!(chat.chat.tone, gdv_app::ChatTone::Connected);
+        assert_eq!(chat.chat.label.as_str(), "Chat connected");
+        click(&window, &format!("{} · Chat connected", chat.platform_name));
+        assert_eq!(window.get_place(), Place::Settings);
+        assert_eq!(source.get_editor_source().as_str(), first.0.to_string());
+        click(&window, "Cancel");
+        window.invoke_place_selected(Place::Stream);
+        click(&window, "Summary");
+        assert!(stream.get_details_open());
+        stream.set_details_open(false);
         stream_warning_opens_on_pointer_move(&window).await;
         stream_editor_follows_permissions(&window);
         adapter

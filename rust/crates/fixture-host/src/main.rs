@@ -225,7 +225,13 @@ impl Host {
         let standin = &self.youtube;
         standin.reset();
         standin.owner_live();
-        standin.answer("GET /liveChat/messages/stream", Answer::Live);
+        let backlog = json!({ "items": [{
+            "id": "backlog",
+            "snippet": { "type": "textMessageEvent", "publishedAt": "2026-01-01T09:00:00Z",
+                "displayMessage": "backlog", "textMessageDetails": { "messageText": "backlog" } },
+            "authorDetails": { "channelId": "UCbacklog", "displayName": "backlog_one" },
+        }] });
+        standin.answer("GET /liveChat/messages/stream", Answer::Live(backlog));
         standin.answer(
             "POST /liveChat/messages",
             Answer::Json(200, json!({ "id": "sent" })),
@@ -273,12 +279,6 @@ impl Host {
             .await;
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        standin.push(&json!({ "items": [{
-            "id": "backlog",
-            "snippet": { "type": "textMessageEvent", "publishedAt": "2026-01-01T09:00:00Z",
-                "displayMessage": "backlog", "textMessageDetails": { "messageText": "backlog" } },
-            "authorDetails": { "channelId": "UCbacklog", "displayName": "backlog_one" },
-        }] }));
         Ok(json!({ "source": id.0 }))
     }
 

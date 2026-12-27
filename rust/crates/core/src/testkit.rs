@@ -392,6 +392,7 @@ impl Adapter for TestAdapter {
 
     fn website(&self) -> Option<WebsiteData> {
         Some(WebsiteData {
+            retry_chat: false,
             chat: WebsiteChat {
                 address: "https://chat.test.invalid/{channel}",
                 capture_script: "capture-test.js",

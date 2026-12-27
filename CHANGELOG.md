@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+## 0.3.0-rc4 - 2026-12-28
+
+- Closing the minimized Windows app through a process manager now completes shutdown and saves the final diagnostic sample.
+- The chat preview shows sample badges, avatars, times, emoji and long messages. The editor limits placement choices to those supported by the selected layout. Stacked cards use the selected portrait size.
+- The Windows app uses port 17831 for overlays and 17833 for chat by default. It ignores Social Stream Ninja port variables and leaves ports 3000, 3001 and 3003 free. After upgrading, copy fresh OBS links for sources that used those ports.
+- YouTube looks for the signed-in channel's current broadcast at each session start. It waits for the broadcast and chat to become available and retries temporary connection failures. The source dialog shows the chat state separately from account information.
+- A saved copy of the official Google client ID without a secret uses the built-in sign-in service after upgrade. A different client ID keeps its own configuration.
+- The installer, startup log and local diagnostic report show the release candidate version. The log and report include the manifest's build identifier.
+- Stream shows each enabled chat's status during collection. The footer counts connected chats out of enabled chats. Select a status to open that source or Summary to see the current broadcast.
+- RC4 has two Windows installers. Public keeps the standard log. Diagnostic also records chat delivery, retry timing and resource use locally with the same sign-in and channel selection rules.
+
 ## 0.3.0-rc3 - 2026-12-24
 
 - YouTube API sign-in works on a clean installation. A GD View Live service adds the client secret that Google requires; the app still ships only the public client ID. Your own client in Platform apps keeps the direct exchange. Until Google verifies the app's permissions, its sign-in page shows a warning and up to 100 people can sign in.

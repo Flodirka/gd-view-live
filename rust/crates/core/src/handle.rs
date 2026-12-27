@@ -469,6 +469,9 @@ pub struct CoreHandle {
     commands: mpsc::UnboundedSender<CoreCommand>,
     events: broadcast::Sender<CoreEvent>,
     pub(crate) stream_demand: watch::Sender<usize>,
+    #[cfg(feature = "diagnostics")]
+    pub(crate) measurements:
+        std::sync::Arc<std::sync::OnceLock<crate::diagnostics::HubMeasurements>>,
 }
 
 /// A stream consumer and its event cursor. Dropping this releases polling demand.
@@ -495,9 +498,22 @@ impl CoreHandle {
                 commands,
                 events,
                 stream_demand,
+                #[cfg(feature = "diagnostics")]
+                measurements: Default::default(),
             },
             receiver,
         )
+    }
+
+    /// A source message reached the window's chat model. This does not imply screen visibility.
+    #[inline]
+    pub fn chat_row_added(&self, source: SourceId) {
+        #[cfg(feature = "diagnostics")]
+        if let Some(measurements) = self.measurements.get() {
+            measurements.update(source.0, |row| row.window_rows += 1);
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = source;
     }
 
     /// Subscribe to the event broadcast before issuing commands.

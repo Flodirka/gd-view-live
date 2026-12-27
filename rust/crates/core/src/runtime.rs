@@ -38,9 +38,7 @@ impl CoreConfig {
             |name: &str| -> Option<u16> { std::env::var(name).ok().and_then(|v| v.parse().ok()) };
         Self {
             profile: None,
-            relay_port: port("GDV_RELAY_PORT")
-                .or_else(|| port("SSAPP_LOCAL_SERVER_PORT"))
-                .or_else(|| port("SSAPP_WS_PORT")),
+            relay_port: port("GDV_RELAY_PORT"),
             overlay_port: port("GDV_OVERLAY_PORT"),
             overlay_root: std::env::var_os("GDV_OVERLAY_ROOT").map(PathBuf::from),
             #[cfg(feature = "test-control")]
@@ -78,11 +76,10 @@ fn stopped_overlay() -> OverlayStatus {
 
 const RELAY_PORT_KEY: &str = "localWebSocket.port";
 const OVERLAY_PORT_KEY: &str = "localMediaLibrary.port";
-const LEGACY_KEY: &str = "localWebSocket.legacyEnabled";
 
 fn port_parent(key: &str) -> Option<&'static str> {
     match key {
-        RELAY_PORT_KEY | LEGACY_KEY => Some("localWebSocket"),
+        RELAY_PORT_KEY => Some("localWebSocket"),
         OVERLAY_PORT_KEY => Some("localMediaLibrary"),
         _ => None,
     }
@@ -102,15 +99,9 @@ fn requested_port(
         )
     };
     if let Some(parent) = port_parent(key) {
-        let mut saved = settings.snapshot();
+        let saved = settings.snapshot();
         if saved.get(parent).is_some_and(|entry| !entry.is_object()) {
             return Err(invalid(parent));
-        }
-        if key == LEGACY_KEY {
-            let before = relay::resolve_port(&saved, None);
-            saved[parent]["legacyEnabled"] = value.clone();
-            let after = relay::resolve_port(&saved, None);
-            return Ok((before != after).then_some((RELAY_PORT_KEY, after)));
         }
     } else if matches!(key, "localWebSocket" | "localMediaLibrary") && !value.is_object() {
         return Err(invalid(key));
@@ -169,6 +160,9 @@ async fn port_restart_notice(
             overlay::DEFAULT_HOST,
         )
     };
+    if relay::reserved_port(port) {
+        return Err(CoreError::new(CoreErrorCode::PortInUse));
+    }
     if active == Some(port) {
         return Ok(None);
     }
@@ -506,6 +500,7 @@ async fn run(
     // localMediaLibrary.port survives profile import (4b).
     overlay_config.port = config
         .overlay_port
+        .filter(|port| !relay::reserved_port(*port))
         .unwrap_or_else(|| overlay::port_from_settings(&settings));
     let mut overlay: Option<OverlayHandle> =
         match overlay::start(&overlay_config, &settings, events.clone()).await {
@@ -587,6 +582,10 @@ async fn run(
     #[cfg(not(feature = "test-control"))]
     let _ = hook;
 
+    #[cfg(feature = "diagnostics")]
+    if let Some(measurements) = hub.as_ref().and_then(|hub| hub.measurements.clone()) {
+        let _ = handle.measurements.set(measurements);
+    }
     #[cfg(feature = "diagnostics")]
     let recorder = crate::diagnostics::start(
         &profile,
@@ -1695,12 +1694,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_port_legacy_switch_must_not_collide_with_saved_overlay() {
-        let dir = settings::temp_profile("runtime-legacy-port");
-        SettingsStore::open(&dir)
-            .unwrap()
-            .set(OVERLAY_PORT_KEY, json!(relay::LEGACY_PORT))
-            .unwrap();
+    async fn service_ports_reject_reserved_values_without_changing_settings() {
+        let dir = settings::temp_profile("runtime-reserved-port");
         let handle = start(CoreConfig {
             profile: Some(dir.clone()),
             overlay_root: Some(dir.clone()),
@@ -1709,10 +1704,13 @@ mod tests {
             ..CoreConfig::default()
         })
         .unwrap();
-        let key = "localWebSocket.legacyEnabled";
-        let error = handle.settings_set(key, json!(true)).await.unwrap_err();
-        assert_eq!(error.code, CoreErrorCode::PortInUse);
-        assert!(handle.settings_get(key).await.unwrap().is_null());
+        for key in [RELAY_PORT_KEY, OVERLAY_PORT_KEY] {
+            for port in [3000, 3001, 3003] {
+                let error = handle.settings_set(key, json!(port)).await.unwrap_err();
+                assert_eq!(error.code, CoreErrorCode::PortInUse);
+                assert!(handle.settings_get(key).await.unwrap().is_null());
+            }
+        }
         handle.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

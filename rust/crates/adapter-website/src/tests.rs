@@ -376,6 +376,7 @@ async fn verify_chat_source(host: WebView2Host, profile: &std::path::Path, site:
         account_check: None,
     };
     let data = WebsiteData {
+        retry_chat: false,
         chat: WebsiteChat {
             address: Box::leak(site.address.clone().into_boxed_str()),
             capture_script: r#"

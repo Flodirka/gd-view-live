@@ -2,11 +2,12 @@
 
 use crate::chat_images::{ChatImage, ChatImages, Picture, TIMELINE_STEP_MS};
 use crate::locale::Locale;
-use crate::sources::{platform, status_key};
+use crate::sources::{chat_status, platform};
 use crate::stream::{
     Change, ChatRow, ComposeError, ContentPart, MessageId, StreamFeed, StreamModel, Target,
 };
 use crate::stream_fields::{self, Slot};
+use crate::ChatTone;
 use crate::{
     AppWindow, ChatClock, ChatPart, FilterView, StreamChatView, StreamFieldView, StreamSourceView,
     StreamStrings, StreamUi,
@@ -364,9 +365,18 @@ impl Presentation {
             if self.window.upgrade().is_none() {
                 break;
             }
+            let source = match &update {
+                crate::stream::StreamUpdate::Message { source, .. } => *source,
+                _ => None,
+            };
             let change = self.stream.borrow_mut().apply(update);
             match change {
-                Some(Change::Chat) => self.publish_rows(),
+                Some(Change::Chat) => {
+                    self.publish_rows();
+                    if let Some(id) = source {
+                        self.core.chat_row_added(id);
+                    }
+                }
                 Some(Change::Sources | Change::Stream) => {
                     self.publish_sources();
                     self.publish_status();
@@ -550,7 +560,7 @@ impl Presentation {
             .map(|source| {
                 let row = data.current_stream(source.id);
                 let fields = row.map(|row| &row.fields);
-                let (_, mark) = platform(&source.adapter_id);
+                let (platform_name, mark) = platform(&source.adapter_id);
                 let title = fields.and_then(|f| f.title.as_deref()).unwrap_or_default();
                 StreamSourceView {
                     target_index: if source.can_send {
@@ -565,19 +575,10 @@ impl Presentation {
                     id: source.id.0.to_string().into(),
                     name: source_name(source, &self.locale),
                     channel_name: channel_name(source),
-                    failed: source.enabled
-                        && matches!(source.state, gdv_core::SourceState::Error { .. }),
-                    pending: source.enabled
-                        && matches!(
-                            source.state,
-                            gdv_core::SourceState::Connecting
-                                | gdv_core::SourceState::Reconnecting { .. }
-                                | gdv_core::SourceState::Switched { .. }
-                                | gdv_core::SourceState::Connected
-                        )
-                        && fields.and_then(|f| f.live).is_none(),
+                    enabled: source.enabled,
+                    platform_name,
                     mark,
-                    connection: self.text(status_key(source.enabled, &source.state)),
+                    chat: chat_status(source.enabled, &source.state, &self.locale),
                     live_state: fields.and_then(|fields| fields.live).map_or_else(
                         SharedString::new,
                         |live| {
@@ -601,12 +602,21 @@ impl Presentation {
                 }
             })
             .collect();
+        let active = sources.iter().filter(|row| row.enabled);
+        ui.set_enabled_count(active.clone().count() as i32);
         ui.set_connected(
-            data.sources()
-                .iter()
-                .filter(|s| s.state == gdv_core::SourceState::Connected)
+            active
+                .clone()
+                .filter(|row| row.chat.tone == ChatTone::Connected)
                 .count() as i32,
         );
+        ui.set_all_need_login(active.clone().all(|row| row.chat.tone == ChatTone::Login));
+        let issue = active.min_by_key(|row| match row.chat.tone {
+            ChatTone::Login | ChatTone::Failed => 0,
+            ChatTone::Pending => 1,
+            _ => 2,
+        });
+        ui.set_issue(issue.cloned().unwrap_or_default());
         ui.set_footer_title(
             sources
                 .iter()
@@ -1215,6 +1225,11 @@ fn set_strings(window: &AppWindow, locale: &Locale) {
     strings.set_stopped(text("shell.chat_is_not_collecting"));
     strings.set_start(text("shell.start_collection_when_you_are_ready"));
     strings.set_waiting(text("shell.incoming_messages_will_appear_here"));
+    strings.set_summary(text("stream.summary"));
+    strings.set_no_chat(text("stream.no_chat"));
+    strings.set_open_setup(text("stream.open_setup"));
+    strings.set_login_title(text("stream.login_title"));
+    strings.set_login_help(text("stream.login_help"));
     strings.set_change(text("shell.change_the_search_or_filter"));
     strings.set_all(text("shell.all"));
     strings.set_all_writable(text("shell.all_writable_channels"));
